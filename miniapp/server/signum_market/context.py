@@ -53,8 +53,15 @@ class Context:
             log.warning("background task failed: %r", task.exception())
 
     async def drain(self) -> None:
-        while self.tasks:
-            await asyncio.gather(*list(self.tasks), return_exceptions=True)
+        """Дождаться фоновых задач. Завершённые задачи убираются здесь же, не полагаясь на порядок
+        done-callback'ов: иначе завершённая, но ещё не убранная задача заставляла цикл крутиться
+        вхолостую (100% CPU при остановке сервера)."""
+        while True:
+            self.tasks.difference_update([t for t in self.tasks if t.done()])
+            pending = list(self.tasks)
+            if not pending:
+                return
+            await asyncio.wait(pending)
 
 
 CTX = web.AppKey("signum_ctx", Context)
