@@ -183,7 +183,7 @@ def _order_plan(conn: sqlite3.Connection, c: Context, order_id: str, event: str,
             buyer, f"Осталось {PAYMENT_REMINDER_MINUTES} минуты на оплату {app}, {price}. "
                    "Потом счёт закроется.", "Открыть заказ", f"#/orders/{row['id']}"))
     elif event in ("completed", "autocompleted"):
-        why = "покупатель подтвердил установку" if event == "completed" else "24 часа прошли без жалобы"
+        why = "покупатель подтвердил установку" if event == "completed" else "24 часа прошли без жалоб"
         to_seller(Message(seller, f"Заказ закрыт: {app}, {why}. Аккаунт снова в каталоге. "
                                   f"+{net} к балансу.", "Открыть продажи", SELLER_ORDERS))
         admin(f"Заказ завершён: {app}, {price}, продавец {seller_name}.", ALL)

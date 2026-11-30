@@ -341,6 +341,30 @@ async def admin_take(request: web.Request) -> web.Response:
     return json_response(data)
 
 
+@routes.post("/admin/payouts/{id}/paid")
+async def admin_paid(request: web.Request) -> web.Response:
+    admin = require_admin(request)
+    c = ctx(request)
+    payout_id = path_id(request)
+    body = await read_json(request, PayoutPaidBody)
+
+    def run(conn: sqlite3.Connection) -> dict[str, Any]:
+        now_dt = c.clock.now()
+        now = iso(now_dt)
+        row = _get_payout(conn, payout_id)
+        if row["status"] not in payouts.OPEN_STATUSES:
+            raise conflict("Выплатить можно только открытую заявку", "invalid_transition")
+        conn.execute("UPDATE payouts SET status = 'paid', processed_at = ?, processed_by = ?, tx_ref = ?, "
+                     "note = COALESCE(?, note), updated_at = ? WHERE id = ?",
+                     (now, admin["id"], body.tx_ref, body.note, now, payout_id))
+        audit.record(conn, now_dt, admin, "payout.paid", f"payout:{payout_id}", body.tx_ref or body.note)
+        return _admin_one(conn, payout_id)
+
+    item = await c.db.tx(run)
+    notifications.payout_event(c, payout_id, "paid", actor_id=admin["id"])
+    return json_response(item)
+
+
 @routes.post("/admin/payouts/{id}/reject")
 async def admin_reject(request: web.Request) -> web.Response:
     admin = require_admin(request)
