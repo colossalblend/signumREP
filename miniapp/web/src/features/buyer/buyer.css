@@ -799,6 +799,19 @@
   color: var(--success-ink);
 }
 
+.checkout__terms {
+  margin: -4px 4px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+.checkout__terms a {
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent-ink) 40%, transparent);
+}
+
 .checkout__paid {
   display: grid;
   place-items: center;
