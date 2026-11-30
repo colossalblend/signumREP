@@ -15,9 +15,11 @@ function stripCspInDev(): Plugin {
 }
 
 // base './' — сборку можно положить по любому пути (бот отдаёт её как статику).
-export default defineConfig({
+// `--mode mock` (npm run dev:mock / build:mock) — принудительно демо-данные, даже внутри Telegram.
+export default defineConfig(({ mode }) => ({
   base: "./",
   plugins: [react(), stripCspInDev()],
+  define: mode === "mock" ? { "import.meta.env.VITE_API_MODE": JSON.stringify("mock") } : {},
   server: {
     host: true,
     port: 5173,
@@ -32,4 +34,4 @@ export default defineConfig({
     cssCodeSplit: true,
     assetsInlineLimit: 0,
   },
-});
+}));

@@ -1,0 +1,196 @@
+/* ─────────────── Stars ─────────────── */
+
+.stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28em;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.stars__prefix {
+  font-weight: 600;
+  color: var(--text-3);
+  margin-right: 0.1em;
+  font-size: 0.82em;
+}
+
+.star-glyph {
+  flex: none;
+  filter: drop-shadow(0 1px 1.5px rgb(255 106 43 / 0.35));
+}
+
+.stars--xs {
+  font-size: 12px;
+}
+.stars--sm {
+  font-size: 14px;
+}
+.stars--md {
+  font-size: 16px;
+}
+.stars--lg {
+  font-size: 20px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.stars--xl {
+  font-size: 32px;
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  gap: 0.18em;
+}
+
+/* ─────────────── Pills (статусы) ─────────────── */
+
+.pill {
+  --tone: var(--neutral-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px 0 9px;
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 22%, transparent);
+}
+
+.pill--sm {
+  height: 22px;
+  padding: 0 8px 0 7px;
+  font-size: 11.5px;
+  gap: 5px;
+}
+
+.pill--accent {
+  --tone: var(--accent-ink);
+}
+.pill--success {
+  --tone: var(--success-ink);
+}
+.pill--warning {
+  --tone: var(--warning-ink);
+}
+.pill--danger {
+  --tone: var(--danger-ink);
+}
+.pill--info {
+  --tone: var(--info-ink);
+}
+.pill--neutral {
+  --tone: var(--neutral-ink);
+}
+
+.pill__dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone);
+  flex: none;
+}
+
+.pill__dot.is-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--tone);
+  animation: pill-pulse 1.8s var(--ease-out) infinite;
+}
+
+@keyframes pill-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+.pill__icon {
+  display: inline-grid;
+  place-items: center;
+}
+
+.pill__icon svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.5;
+}
+
+/* ─────────────── Chip ─────────────── */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  min-height: 40px;
+  padding: 0 15px;
+  border-radius: var(--r-pill);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-2);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  -webkit-backdrop-filter: blur(12px) saturate(1.5);
+  backdrop-filter: blur(12px) saturate(1.5);
+  transition:
+    background-color var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out),
+    box-shadow var(--dur-2) var(--ease-out);
+}
+
+.chip__icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.chip__count {
+  font-size: 11.5px;
+  font-weight: 800;
+  min-width: 20px;
+  height: 20px;
+  line-height: 20px;
+  text-align: center;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+
+.chip.is-selected {
+  color: var(--on-accent);
+  background: linear-gradient(180deg, var(--tangerine-2), var(--tangerine));
+  box-shadow:
+    inset 0 1px 0 rgb(255 236 214 / 0.5),
+    0 6px 14px -8px color-mix(in srgb, var(--tangerine) 90%, transparent);
+}
+
+.chip.is-selected .chip__count {
+  background: rgb(26 11 5 / 0.16);
+  color: var(--on-accent);
+}
+
+@media (hover: hover) {
+  .chip:not(.is-selected):hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+}
+
+.chip:focus-visible {
+  border-radius: var(--r-pill);
+}

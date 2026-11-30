@@ -1,0 +1,203 @@
+/* ─────────────── StatCard ─────────────── */
+
+.stat-card {
+  --tone: var(--tangerine);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 16px 16px 14px;
+  text-align: left;
+  min-height: 118px;
+  overflow: hidden;
+}
+
+.stat-card--lime {
+  --tone: var(--lime);
+}
+.stat-card--grapefruit {
+  --tone: var(--grapefruit);
+}
+.stat-card--sun {
+  --tone: var(--sun);
+}
+.stat-card--berry {
+  --tone: var(--berry);
+}
+
+.stat-card--wide {
+  grid-column: 1 / -1;
+}
+
+/* Цветная «капля» в углу — у каждой метрики свой фрукт. */
+.stat-card::after {
+  background:
+    radial-gradient(90px 90px at 100% 0%, color-mix(in srgb, var(--tone) 26%, transparent), transparent 70%),
+    radial-gradient(140% 70% at 30% -18%, var(--glass-spec) 0%, transparent 58%);
+}
+
+.stat-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stat-card__icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 10px;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
+}
+
+.stat-card__icon svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.3;
+}
+
+.stat-card__label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+
+.stat-card__value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 26px;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.stat-card--wide .stat-card__value {
+  font-size: 34px;
+}
+
+.stat-card__foot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.stat-card__caption {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+/* Сетка метрик 2 колонки. */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* ─────────────── Строка списка (ListRow) ─────────────── */
+
+.list-group {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+}
+
+.list-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 60px;
+  padding: 10px 12px;
+  border-radius: calc(var(--glass-radius, var(--r-lg)) - 4px);
+  text-align: left;
+  color: inherit;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+
+.list-row + .list-row {
+  position: relative;
+}
+
+.list-row + .list-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--row-inset, 12px);
+  right: 12px;
+  height: 1px;
+  background: var(--hairline);
+}
+
+button.list-row:active,
+a.list-row:active {
+  background: var(--surface);
+}
+
+@media (hover: hover) {
+  button.list-row:hover,
+  a.list-row:hover {
+    background: var(--surface);
+  }
+}
+
+.list-row__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.list-row__title {
+  font-weight: 700;
+  font-size: 15.5px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-row__subtitle {
+  font-size: 13px;
+  color: var(--text-3);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-row__trail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--text-3);
+}
+
+.list-row__trail > svg {
+  width: 18px;
+  height: 18px;
+}
+
+.list-row__lead-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  flex: none;
+}
+
+.list-row__lead-icon svg {
+  width: 18px;
+  height: 18px;
+}

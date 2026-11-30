@@ -1,0 +1,172 @@
+/* ─────────────── Сочный фон ─────────────── */
+
+.juicy-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--bg);
+  contain: strict;
+}
+
+.juicy-bg__base {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(120% 80% at 50% -10%, color-mix(in srgb, var(--plum) 30%, transparent), transparent 60%),
+    linear-gradient(180deg, var(--bg) 0%, var(--bg-2) 100%);
+}
+
+/* Пятно = радиальный градиент с мягким краем (без filter: blur — он дорогой на мобильных). */
+.juicy-blob {
+  --c: var(--tangerine);
+  --o: 0.55;
+  position: absolute;
+  width: var(--size, 70vmax);
+  height: var(--size, 70vmax);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--c) calc(var(--o) * 100%), transparent) 0%,
+    color-mix(in srgb, var(--c) calc(var(--o) * 55%), transparent) 28%,
+    color-mix(in srgb, var(--c) calc(var(--o) * 18%), transparent) 50%,
+    transparent 68%
+  );
+  will-change: transform;
+  animation: juicy-drift var(--dur, 36s) var(--delay, 0s) ease-in-out infinite alternate;
+  transform: translate3d(0, 0, 0);
+}
+
+.juicy-blob--tangerine {
+  --c: var(--tangerine);
+  --size: 78vmax;
+  --o: 0.6;
+  top: -34vmax;
+  right: -30vmax;
+  --dx: -14vmax;
+  --dy: 10vmax;
+  --dur: 34s;
+}
+
+.juicy-blob--grapefruit {
+  --c: var(--grapefruit);
+  --size: 64vmax;
+  --o: 0.5;
+  top: 28vh;
+  left: -36vmax;
+  --dx: 16vmax;
+  --dy: -8vmax;
+  --dur: 41s;
+  --delay: -12s;
+}
+
+.juicy-blob--plum {
+  --c: var(--plum);
+  --size: 90vmax;
+  --o: 0.85;
+  bottom: -44vmax;
+  left: -20vmax;
+  --dx: 12vmax;
+  --dy: -10vmax;
+  --dur: 46s;
+  --delay: -6s;
+}
+
+.juicy-blob--sun {
+  --c: var(--sun);
+  --size: 46vmax;
+  --o: 0.38;
+  top: 8vh;
+  left: -14vmax;
+  --dx: 22vmax;
+  --dy: 14vmax;
+  --dur: 38s;
+  --delay: -20s;
+}
+
+.juicy-blob--lime {
+  --c: var(--lime);
+  --size: 40vmax;
+  --o: 0.3;
+  bottom: 6vh;
+  right: -18vmax;
+  --dx: -18vmax;
+  --dy: -16vmax;
+  --dur: 43s;
+  --delay: -9s;
+}
+
+.juicy-blob--berry {
+  --c: var(--grapefruit);
+  --size: 36vmax;
+  --o: 0.32;
+  top: 52vh;
+  right: -10vmax;
+  --dx: -10vmax;
+  --dy: 12vmax;
+  --dur: 31s;
+  --delay: -15s;
+}
+
+@keyframes juicy-drift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(calc(var(--dx) * 0.6), calc(var(--dy) * -0.4), 0) scale(1.08) rotate(8deg);
+  }
+  100% {
+    transform: translate3d(var(--dx), var(--dy), 0) scale(0.94) rotate(-6deg);
+  }
+}
+
+/* Лёгкое затемнение к краям — контент на фоне читается лучше. */
+.juicy-bg__vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(130% 90% at 50% 40%, transparent 40%, color-mix(in srgb, var(--bg) 70%, transparent) 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg) 35%, transparent) 0%, transparent 22%);
+}
+
+/* Зерно: feTurbulence в data URI, накладывается overlay — убирает «пластиковость» градиентов. */
+.juicy-bg__grain {
+  position: absolute;
+  inset: -50%;
+  opacity: 0.09;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+}
+
+:root[data-theme="light"] .juicy-blob {
+  --o: 0.4;
+}
+:root[data-theme="light"] .juicy-blob--plum {
+  --o: 0.22;
+}
+:root[data-theme="light"] .juicy-blob--tangerine {
+  --o: 0.45;
+}
+:root[data-theme="light"] .juicy-bg__base {
+  background:
+    radial-gradient(120% 80% at 50% -10%, color-mix(in srgb, var(--sun) 22%, transparent), transparent 60%),
+    linear-gradient(180deg, var(--bg) 0%, var(--bg-2) 100%);
+}
+:root[data-theme="light"] .juicy-bg__grain {
+  opacity: 0.12;
+  mix-blend-mode: soft-light;
+}
+:root[data-theme="light"] .juicy-bg__vignette {
+  background: radial-gradient(130% 90% at 50% 40%, transparent 50%, color-mix(in srgb, var(--bg) 50%, transparent) 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .juicy-blob {
+    animation: none;
+  }
+}
+:root[data-motion="reduce"] .juicy-blob {
+  animation: none;
+}

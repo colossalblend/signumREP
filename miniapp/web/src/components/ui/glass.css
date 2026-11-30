@@ -1,0 +1,152 @@
+/* ─────────────── Liquid Glass ─────────────── */
+
+.glass {
+  --glass-radius: var(--r-lg);
+  --glass-b: var(--glass-blur);
+  --glass-s: var(--glass-sat);
+  --glass-fill: var(--glass-tint);
+  --glass-tint-color: transparent;
+  --glass-tint-amount: 0%;
+  --glass-filter: url(#lg-refract);
+  --light: 0;
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--glass-radius);
+  background:
+    linear-gradient(
+      175deg,
+      color-mix(in srgb, var(--glass-tint-color) calc(var(--glass-tint-amount) * 1.4), transparent) 0%,
+      color-mix(in srgb, var(--glass-tint-color) var(--glass-tint-amount), transparent) 100%
+    ),
+    var(--glass-fill);
+  -webkit-backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s));
+  backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s));
+  box-shadow:
+    inset 0 -14px 28px -22px var(--glass-inner-shade),
+    inset 0 1px 1px -0.5px var(--glass-rim-hi),
+    var(--shadow-2);
+  transition:
+    box-shadow var(--dur-3) var(--ease-out),
+    background-color var(--dur-3) var(--ease-out);
+}
+
+/* Настоящее преломление — только когда LiquidGlassDefs смонтирован и движок Chromium. */
+:root[data-lg="refract"] .glass[data-refract="true"] {
+  -webkit-backdrop-filter: var(--glass-filter) blur(calc(var(--glass-b) * 0.45)) saturate(var(--glass-s));
+  backdrop-filter: var(--glass-filter) blur(calc(var(--glass-b) * 0.45)) saturate(var(--glass-s));
+}
+
+/* Кромка: градиентная рамка 1px через mask-composite. */
+.glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    155deg,
+    var(--glass-rim-hi) 0%,
+    var(--glass-rim-lo) 28%,
+    transparent 52%,
+    var(--glass-rim-lo) 76%,
+    color-mix(in srgb, var(--glass-rim-hi) 70%, transparent) 100%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+
+/* Блик: мягкое «небо» сверху + световое пятно под пальцем/курсором. */
+.glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background:
+    radial-gradient(140% 70% at 30% -18%, var(--glass-spec) 0%, transparent 58%),
+    radial-gradient(
+      circle at var(--lx, 50%) var(--ly, 0%),
+      rgb(255 250 244 / calc(var(--light) * 0.22)) 0%,
+      transparent 52%
+    );
+  pointer-events: none;
+  transition: opacity var(--dur-3) var(--ease-out);
+}
+
+/* — Интенсивность — */
+.glass--soft {
+  --glass-b: 14px;
+  --glass-s: 1.5;
+  --glass-filter: url(#lg-refract-soft);
+}
+
+.glass--strong {
+  --glass-b: 30px;
+  --glass-s: 2.1;
+  --glass-fill: var(--glass-tint-strong);
+  --glass-filter: url(#lg-refract-strong);
+}
+
+.glass--flat {
+  box-shadow:
+    inset 0 -14px 28px -22px var(--glass-inner-shade),
+    inset 0 1px 1px -0.5px var(--glass-rim-hi);
+}
+
+/* — Оттенки — */
+.glass--tint-tangerine {
+  --glass-tint-color: var(--tangerine);
+  --glass-tint-amount: 16%;
+}
+.glass--tint-grapefruit {
+  --glass-tint-color: var(--grapefruit);
+  --glass-tint-amount: 16%;
+}
+.glass--tint-lime {
+  --glass-tint-color: var(--lime);
+  --glass-tint-amount: 13%;
+}
+.glass--tint-sun {
+  --glass-tint-color: var(--sun);
+  --glass-tint-amount: 15%;
+}
+.glass--tint-plum {
+  --glass-tint-color: var(--plum);
+  --glass-tint-amount: 34%;
+}
+.glass--tint-ink {
+  --glass-fill: color-mix(in srgb, var(--bg) 70%, transparent);
+}
+
+/* — Интерактивное стекло — */
+.glass--interactive {
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+@media (hover: hover) {
+  .glass--interactive:hover {
+    --light: 0.75;
+  }
+}
+
+.glass--interactive:active {
+  --light: 1;
+}
+
+/* Пользователь просит меньше прозрачности — плотная подложка без блюра. */
+@media (prefers-reduced-transparency: reduce) {
+  .glass {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background: var(--surface-strong);
+  }
+}
