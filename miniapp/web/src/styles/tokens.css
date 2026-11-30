@@ -1,0 +1,200 @@
+/* ─────────────────────────────────────────────────────────────────────────
+   Signum Market — дизайн-токены.
+   Палитра «сочный фрукт» на тёплой тёмной основе (см. CONTRACT.md → Дизайн-бриф).
+   Компоненты используют ТОЛЬКО семантические токены (--bg, --text, --accent…),
+   «сырые» цвета фруктов (--tangerine…) — для иллюстраций и фона.
+   ───────────────────────────────────────────────────────────────────────── */
+
+:root {
+  /* — Сырые цвета (тёмная тема — по умолчанию) — */
+  --ink: #140e12;
+  --ink-2: #1e161b;
+  --ink-3: #2a1f25;
+  --ink-4: #382a31;
+  --cream: #fff3e6;
+  --tangerine: #ff6a2b;
+  --tangerine-2: #ff8a3d;
+  --tangerine-3: #e8501a;
+  --grapefruit: #ff3f6c;
+  --lime: #c4f03a;
+  --sun: #ffc83d;
+  --plum: #6e2a5a;
+  --berry: #d886c4; /* светлая слива: «информационный» тон, читается на тёмном */
+
+  /* — Семантика — */
+  --bg: var(--ink);
+  --bg-2: var(--ink-2);
+  --bg-3: var(--ink-3);
+  --surface: rgb(255 243 230 / 0.055);
+  --surface-2: rgb(255 243 230 / 0.09);
+  --surface-strong: rgb(30 22 27 / 0.86);
+  --hairline: rgb(255 243 230 / 0.1);
+  --hairline-strong: rgb(255 243 230 / 0.18);
+
+  --text: var(--cream);
+  --text-2: rgb(255 243 230 / 0.7);
+  --text-3: rgb(255 243 230 / 0.48);
+  --text-4: rgb(255 243 230 / 0.3);
+
+  --accent: var(--tangerine);
+  --accent-ink: #ff8a52; /* акцент как цвет текста — контраст ≥ 4.5 на --bg */
+  --on-accent: #1a0b05; /* текст на заливке --accent (тёмный: контраст ~7:1) */
+  --success: var(--lime);
+  --success-ink: #d4f56a;
+  --on-success: #1a2203;
+  --warning: var(--sun);
+  --warning-ink: #ffd56b;
+  --danger: var(--grapefruit);
+  --danger-ink: #ff7393;
+  --on-danger: #fff3e6;
+  --info: var(--berry);
+  --info-ink: #e3a6d4;
+  --neutral-ink: rgb(255 243 230 / 0.62);
+
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--sun);
+  --scrim: rgb(10 5 8 / 0.56);
+
+  /* — Стекло — */
+  --glass-tint: rgb(36 26 32 / 0.42);
+  --glass-tint-strong: rgb(36 26 32 / 0.62);
+  --glass-rim-hi: rgb(255 246 236 / 0.55);
+  --glass-rim-lo: rgb(255 246 236 / 0.08);
+  --glass-spec: rgb(255 248 240 / 0.16);
+  --glass-inner-shade: rgb(0 0 0 / 0.28);
+  --glass-blur: 22px;
+  --glass-sat: 1.9;
+
+  /* — Тени (тёплые, не серые) — */
+  --shadow-color: 340 40% 3%;
+  --shadow-1: 0 1px 2px hsl(var(--shadow-color) / 0.4), 0 4px 12px -4px hsl(var(--shadow-color) / 0.5);
+  --shadow-2: 0 2px 4px hsl(var(--shadow-color) / 0.35), 0 14px 32px -10px hsl(var(--shadow-color) / 0.65);
+  --shadow-3: 0 4px 10px hsl(var(--shadow-color) / 0.3), 0 30px 60px -18px hsl(var(--shadow-color) / 0.8);
+
+  /* — Скругления — */
+  --r-xs: 8px;
+  --r-sm: 12px;
+  --r-md: 16px;
+  --r-lg: 22px;
+  --r-xl: 28px;
+  --r-2xl: 36px;
+  --r-pill: 999px;
+  --r-squircle: 22.4%; /* иконки приложений, как в iOS */
+
+  /* — Отступы (шаг 4) — */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-7: 28px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --s-12: 48px;
+  --gutter: 16px;
+
+  /* — Типографика — */
+  --font-display: "Unbounded", "Manrope", system-ui, sans-serif;
+  --font-text: "Manrope", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --fs-display: 34px; /* Unbounded 800 */
+  --fs-h1: 26px;
+  --fs-h2: 20px;
+  --fs-h3: 17px;
+  --fs-lg: 18px;
+  --fs-body: 16px;
+  --fs-sm: 14px;
+  --fs-xs: 12.5px;
+  --fs-2xs: 11px;
+  --lh-tight: 1.08;
+  --lh-snug: 1.25;
+  --lh-body: 1.5;
+
+  /* — Движение — */
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
+  --dur-4: 480ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* — Раскладка и безопасные зоны —
+     --tg-inset-* выставляет src/lib/telegram.ts (safeAreaInset + contentSafeAreaInset);
+     вне Telegram работает env(safe-area-inset-*). */
+  --inset-top: max(var(--tg-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --inset-bottom: max(var(--tg-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  --inset-left: max(var(--tg-inset-left, 0px), env(safe-area-inset-left, 0px));
+  --inset-right: max(var(--tg-inset-right, 0px), env(safe-area-inset-right, 0px));
+  --vh-stable: var(--tg-viewport-stable-height, 100dvh);
+  --tabbar-h: 64px;
+  --content-max: 560px;
+
+  color-scheme: dark;
+}
+
+/* ─────────────── Светлая тема: тёплый крем, акценты чуть темнее ─────────────── */
+:root[data-theme="light"] {
+  --ink: #fff4ea;
+  --ink-2: #fbe8d8;
+  --ink-3: #f5dcc8;
+  --ink-4: #ecccb4;
+  --cream: #1e1418;
+  --tangerine: #f45a1a;
+  --tangerine-2: #ff7a2e;
+  --tangerine-3: #d9470f;
+  --grapefruit: #ea2c5c;
+  --lime: #a6d21a;
+  --sun: #f5ad12;
+  --plum: #6e2a5a;
+  --berry: #8f3b7c;
+
+  --bg: var(--ink);
+  --bg-2: var(--ink-2);
+  --bg-3: var(--ink-3);
+  --surface: rgb(255 255 255 / 0.5);
+  --surface-2: rgb(255 255 255 / 0.72);
+  --surface-strong: rgb(255 250 245 / 0.94);
+  --hairline: rgb(30 20 24 / 0.1);
+  --hairline-strong: rgb(30 20 24 / 0.18);
+
+  --text: #1e1418;
+  --text-2: rgb(30 20 24 / 0.72);
+  --text-3: rgb(30 20 24 / 0.54);
+  --text-4: rgb(30 20 24 / 0.34);
+
+  --accent-ink: #b83d0a;
+  --on-accent: #1a0b05;
+  --success-ink: #4a6800;
+  --on-success: #1a2203;
+  --warning-ink: #8a5800;
+  --danger-ink: #c0183f;
+  --on-danger: #fff;
+  --info-ink: #7d2f6b;
+  --neutral-ink: rgb(30 20 24 / 0.6);
+
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--tangerine-3);
+  --scrim: rgb(40 18 26 / 0.38);
+
+  --glass-tint: rgb(255 250 244 / 0.46);
+  --glass-tint-strong: rgb(255 250 244 / 0.7);
+  --glass-rim-hi: rgb(255 255 255 / 0.95);
+  --glass-rim-lo: rgb(255 255 255 / 0.25);
+  --glass-spec: rgb(255 255 255 / 0.5);
+  --glass-inner-shade: rgb(110 42 90 / 0.08);
+  --glass-sat: 1.6;
+
+  --shadow-color: 15 45% 35%;
+  --shadow-1: 0 1px 2px hsl(var(--shadow-color) / 0.1), 0 4px 12px -4px hsl(var(--shadow-color) / 0.16);
+  --shadow-2: 0 2px 4px hsl(var(--shadow-color) / 0.08), 0 14px 32px -10px hsl(var(--shadow-color) / 0.24);
+  --shadow-3: 0 4px 10px hsl(var(--shadow-color) / 0.08), 0 30px 60px -18px hsl(var(--shadow-color) / 0.32);
+
+  color-scheme: light;
+}
+
+@media (max-width: 360px) {
+  :root {
+    --fs-display: 30px;
+    --fs-h1: 23px;
+    --gutter: 14px;
+  }
+}
