@@ -88,27 +88,12 @@ function MirMark() {
   );
 }
 
+/** Вывод принимаем только на карты «Мир» — другие платёжные системы не поддерживаем. */
 export function CardBrandMark({ brand }: { brand: CardBrand | null }) {
   if (!brand) return null;
-  const title = { mir: "Мир", visa: "Visa", mastercard: "Mastercard", unionpay: "UnionPay" }[brand];
   return (
-    <span className={`pw-brand pw-brand--${brand}`} role="img" aria-label={title}>
-      {brand === "mir" ? (
-        <MirMark />
-      ) : brand === "mastercard" ? (
-        <svg viewBox="0 0 38 24" aria-hidden="true">
-          <circle cx="14" cy="12" r="8" fill="#EB3B2F" />
-          <circle cx="24" cy="12" r="8" fill="#F7A21B" fillOpacity="0.9" />
-        </svg>
-      ) : brand === "unionpay" ? (
-        <svg viewBox="0 0 38 24" aria-hidden="true">
-          <path d="M8 4h8l-4 16H4z" fill="#E21836" />
-          <path d="M16 4h8l-4 16h-8z" fill="#00447C" />
-          <path d="M24 4h9l-4 16h-9z" fill="#007B84" />
-        </svg>
-      ) : (
-        <span className="pw-brand__text">VISA</span>
-      )}
+    <span className="pw-brand pw-brand--mir" role="img" aria-label="Мир">
+      <MirMark />
     </span>
   );
 }
