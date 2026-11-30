@@ -94,8 +94,10 @@ src/
 | `/seller/accounts/:accountId` | `features/seller/SellerAccountPage` (покупки, «продавать», цена) | продавец |
 | `/seller/2fa` | `features/seller/SellerTwoFaPage` | продавец |
 | `/seller/orders` | `features/seller/SellerOrdersPage` | продавец |
+| `/seller/payouts` | `features/seller/SellerPayoutsPage` (история выводов, отмена ждущей заявки; `?withdraw=1` открывает шит вывода) | продавец |
 | `/admin` | `features/admin/AdminHomePage` | `roles` содержит `admin` |
 | `/admin/sellers`, `/admin/orders`, `/admin/apps`, `/admin/users`, `/admin/audit` | `features/admin/Admin*Page` | админ |
+| `/admin/payouts` | `features/admin/AdminPayoutsPage` (вкладки Новые / В работе / Выплачено / Отклонено, `?status=`) | админ |
 | `/kit` | `app/kit/KitPage` | скрытый, витрина компонентов |
 
 * Гарды (`app/routes.tsx → guarded`): не-продавцу на `/seller*` показывается экран «Раздел для
@@ -130,8 +132,9 @@ try {
   `api.orders.{create, list, get, pay, cancel, reveal, requestTwoFa, getTwoFa, confirm, dispute}`,
   `api.seller.{apply, application, dashboard, accounts, addAccount, submitCode, changePassword,
   syncAccount, setAccountEnabled, deleteAccount, accountApps, updateAccountApp, orders, twoFa,
-  answerTwoFa}`, `api.admin.{stats, sellers, sellerAction, sellerAccounts, apps, createApp,
-  updateApp, orders, refund, resolve, users, userAction, audit}`. Списки возвращаются в форме
+  answerTwoFa, payouts.{options, list, create, cancel, deleteSaved}}`, `api.admin.{stats, sellers,
+  sellerAction, sellerAccounts, apps, createApp, updateApp, orders, refund, resolve, users,
+  userAction, audit, payouts.{list, details, take, paid, reject}}`. Списки возвращаются в форме
   контракта: `{ items: [...] }`.
 * Последний аргумент — опции: `{ signal?, timeoutMs?, idempotencyKey? }`. Таймаут по умолчанию
   15 с; вход/код/пароль/синхронизация аккаунта продавца — 200 с (вход в Apple ID долгий —
@@ -158,6 +161,27 @@ usePollOrder(order, (id) => api.orders.get(id), setOrder);
 `openInvoice`, `mock://…` → демо-окно, `dev://…` (сервер с `MINIAPP_DEV=1`) → ссылку не
 открываем, вызываем `POST /dev/orders/{id}/mark-paid`. Статус окна — не подтверждение оплаты,
 истина только в `Order.status`.
+
+### Вывод средств
+
+* `features/seller/payouts/validate.ts` — общие проверки (их же использует мок): Луна и формат
+  карты `0000 0000 0000 0000`, платёжная система по BIN (Мир / Visa / Mastercard / UnionPay),
+  маска телефона `+7 (999) 123-45-67` и нормализация в `+7XXXXXXXXXX`, поиск банка (регистр и ё/е
+  не важны, учитываются прежние названия), форма крипто-адреса по сети (контрольные суммы
+  проверяет сервер), сумма (минимум и доступно).
+* `WithdrawSheet` — сумма → способ и реквизиты (сохранённые сверху, «Новые реквизиты») →
+  проверка → `SuccessBurst`. Ключ идемпотентности на каждую попытку отправки. Для СБП выбор банка
+  обязателен (`BankPicker`: «Популярные» — первые 12 из справочника, затем «Все банки» А–Я).
+  Номер карты, телефон и адрес живут только в состоянии шита и стираются при закрытии и после
+  отправки; в `localStorage` и в логи не попадают. Буфер читается только по кнопке «Вставить».
+* `common.tsx` — `PayoutStatusPill`, `MethodIcon`, `CardBrandMark` (своя упрощённая марка, без
+  чужих логотипов), `BankAvatar` (буква на стабильном оттенке).
+* Админ: `admin/components/PayoutDetailsSheet` — полные реквизиты по `POST …/details` (каждое
+  открытие — в журнал), копирование с очисткой буфера через минуту; реквизиты прячутся через 60 с,
+  при уходе приложения в фон и при закрытии шита.
+* Демо: у продавца уже есть история (выплачено, отклонено, отменено, ждёт) и три сохранённых
+  реквизита; в админке — заявки других продавцов во всех статусах. Справочник банков — тот же
+  `server/signum_market/sbp_banks.json`.
 
 ## Telegram (`src/lib/telegram.ts`)
 
@@ -290,8 +314,9 @@ contentSafeAreaInset` Telegram и `env(safe-area-inset-*)`), `--vh-stable`
 * `buyer-*` — каталог, продавец, приложение, выбор iPhone, оплата, ожидание, оплачено, заказ, код,
   завершение, заказы, профиль, открытие заказа по ссылке из бота;
 * `seller-*` — главная, аккаунты, добавление аккаунта (ожидание, код, готово), покупки аккаунта,
-  коды, продажи;
+  коды, продажи; `seller-payout-*` — вывод: сумма, карта, выбор банка, СБП, крипта, проверка, история;
 * `admin-*` — главная, продавцы и их аккаунты, заказы и возврат, каталог и редактор, люди, журнал;
+  `admin-payouts-*` — новые заявки, реквизиты, в работе, отметка о выплате;
 * `kit-*` — витрина компонентов `#/kit`.
 
 Снимались Playwright в демо-режиме. Установлен только Chromium, поэтому «iPhone» — это Chromium
