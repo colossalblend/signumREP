@@ -79,7 +79,7 @@ class TelegramAPI:
             raise TelegramError(method, description, code, retry_after)
         return data.get("result")
 
-    # ── методы ──────────────────────────────────────────────────────────────
+    # ── методы ─────────────────────────────────────────────────────────────
 
     async def create_invoice_link(self, *, order_id: str, title: str, description: str, label: str,
                                   amount: int) -> str:
@@ -133,6 +133,14 @@ class TelegramAPI:
             return None
         result = await self.call("getMe", {})
         return result if isinstance(result, dict) else None
+
+    async def set_my_commands(self, commands: list[tuple[str, str]]) -> None:
+        """Список команд в меню чата (BotFather). Молча пропускаем в режиме заглушки."""
+        if self.is_stub:
+            return
+        await self.call("setMyCommands", {
+            "commands": [{"command": name, "description": description[:256]} for name, description in commands],
+        })
 
     async def notify(self, chat_id: int, text: str, button_text: str | None = None, path: str = "",
                      rows: list[list[dict[str, Any]]] | None = None) -> bool:

@@ -69,6 +69,10 @@ async def _lifecycle(app: web.Application) -> AsyncIterator[None]:
             log.warning("getMe failed: %s", exc.description)
         if not c.bot_username and c.cfg.dev:
             c.bot_username = "signum_market_dev_bot"
+    try:
+        await c.telegram.set_my_commands([("start", "Открыть Signum Market")])
+    except TelegramError as exc:
+        log.warning("setMyCommands failed: %s", exc.description)
     if c.cfg.payments == "yookassa" and c.yookassa.is_stub:
         log.warning("ЮKassa без ключей магазина: ссылки на оплату — заглушки dev://pay/...")
     if c.cfg.dev:
