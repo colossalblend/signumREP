@@ -14,7 +14,6 @@ import { countLabel } from "../../lib/format";
 import { useAsync } from "../../lib/useAsync";
 import { haptic } from "../../lib/telegram";
 import { springs } from "../../lib/motion";
-import { Rating } from "../shared/Rating";
 import { SellerStrip } from "./components/SellerStrip";
 import { SortMenu } from "./components/SortMenu";
 import { useDebounced } from "./lib";
@@ -225,7 +224,6 @@ function AppRow({ app, index, onOpen }: { app: CatalogApp; index: number; onOpen
       <span className="app-row__body">
         <span className="app-row__title">{app.title}</span>
         <span className="app-row__meta">
-          {app.best_rating !== null && <Rating value={app.best_rating} />}
           <span>{categoryLabel(app.category)}</span>
           <span className="app-row__sep" />
           <span>{countLabel(app.offers_count, "продавец", "продавца", "продавцов")}</span>

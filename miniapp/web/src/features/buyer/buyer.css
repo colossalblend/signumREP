@@ -180,9 +180,11 @@
   --glass-radius: var(--r-pill);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
   height: 50px;
-  padding: 0 16px;
+  min-width: 50px;
+  padding: 0 15px;
   font-size: 14px;
   font-weight: 800;
   color: var(--text-2);
@@ -201,6 +203,7 @@
 
 .sort__label {
   display: inline-block;
+  overflow: hidden;
   white-space: nowrap;
 }
 
@@ -1691,12 +1694,6 @@
 }
 
 @media (max-width: 360px) {
-  .sort__btn {
-    padding: 0 14px;
-  }
-  .sort__label {
-    display: none;
-  }
   .how {
     grid-template-columns: 1fr;
   }

@@ -66,17 +66,23 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
     if (order.status === "pending_payment") return;
     if (order.status === "paid" || order.status === "delivered") {
       setStep("paid");
-      const id = order.id;
-      const t = window.setTimeout(() => {
-        onClose();
-        navigate(`/orders/${id}`, { state: { justPaid: true } });
-      }, 1700);
-      return () => window.clearTimeout(t);
+      return;
     }
     // Отменили или время вышло — назад к выбору.
     onClose();
     if (order.status === "expired") onOrderCreated?.();
   }, [order, step, navigate, onClose, onOrderCreated]);
+
+  // Даём успеху прозвучать и уводим на экран заказа.
+  const paidId = step === "paid" ? order?.id : undefined;
+  useEffect(() => {
+    if (!paidId) return;
+    const t = window.setTimeout(() => {
+      onClose();
+      navigate(`/orders/${paidId}`, { state: { justPaid: true } });
+    }, 1700);
+    return () => window.clearTimeout(t);
+  }, [paidId, navigate, onClose]);
 
   const recheck = async () => {
     if (!order) return;

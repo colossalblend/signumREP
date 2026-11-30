@@ -107,6 +107,7 @@ function hintOf(o: Order, now: number): string {
   }
   if ((o.status === "paid" || o.status === "delivered") && o.access_until) {
     const left = new Date(o.access_until).getTime() - now;
+    if (left > 3_600_000) return `Доступ ещё ${Math.floor(left / 3_600_000)} ч`;
     if (left > 0) return `Доступ ещё ${formatCountdown(left)}`;
   }
   return `${o.seller.display_name} · ${formatRelative(o.created_at, now)}`;

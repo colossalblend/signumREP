@@ -7,7 +7,7 @@
 
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, ChevronRight, Info, RefreshCw, Smartphone } from "lucide-react";
+import { Check, ChevronRight, RefreshCw, Smartphone } from "lucide-react";
 import { api, errorMessage } from "../../api";
 import type { BuyerDevice } from "../../api/types";
 import { EmptyState, Glass, GlassButton, Sheet, Skeleton, toast } from "../../components/ui";
@@ -127,7 +127,7 @@ export default function DevicePicker({ initial, minIos, confirmLabel = "Прод
 
         {stage === "model" && (
           <motion.div key="model" className="picker__stage" custom={dir} variants={slide} initial="initial" animate="animate" exit="exit">
-            <p className="picker__prompt">Выберите модель — так продавец поймёт, что приложение встанет.</p>
+            <p className="picker__prompt">Выберите модель</p>
             <Glass className="list-group picker-models" radius="xl" refract={false} role="listbox" aria-label="Модель iPhone">
               {data.models.map((m, i) => (
                 <motion.button
@@ -175,10 +175,7 @@ export default function DevicePicker({ initial, minIos, confirmLabel = "Прод
             <div>
               <p className="picker__prompt">Какая версия iOS?</p>
               <IosWheel values={data.ios_versions} value={ios} onChange={setIos} isDimmed={(v) => iosTooOld(v, minIos)} label="Версия iOS" />
-              <p className="picker__hint">
-                <Info aria-hidden="true" />
-                Посмотреть: Настройки → Основные → Об этом устройстве
-              </p>
+              <p className="picker__hint">Версию видно в «Настройки → Основные → Об этом устройстве»</p>
             </div>
 
             <AnimatePresence initial={false}>{tooOld && <TooOld key="old" minIos={minIos!} />}</AnimatePresence>
