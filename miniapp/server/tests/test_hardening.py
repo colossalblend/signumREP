@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from urllib.parse import quote
 
@@ -394,6 +395,7 @@ def test_sessions_and_db_outside_static_dir(tmp_path):
             Config.from_env(env)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions (0700) не поддерживаются в Windows")
 async def test_db_file_is_private(env):
     import os
     import stat
@@ -425,6 +427,7 @@ async def test_init_data_never_logged(env, caplog):
 
 # ── ipatool и CSP ───────────────────────────────────────────────────────────
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions (0700) не поддерживаются в Windows")
 def test_ipatool_session_dirs_are_private(tmp_path):
     import os
     import stat
