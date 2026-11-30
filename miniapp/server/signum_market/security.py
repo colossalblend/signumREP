@@ -103,7 +103,9 @@ async def error_middleware(request: web.Request, handler: Handler) -> web.Stream
         return error_response(exc.status, exc.code, exc.message, exc.headers)
     except web.HTTPException as exc:
         if not is_api(request):
-            raise
+            if exc.status < 400:
+                raise
+            return web.Response(status=exc.status, text=exc.reason or "Error", content_type="text/plain")
         mapping = {
             404: ("not_found", "Не найдено"),
             405: ("method_not_allowed", "Метод не поддерживается"),
