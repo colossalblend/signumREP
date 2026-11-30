@@ -1,84 +1,208 @@
-// ЗАГОТОВКА: шит оформления — сумма, продавец, iPhone, «Оплатить». Агент экранов заменит.
-// Поток: PUT /me/device (если сменили) → POST /orders → openPayment() → экран заказа (там опрос статуса).
+// Оформление в одном шите: iPhone → оплата → «Ждём оплату» → успех → экран заказа.
+// Поток: DevicePicker (PUT /me/device) → POST /orders → openPayment() → usePollOrder → paid.
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, errorMessage, newIdempotencyKey } from "../../api";
-import type { AppDetail, BuyerDevice, Offer } from "../../api/types";
-import { GlassButton, Price, SellerAvatar, Sheet, toast } from "../../components/ui";
+import { AnimatePresence, motion } from "motion/react";
+import { ChevronRight, ShieldCheck } from "lucide-react";
+import { api, errorMessage, isApiError, newIdempotencyKey } from "../../api";
+import type { AppDetail, BuyerDevice, Offer, Order } from "../../api/types";
+import { AppIcon, Glass, GlassButton, Price, SellerAvatar, Sheet, SuccessBurst, toast } from "../../components/ui";
 import { formatMoney } from "../../lib/format";
-import { openPayment } from "../../lib/payments";
+import { openPayment, usePollOrder } from "../../lib/payments";
+import { haptic } from "../../lib/telegram";
 import { storefrontLabel } from "../../lib/labels";
+import { springs } from "../../lib/motion";
 import { useMe } from "../../app/MeProvider";
 import DevicePicker from "./DevicePicker";
-import "../features.css";
+import { PaymentWaiting } from "./components/PaymentWaiting";
+import { PhoneGlyph } from "./components/PhoneGlyph";
+import { Rating } from "../shared/Rating";
+import { useMeasuredHeight } from "./lib";
+import "./buyer.css";
 
 export interface CheckoutSheetProps {
   open: boolean;
   onClose: () => void;
   app: AppDetail | null;
   offer: Offer | null;
+  /** Заказ создан — аккаунт продавца занят, список предложений стоит обновить. */
+  onOrderCreated?: () => void;
 }
 
-export default function CheckoutSheet({ open, onClose, app, offer }: CheckoutSheetProps) {
-  const { me, setMe } = useMe();
+type Step = "device" | "pay" | "waiting" | "paid";
+
+const TITLES: Record<Step, string> = {
+  device: "Ваш iPhone",
+  pay: "Оплата",
+  waiting: "Оплата",
+  paid: "Готово",
+};
+
+export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreated }: CheckoutSheetProps) {
+  const { me } = useMe();
   const navigate = useNavigate();
-  const [device, setDevice] = useState<BuyerDevice | null>(me?.device ?? null);
+  const [step, setStep] = useState<Step>("device");
+  const [device, setDevice] = useState<BuyerDevice | null>(null);
+  const [order, setOrder] = useState<Order | null>(null);
   const [busy, setBusy] = useState(false);
-  const [key, setKey] = useState(newIdempotencyKey);
+  const key = useRef(newIdempotencyKey());
+  const [bodyRef, height] = useMeasuredHeight<HTMLDivElement>();
 
   useEffect(() => {
-    if (open) {
-      setDevice(me?.device ?? null);
-      setKey(newIdempotencyKey());
+    if (!open) return;
+    setStep("device");
+    setDevice(null);
+    setOrder(null);
+    key.current = newIdempotencyKey();
+  }, [open, offer?.id]);
+
+  const onUpdate = useCallback((next: Order) => setOrder(next), []);
+  usePollOrder(step === "waiting" ? order : null, (id) => api.orders.get(id), onUpdate);
+
+  // Оплата пришла — сочный момент и переход к заказу.
+  useEffect(() => {
+    if (!order || step !== "waiting") return;
+    if (order.status === "pending_payment") return;
+    if (order.status === "paid" || order.status === "delivered") {
+      setStep("paid");
+      const id = order.id;
+      const t = window.setTimeout(() => {
+        onClose();
+        navigate(`/orders/${id}`, { state: { justPaid: true } });
+      }, 1700);
+      return () => window.clearTimeout(t);
     }
-  }, [open, me?.device]);
+    // Отменили или время вышло — назад к выбору.
+    onClose();
+    if (order.status === "expired") onOrderCreated?.();
+  }, [order, step, navigate, onClose, onOrderCreated]);
+
+  const recheck = async () => {
+    if (!order) return;
+    try {
+      setOrder(await api.orders.get(order.id));
+    } catch {
+      /* опрос повторит */
+    }
+  };
 
   const pay = async () => {
     if (!offer || !device) return;
     setBusy(true);
     try {
-      if (!me?.device || me.device.model !== device.model || me.device.ios !== device.ios) setMe(await api.updateDevice(device));
-      const res = await api.orders.create({ offer_id: offer.id, device }, { idempotencyKey: key });
+      const res = await api.orders.create({ offer_id: offer.id, device }, { idempotencyKey: key.current });
+      setOrder(res.order);
+      setStep("waiting");
+      onOrderCreated?.();
       const outcome = await openPayment(res);
-      onClose();
-      navigate(`/orders/${res.order.id}`);
-      if (outcome === "failed") toast.error("Не удалось открыть оплату. Попробуйте из заказа");
+      if (outcome === "failed") toast.error("Не получилось открыть оплату. Нажмите «Открыть оплату ещё раз»");
+      if (outcome === "paid" || outcome === "pending") void (async () => setOrder(await api.orders.get(res.order.id)))().catch(() => undefined);
     } catch (e) {
+      haptic.error();
       toast.error(errorMessage(e));
+      if (isApiError(e) && (e.code === "account_busy" || e.status === 404)) {
+        onOrderCreated?.();
+        onClose();
+      }
     } finally {
       setBusy(false);
     }
   };
 
+  // Закрыли шит во время ожидания — заказ никуда не делся, ведём к нему.
+  const close = () => {
+    if (step === "waiting" && order?.status === "pending_payment") {
+      onClose();
+      navigate(`/orders/${order.id}`);
+      return;
+    }
+    onClose();
+  };
+
+  const currency = me?.currency ?? "RUB";
+
   return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      dismissible={!busy}
-      title="Оформление"
-      subtitle={app?.title}
-      footer={
-        <GlassButton size="lg" block loading={busy} disabled={!device} onClick={pay}>
-          {offer && me ? `Оплатить ${formatMoney(offer.price, me.currency)}` : "Оплатить"}
-        </GlassButton>
-      }
-    >
-      {offer && (
-        <div className="stack" style={{ gap: 18 } as CSSProperties}>
-          <div className="row-between">
-            <div className="row">
-              <SellerAvatar name={offer.seller.display_name} size={40} verified={offer.seller.verified} />
-              <div>
-                <div className="t-h3">{offer.seller.display_name}</div>
-                <div className="t-xs t-faint">Аккаунт: {storefrontLabel(offer.storefront)}</div>
-              </div>
-            </div>
-            <Price amount={offer.price} size="lg" />
-          </div>
-          <DevicePicker value={device} onChange={setDevice} minIos={app?.min_ios} />
+    <Sheet open={open} onClose={close} dismissible={!busy && step !== "paid"} title={TITLES[step]} subtitle={step === "device" ? "Проверим, что приложение встанет" : undefined}>
+      <motion.div className="checkout" animate={{ height }} transition={springs.gentle} style={{ overflow: "hidden" }}>
+        <div ref={bodyRef} className="checkout__inner">
+          <AnimatePresence mode="wait" initial={false}>
+            {step === "device" && app && (
+              <motion.div key="device" initial={{ opacity: 0, x: -24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24, transition: { duration: 0.14 } }} transition={springs.gentle}>
+                <DevicePicker
+                  initial={me?.device}
+                  minIos={app.min_ios}
+                  onConfirm={(d) => {
+                    setDevice(d);
+                    setStep("pay");
+                  }}
+                />
+              </motion.div>
+            )}
+
+            {step === "pay" && app && offer && device && (
+              <motion.div key="pay" className="stack" style={{ gap: 16 }} initial={{ opacity: 0, x: 28 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24, transition: { duration: 0.14 } }} transition={springs.gentle}>
+                <Glass className="receipt" radius="xl" refract={false}>
+                  <div className="receipt__app">
+                    <AppIcon app={app} size={52} />
+                    <span className="receipt__app-text">
+                      <span className="receipt__title">{app.title}</span>
+                      <span className="t-xs t-faint">{app.developer}</span>
+                    </span>
+                  </div>
+                  <div className="receipt__rows">
+                    <div className="receipt__row">
+                      <SellerAvatar name={offer.seller.display_name} size={32} verified={offer.seller.verified} />
+                      <span className="receipt__row-text">
+                        <span className="receipt__k">Продавец</span>
+                        <span className="receipt__v">
+                          {offer.seller.display_name} <Rating value={offer.seller.rating} />
+                        </span>
+                      </span>
+                      <span className="receipt__aside">Аккаунт: {storefrontLabel(offer.storefront)}</span>
+                    </div>
+                    <button type="button" className="receipt__row receipt__row--btn" onClick={() => setStep("device")} aria-label={`iPhone: ${device.model}, iOS ${device.ios}. Изменить`}>
+                      <span className="receipt__phone">
+                        <PhoneGlyph model={device.model} size={30} />
+                      </span>
+                      <span className="receipt__row-text">
+                        <span className="receipt__k">iPhone</span>
+                        <span className="receipt__v">
+                          {device.model}, iOS {device.ios}
+                        </span>
+                      </span>
+                      <ChevronRight className="receipt__chev" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div className="receipt__total">
+                    <span>К оплате</span>
+                    <Price amount={offer.price} currency={currency} size="lg" />
+                  </div>
+                </Glass>
+                <p className="checkout__next">
+                  <ShieldCheck aria-hidden="true" />
+                  <span>Сразу после оплаты откроются данные для входа и кнопка установки. На всё — 24 часа.</span>
+                </p>
+                <GlassButton size="lg" block loading={busy} onClick={pay}>
+                  Оплатить {formatMoney(offer.price, currency)}
+                </GlassButton>
+              </motion.div>
+            )}
+
+            {step === "waiting" && order && (
+              <motion.div key="waiting" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.14 } }} transition={springs.gentle}>
+                <PaymentWaiting order={order} onOrder={setOrder} onMaybePaid={recheck} />
+              </motion.div>
+            )}
+
+            {step === "paid" && (
+              <motion.div key="paid" className="checkout__paid" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                <SuccessBurst title="Оплата прошла" text="Открываем заказ — можно устанавливать" />
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
-      )}
+      </motion.div>
     </Sheet>
   );
 }
