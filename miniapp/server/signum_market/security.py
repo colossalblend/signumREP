@@ -19,12 +19,16 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 API_PREFIX = "/api/v1"
 MAX_BODY = 64 * 1024
 
-# CSP для отдаваемого HTML — строго по контракту, плюс только ужесточающие директивы.
+# CSP для отдаваемого HTML: три директивы контракта (default-src, script-src, frame-ancestors)
+# плюс те же уточнения, что в мета-теге miniapp/web/index.html (оба CSP действуют одновременно,
+# поэтому они обязаны совпадать): стили-атрибуты для motion, картинки https/data (иконки
+# приложений, аватары Telegram), всё остальное — только свой origin.
 HTML_CSP = (
     "default-src 'self'; "
     "script-src 'self' https://telegram.org; "
     "frame-ancestors https://web.telegram.org https://*.telegram.org; "
-    "object-src 'none'; base-uri 'none'; form-action 'none'"
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; "
+    "object-src 'none'; base-uri 'self'; form-action 'none'"
 )
 # Для JSON и прочих ответов — запрещено всё.
 API_CSP = "default-src 'none'; frame-ancestors 'none'"

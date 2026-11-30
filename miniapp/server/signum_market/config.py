@@ -55,7 +55,7 @@ class Config:
     allowed_origin: str = ""
     static_dir: str = str(_DEFAULT_STATIC)
     host: str = "127.0.0.1"
-    port: int = 8090
+    port: int = 8080
     trust_proxy: bool = False
     run_background_tasks: bool = True
     seed_demo: bool = False
@@ -135,7 +135,7 @@ class Config:
             allowed_origin=env.get("MINIAPP_ALLOWED_ORIGIN", "").strip().rstrip("/"),
             static_dir=static_dir,
             host=env.get("MINIAPP_HOST", "127.0.0.1").strip() or "127.0.0.1",
-            port=_int(env, "MINIAPP_PORT", 8090),
+            port=_int(env, "MINIAPP_PORT", 8080),
             trust_proxy=_bool(env.get("MINIAPP_TRUST_PROXY", "0")),
             seed_demo=dev and _bool(env.get("MINIAPP_SEED_DEMO", "1")),
         )

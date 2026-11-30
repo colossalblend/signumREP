@@ -2,7 +2,7 @@
 """Сгенерировать подписанный initData для ручной проверки API.
 
     python tools/make_initdata.py --id 111 --name Иван
-    curl -H "Authorization: tma $(python tools/make_initdata.py --id 111)" http://127.0.0.1:8090/api/v1/me
+    curl -H "Authorization: tma $(python tools/make_initdata.py --id 111)" http://127.0.0.1:8080/api/v1/me
 
 По умолчанию подписывает токеном из BOT_TOKEN, а если его нет — токеном
 режима разработки (MINIAPP_DEV=1 без BOT_TOKEN).
