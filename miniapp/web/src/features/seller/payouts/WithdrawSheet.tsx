@@ -12,7 +12,7 @@ import { formatMoney, formatNumber, formatRelative } from "../../../lib/format";
 import { springs } from "../../../lib/motion";
 import { haptic } from "../../../lib/telegram";
 import { BankPicker } from "./BankPicker";
-import { BankAvatar, CardBrandMark, MethodIcon, NETWORK_LABEL } from "./common";
+import { BankAvatar, CardBrandMark, MethodIcon, NETWORK_LABEL, guessNetwork } from "./common";
 import {
   amountError,
   cardBrand,
@@ -428,7 +428,7 @@ export function WithdrawSheet({ open, onClose, onCreated, onFinished }: Withdraw
                         {currency === "RUB" && <span className="pw-summary__rub">₽</span>}
                       </span>
                       <div className="pw-summary__rows">
-                        <SummaryRow k="Способ" v={method === "card" ? "На карту" : method === "sbp" ? "По СБП" : selectedSaved ? "Крипта" : `Крипта · ${NETWORK_LABEL[draft.network]}`} lead={<MethodIcon method={method} size={32} />} />
+                        <SummaryRow k="Способ" v={method === "card" ? "На карту" : method === "sbp" ? "По СБП" : selectedSaved ? "Крипта" : `Крипта · ${NETWORK_LABEL[draft.network]}`} lead={<MethodIcon method={method} size={32} network={method === "crypto" ? (selectedSaved ? guessNetwork(selectedSaved.label) : draft.network) : undefined} />} />
                         <SummaryRow k="Куда" v={selectedSaved ? selectedSaved.label : destinationPreview(method, draft)} mono={method === "crypto"} />
                         {isNew && method === "sbp" && draft.bank && <SummaryRow k="Банк" v={draft.bank.name} lead={<BankAvatar name={draft.bank.name} size={32} />} />}
                         {isNew && method === "sbp" && <SummaryRow k="Получатель" v={draft.recipient.trim()} />}
@@ -608,7 +608,7 @@ function SavedCard({
         ) : (
           <motion.div key="row" className="pw-choice-row" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
             <button type="button" role="radio" aria-checked={selected} className={`pw-choice ${selected ? "is-selected" : ""}`} onClick={onSelect}>
-              <MethodIcon method={saved.method} size={36} />
+              <MethodIcon method={saved.method} size={36} network={saved.method === "crypto" ? guessNetwork(saved.label) : undefined} />
               <span className="pw-choice__body">
                 <span className="pw-choice__title">{saved.label}</span>
                 <span className="pw-choice__sub">Последний раз {formatRelative(saved.last_used_at)}</span>
