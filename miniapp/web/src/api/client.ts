@@ -1,26 +1,33 @@
-// HTTP-клиент Signum Market API (/api/v1). Типы ответов — из ./types (источник истины).
+// HTTP-клиент Signum Market API (/api/v1), ревизия 2 контракта. Типы — из ./types (источник истины).
 // Каждый запрос несёт `Authorization: tma <initData>`; изменяющие — `X-Idempotency-Key`.
 
 import { getInitData } from "../lib/telegram";
 import type {
+  AccountApp,
+  AccountAppUpdate,
+  AccountLoginRequest,
+  AccountLoginResponse,
   AdminOrder,
   AdminSeller,
   AdminStats,
   AdminUser,
   AppDetail,
+  AppleAccount,
   AuditEntry,
+  BuyerDevice,
   CatalogApp,
   CatalogResponse,
   Category,
+  CreateOrderRequest,
   CreateOrderResponse,
   Credentials,
+  DeviceCatalog,
   ListResponse,
   Me,
   Order,
   OrderStatus,
   SellerApplication,
   SellerDashboard,
-  SellerOffer,
   SellerOrder,
   SellerStatus,
   TwoFaRequest,
@@ -32,7 +39,7 @@ export class ApiError extends Error {
   /** HTTP-статус; 0 — сеть недоступна или таймаут. */
   readonly status: number;
   /** Машинный код из контракта: bad_request, unauthorized, forbidden, banned, not_found,
-   *  conflict, validation, rate_limited, internal; клиентские: network, timeout, aborted. */
+   *  conflict, account_busy, validation, rate_limited, internal; клиентские: network, timeout, aborted. */
   readonly code: string;
   /** Секунды из заголовка Retry-After (для 429). */
   readonly retryAfter: number | null;
@@ -52,13 +59,13 @@ export function isApiError(e: unknown): e is ApiError {
 
 const STATUS_CODES: Record<number, [string, string]> = {
   400: ["bad_request", "Некорректный запрос"],
-  401: ["unauthorized", "Сессия Telegram устарела. Откройте приложение заново."],
+  401: ["unauthorized", "Откройте Маркет заново из Telegram"],
   403: ["forbidden", "Недостаточно прав"],
   404: ["not_found", "Не найдено"],
   409: ["conflict", "Действие сейчас недоступно"],
   422: ["validation", "Проверьте введённые данные"],
-  429: ["rate_limited", "Слишком часто. Попробуйте чуть позже."],
-  500: ["internal", "Ошибка сервера. Попробуйте ещё раз."],
+  429: ["rate_limited", "Слишком часто. Подождите немного"],
+  500: ["internal", "Что-то сломалось. Попробуйте ещё раз"],
 };
 
 /** Человеческий текст ошибки для тостов. */
@@ -80,10 +87,14 @@ export interface MutateOptions {
   idempotencyKey?: string;
 }
 
+export type CatalogSortId = "popular" | "price_asc" | "price_desc" | "rating";
+
 export interface CatalogQuery {
   query?: string;
   category?: Category | "all";
-  sort?: "popular" | "price_asc" | "price_desc" | "rating";
+  /** id продавца из ленты продавцов. */
+  seller?: string;
+  sort?: CatalogSortId;
 }
 
 export interface SellerApplyBody {
@@ -91,23 +102,6 @@ export interface SellerApplyBody {
   about: string;
   contact: string;
 }
-
-export interface CreateOfferBody {
-  app_id: string;
-  price_stars: number;
-  storefront: string;
-  apple_id: string;
-  apple_password: string;
-  slots: number;
-}
-
-export type UpdateOfferBody = Partial<{
-  price_stars: number;
-  slots: number;
-  active: boolean;
-  apple_id: string;
-  apple_password: string;
-}>;
 
 export interface CreateAppBody {
   title: string;
@@ -128,22 +122,30 @@ export type UserAction = "ban" | "unban";
 export interface Api {
   /** GET /me */
   me(o?: ReadOptions): Promise<Me>;
+  /** PUT /me/device — запомнить iPhone покупателя */
+  updateDevice(device: BuyerDevice, o?: MutateOptions): Promise<Me>;
+  /** GET /devices — модели iPhone и версии iOS для выбора */
+  devices(o?: ReadOptions): Promise<DeviceCatalog>;
   catalog: {
-    /** GET /catalog */
+    /** GET /catalog — приложения + лента продавцов + категории */
     list(q?: CatalogQuery, o?: ReadOptions): Promise<CatalogResponse>;
     /** GET /apps/{app_id} */
     app(appId: string, o?: ReadOptions): Promise<AppDetail>;
   };
   orders: {
-    /** POST /orders → заказ + invoice_link для openInvoice() */
-    create(offerId: string, o?: MutateOptions): Promise<CreateOrderResponse>;
+    /** POST /orders → заказ + ссылка на оплату (см. openPayment в lib/payments.ts) */
+    create(body: CreateOrderRequest, o?: MutateOptions): Promise<CreateOrderResponse>;
     /** GET /orders */
     list(o?: ReadOptions): Promise<ListResponse<Order>>;
-    /** GET /orders/{id} */
+    /** GET /orders/{id} — опрашивать каждые 3 с, пока pending_payment */
     get(orderId: string, o?: ReadOptions): Promise<Order>;
-    /** POST /orders/{id}/reveal — данные Apple ID (только paid/delivered, до access_until) */
+    /** POST /orders/{id}/pay — новая ссылка на оплату (только pending_payment) */
+    pay(orderId: string, o?: MutateOptions): Promise<CreateOrderResponse>;
+    /** POST /orders/{id}/cancel — pending_payment → expired, аккаунт освобождается */
+    cancel(orderId: string, o?: MutateOptions): Promise<Order>;
+    /** POST /orders/{id}/reveal — данные для входа (только paid/delivered, до access_until) */
     reveal(orderId: string, o?: MutateOptions): Promise<Credentials>;
-    /** POST /orders/{id}/2fa — запросить код у продавца (раз в 60 с, ≤ 5 на заказ) */
+    /** POST /orders/{id}/2fa — попросить код у продавца (раз в 60 с, ≤ 5 на заказ) */
     requestTwoFa(orderId: string, o?: MutateOptions): Promise<TwoFaRequest>;
     /** GET /orders/{id}/2fa — последний запрос (код виден 5 минут) или null */
     getTwoFa(orderId: string, o?: ReadOptions): Promise<TwoFaRequest | null>;
@@ -155,16 +157,28 @@ export interface Api {
   seller: {
     /** POST /seller/apply */
     apply(body: SellerApplyBody, o?: MutateOptions): Promise<SellerApplication>;
+    /** GET /seller/application — заявка или null */
+    application(o?: ReadOptions): Promise<SellerApplication | null>;
     /** GET /seller/dashboard */
     dashboard(o?: ReadOptions): Promise<SellerDashboard>;
-    /** GET /seller/offers */
-    offers(o?: ReadOptions): Promise<ListResponse<SellerOffer>>;
-    /** POST /seller/offers */
-    createOffer(body: CreateOfferBody, o?: MutateOptions): Promise<SellerOffer>;
-    /** PATCH /seller/offers/{id} */
-    updateOffer(offerId: string, patch: UpdateOfferBody, o?: MutateOptions): Promise<SellerOffer>;
-    /** DELETE /seller/offers/{id} */
-    deleteOffer(offerId: string, o?: MutateOptions): Promise<{ ok: true }>;
+    /** GET /seller/accounts */
+    accounts(o?: ReadOptions): Promise<ListResponse<AppleAccount>>;
+    /** POST /seller/accounts — вход в Apple ID; needs_code → затем submitCode */
+    addAccount(body: AccountLoginRequest, o?: MutateOptions): Promise<AccountLoginResponse>;
+    /** POST /seller/accounts/{id}/code — 6 цифр */
+    submitCode(accountId: string, code: string, o?: MutateOptions): Promise<AppleAccount>;
+    /** POST /seller/accounts/{id}/password — повторный вход с новым паролем */
+    changePassword(accountId: string, password: string, o?: MutateOptions): Promise<AccountLoginResponse>;
+    /** POST /seller/accounts/{id}/sync — обновить список покупок */
+    syncAccount(accountId: string, o?: MutateOptions): Promise<AppleAccount>;
+    /** PATCH /seller/accounts/{id} — включить/выключить (занятый → 409 account_busy) */
+    setAccountEnabled(accountId: string, enabled: boolean, o?: MutateOptions): Promise<AppleAccount>;
+    /** DELETE /seller/accounts/{id} */
+    deleteAccount(accountId: string, o?: MutateOptions): Promise<{ ok: true }>;
+    /** GET /seller/accounts/{id}/apps — покупки аккаунта */
+    accountApps(accountId: string, o?: ReadOptions): Promise<ListResponse<AccountApp>>;
+    /** PUT /seller/accounts/{id}/apps/{app_store_id} — продавать/нет + цена */
+    updateAccountApp(accountId: string, appStoreId: string, body: AccountAppUpdate, o?: MutateOptions): Promise<AccountApp>;
     /** GET /seller/orders */
     orders(o?: ReadOptions): Promise<ListResponse<SellerOrder>>;
     /** GET /seller/2fa — ожидающие запросы кодов */
@@ -179,6 +193,8 @@ export interface Api {
     sellers(status?: Exclude<SellerStatus, "none">, o?: ReadOptions): Promise<ListResponse<AdminSeller>>;
     /** POST /admin/sellers/{id}/{approve|reject|suspend|restore} */
     sellerAction(sellerId: string, action: SellerAction, note?: string, o?: MutateOptions): Promise<AdminSeller>;
+    /** GET /admin/sellers/{id}/accounts */
+    sellerAccounts(sellerId: string, o?: ReadOptions): Promise<ListResponse<AppleAccount>>;
     /** GET /admin/apps */
     apps(o?: ReadOptions): Promise<ListResponse<CatalogApp>>;
     /** POST /admin/apps */
@@ -205,7 +221,7 @@ export interface Api {
 const BASE = "/api/v1";
 const TIMEOUT_MS = 15_000;
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 function uuid(): string {
   const c: Crypto = globalThis.crypto;
@@ -266,9 +282,9 @@ async function request<T>(
       referrerPolicy: "no-referrer",
     });
   } catch (e) {
-    if (timedOut) throw new ApiError(0, "timeout", "Сервер не ответил за 15 секунд. Проверьте связь.");
+    if (timedOut) throw new ApiError(0, "timeout", "Долго нет ответа. Проверьте интернет и попробуйте ещё раз");
     if (opts.signal?.aborted) throw new ApiError(0, "aborted", "Запрос отменён");
-    throw new ApiError(0, "network", "Нет связи с сервером");
+    throw new ApiError(0, "network", "Нет соединения. Проверьте интернет");
   } finally {
     window.clearTimeout(timer);
     opts.signal?.removeEventListener("abort", onOuterAbort);
@@ -300,15 +316,24 @@ async function request<T>(
 
 export const httpApi: Api = {
   me: (o) => request("GET", "/me", undefined, o),
+  updateDevice: (device, o) => request("PUT", "/me/device", device, o),
+  devices: (o) => request("GET", "/devices", undefined, o),
   catalog: {
     list: (q = {}, o) =>
-      request("GET", "/catalog" + qs({ query: q.query, category: q.category === "all" ? undefined : q.category, sort: q.sort }), undefined, o),
+      request(
+        "GET",
+        "/catalog" + qs({ query: q.query, category: q.category === "all" ? undefined : q.category, seller: q.seller, sort: q.sort }),
+        undefined,
+        o,
+      ),
     app: (appId, o) => request("GET", `/apps/${seg(appId)}`, undefined, o),
   },
   orders: {
-    create: (offerId, o) => request("POST", "/orders", { offer_id: offerId }, o),
+    create: (body, o) => request("POST", "/orders", body, o),
     list: (o) => request("GET", "/orders", undefined, o),
     get: (id, o) => request("GET", `/orders/${seg(id)}`, undefined, o),
+    pay: (id, o) => request("POST", `/orders/${seg(id)}/pay`, undefined, o),
+    cancel: (id, o) => request("POST", `/orders/${seg(id)}/cancel`, undefined, o),
     reveal: (id, o) => request("POST", `/orders/${seg(id)}/reveal`, undefined, o),
     requestTwoFa: (id, o) => request("POST", `/orders/${seg(id)}/2fa`, undefined, o),
     getTwoFa: (id, o) => request("GET", `/orders/${seg(id)}/2fa`, undefined, o),
@@ -317,11 +342,17 @@ export const httpApi: Api = {
   },
   seller: {
     apply: (body, o) => request("POST", "/seller/apply", body, o),
+    application: (o) => request("GET", "/seller/application", undefined, o),
     dashboard: (o) => request("GET", "/seller/dashboard", undefined, o),
-    offers: (o) => request("GET", "/seller/offers", undefined, o),
-    createOffer: (body, o) => request("POST", "/seller/offers", body, o),
-    updateOffer: (id, patch, o) => request("PATCH", `/seller/offers/${seg(id)}`, patch, o),
-    deleteOffer: (id, o) => request("DELETE", `/seller/offers/${seg(id)}`, undefined, o),
+    accounts: (o) => request("GET", "/seller/accounts", undefined, o),
+    addAccount: (body, o) => request("POST", "/seller/accounts", body, o),
+    submitCode: (id, code, o) => request("POST", `/seller/accounts/${seg(id)}/code`, { code }, o),
+    changePassword: (id, password, o) => request("POST", `/seller/accounts/${seg(id)}/password`, { password }, o),
+    syncAccount: (id, o) => request("POST", `/seller/accounts/${seg(id)}/sync`, undefined, o),
+    setAccountEnabled: (id, enabled, o) => request("PATCH", `/seller/accounts/${seg(id)}`, { enabled }, o),
+    deleteAccount: (id, o) => request("DELETE", `/seller/accounts/${seg(id)}`, undefined, o),
+    accountApps: (id, o) => request("GET", `/seller/accounts/${seg(id)}/apps`, undefined, o),
+    updateAccountApp: (id, appStoreId, body, o) => request("PUT", `/seller/accounts/${seg(id)}/apps/${seg(appStoreId)}`, body, o),
     orders: (o) => request("GET", "/seller/orders", undefined, o),
     twoFa: (o) => request("GET", "/seller/2fa", undefined, o),
     answerTwoFa: (id, code, o) => request("POST", `/seller/2fa/${seg(id)}`, { code }, o),
@@ -329,8 +360,8 @@ export const httpApi: Api = {
   admin: {
     stats: (o) => request("GET", "/admin/stats", undefined, o),
     sellers: (status, o) => request("GET", "/admin/sellers" + qs({ status }), undefined, o),
-    sellerAction: (id, action, note, o) =>
-      request("POST", `/admin/sellers/${seg(id)}/${action}`, note ? { note } : {}, o),
+    sellerAction: (id, action, note, o) => request("POST", `/admin/sellers/${seg(id)}/${action}`, note ? { note } : {}, o),
+    sellerAccounts: (id, o) => request("GET", `/admin/sellers/${seg(id)}/accounts`, undefined, o),
     apps: (o) => request("GET", "/admin/apps", undefined, o),
     createApp: (body, o) => request("POST", "/admin/apps", body, o),
     updateApp: (id, patch, o) => request("PATCH", `/admin/apps/${seg(id)}`, patch, o),
@@ -338,8 +369,7 @@ export const httpApi: Api = {
     refund: (id, note, o) => request("POST", `/admin/orders/${seg(id)}/refund`, { note }, o),
     resolve: (id, note, o) => request("POST", `/admin/orders/${seg(id)}/resolve`, { note }, o),
     users: (query, o) => request("GET", "/admin/users" + qs({ query }), undefined, o),
-    userAction: (id, action, note, o) =>
-      request("POST", `/admin/users/${seg(id)}/${action}`, note ? { note } : {}, o),
+    userAction: (id, action, note, o) => request("POST", `/admin/users/${seg(id)}/${action}`, note ? { note } : {}, o),
     audit: (limit = 100, o) => request("GET", "/admin/audit" + qs({ limit }), undefined, o),
   },
 };

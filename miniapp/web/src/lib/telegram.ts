@@ -365,7 +365,8 @@ export const haptic = {
   error: () => hapticCall((h) => h.notificationOccurred("error")),
 };
 
-// ───────────────────────── Оплата (Telegram Stars) ─────────────────────────
+// ───────────────────────── Оплата Telegram Stars (второй вариант оплаты) ─────────────────────────
+// Основной путь оплаты — см. lib/payments.ts → openPayment().
 
 type MockInvoiceHandler = (link: string) => Promise<InvoiceStatus>;
 let mockInvoiceHandler: MockInvoiceHandler | null = null;
@@ -396,29 +397,35 @@ export function openInvoice(link: string): Promise<InvoiceStatus> {
 
 // ───────────────────────── Внешние ссылки ─────────────────────────
 
-const EXTERNAL_HOSTS = new Set(["apps.apple.com", "itunes.apple.com"]);
+const EXTERNAL_HOSTS = new Set(["apps.apple.com", "itunes.apple.com", "yoomoney.ru", "yookassa.ru"]);
+const EXTERNAL_SUFFIXES = [".yookassa.ru", ".yoomoney.ru"];
 const TELEGRAM_HOSTS = new Set(["t.me"]);
 
-/**
- * Открывает внешнюю ссылку ТОЛЬКО из белого списка (App Store, t.me).
- * Возвращает false и ничего не делает для остальных адресов.
- */
-export function openExternal(url: string): boolean {
-  let parsed: URL;
+/** Разрешён ли адрес для открытия наружу (белый список из CONTRACT.md). */
+export function isAllowedExternal(url: string): boolean {
   try {
-    parsed = new URL(url);
+    const u = new URL(url);
+    if (u.protocol !== "https:" || u.username || u.password) return false;
+    const host = u.hostname.toLowerCase();
+    return TELEGRAM_HOSTS.has(host) || EXTERNAL_HOSTS.has(host) || EXTERNAL_SUFFIXES.some((s) => host.endsWith(s));
   } catch {
     return false;
   }
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password) return false;
-  const host = parsed.hostname.toLowerCase();
+}
+
+/**
+ * Открывает внешнюю ссылку ТОЛЬКО из белого списка: App Store, ЮMoney/ЮKassa (оплата), t.me.
+ * Возвращает false и ничего не делает для остальных адресов.
+ */
+export function openExternal(url: string): boolean {
+  if (!isAllowedExternal(url)) return false;
+  const parsed = new URL(url);
   const wa = webApp();
-  if (TELEGRAM_HOSTS.has(host)) {
+  if (TELEGRAM_HOSTS.has(parsed.hostname.toLowerCase())) {
     if (wa && isInTelegram()) wa.openTelegramLink(parsed.toString());
     else window.open(parsed.toString(), "_blank", "noopener,noreferrer");
     return true;
   }
-  if (!EXTERNAL_HOSTS.has(host)) return false;
   if (wa && isInTelegram()) wa.openLink(parsed.toString());
   else window.open(parsed.toString(), "_blank", "noopener,noreferrer");
   return true;

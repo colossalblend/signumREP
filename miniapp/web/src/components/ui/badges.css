@@ -1,20 +1,26 @@
-/* ─────────────── Stars ─────────────── */
+/* ─────────────── Price ─────────────── */
 
-.stars {
+.price {
   display: inline-flex;
   align-items: center;
-  gap: 0.28em;
+  gap: 0.24em;
   font-weight: 800;
   line-height: 1;
   white-space: nowrap;
   color: var(--text);
 }
 
-.stars__prefix {
+.price__prefix {
   font-weight: 600;
   color: var(--text-3);
   margin-right: 0.1em;
   font-size: 0.82em;
+}
+
+.price__rub {
+  font-weight: 700;
+  color: var(--accent-ink);
+  font-size: 0.9em;
 }
 
 .star-glyph {
@@ -22,27 +28,33 @@
   filter: drop-shadow(0 1px 1.5px rgb(255 106 43 / 0.35));
 }
 
-.stars--xs {
+.price--xs {
   font-size: 12px;
 }
-.stars--sm {
+.price--sm {
   font-size: 14px;
 }
-.stars--md {
+.price--md {
   font-size: 16px;
 }
-.stars--lg {
+.price--lg {
   font-size: 20px;
   font-family: var(--font-display);
   font-weight: 600;
   letter-spacing: -0.02em;
 }
-.stars--xl {
+.price--xl {
   font-size: 32px;
   font-family: var(--font-display);
   font-weight: 800;
   letter-spacing: -0.04em;
-  gap: 0.18em;
+  gap: 0.16em;
+}
+.price--lg .price__rub,
+.price--xl .price__rub {
+  font-family: var(--font-text);
+  font-weight: 800;
+  font-size: 0.78em;
 }
 
 /* ─────────────── Pills (статусы) ─────────────── */

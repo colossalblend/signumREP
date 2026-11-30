@@ -7,10 +7,6 @@ export function formatNumber(n: number): string {
   return nf.format(Math.round(n)).replace(/ | /g, " ");
 }
 
-/** Сумма в Stars без знака (знак ★ рисует компонент <Stars>). */
-export function formatStars(n: number): string {
-  return formatNumber(n);
-}
 
 export function plural(n: number, one: string, few: string, many: string): string {
   const a = Math.abs(n);
@@ -81,4 +77,9 @@ export function stableHue(name: string): number {
 export function initial(name: string): string {
   const ch = Array.from(name.trim())[0] ?? "?";
   return ch.toUpperCase();
+}
+
+/** Сумма текстом для кнопок и подписей: «149 ₽» или «149 Stars». */
+export function formatMoney(amount: number, currency: "RUB" | "XTR" = "RUB"): string {
+  return currency === "XTR" ? `${formatNumber(amount)} Stars` : `${formatNumber(amount)} ₽`;
 }

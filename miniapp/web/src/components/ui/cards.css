@@ -201,3 +201,11 @@ a.list-row:active {
   width: 18px;
   height: 18px;
 }
+
+.stat-card__rub {
+  font-family: var(--font-text);
+  font-size: 0.7em;
+  font-weight: 800;
+  color: var(--accent-ink);
+  margin-left: 2px;
+}

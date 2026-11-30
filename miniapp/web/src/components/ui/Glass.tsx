@@ -15,7 +15,7 @@ export type GlassTint = "neutral" | "tangerine" | "grapefruit" | "lime" | "sun" 
 export type GlassIntensity = "soft" | "regular" | "strong";
 export type RadiusToken = "xs" | "sm" | "md" | "lg" | "xl" | "2xl" | "pill";
 
-export interface GlassProps extends HTMLAttributes<HTMLElement> {
+export interface GlassOwnProps {
   /** Тег или компонент-обёртка. По умолчанию div. */
   as?: ElementType;
   /** Токен скругления или число в px. По умолчанию "lg" (22px). */
@@ -31,9 +31,21 @@ export interface GlassProps extends HTMLAttributes<HTMLElement> {
   /** Без тени под стеклом (для вложенных элементов). */
   flat?: boolean;
   children?: ReactNode;
-  // Пропсы для `as`-компонентов (NavLink, Link…) прокидываются как есть.
-  [key: string]: unknown;
 }
+
+/** Частые пропсы для `as`-элементов/компонентов (button, a, Link, NavLink) — прокидываются как есть. */
+interface PassThroughProps {
+  type?: "button" | "submit" | "reset";
+  disabled?: boolean;
+  href?: string;
+  target?: string;
+  rel?: string;
+  to?: string;
+  end?: boolean;
+  replace?: boolean;
+}
+
+export type GlassProps = GlassOwnProps & PassThroughProps & HTMLAttributes<HTMLElement>;
 
 function radiusValue(r: GlassProps["radius"]): string {
   if (typeof r === "number") return `${r}px`;

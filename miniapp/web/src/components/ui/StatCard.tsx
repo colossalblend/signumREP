@@ -1,19 +1,20 @@
-// Карточка метрики: подпись, анимированное число (или Stars), опционально дельта и спарклайн.
+// Карточка метрики: подпись, анимированное число (или сумма в валюте площадки), подпись и спарклайн.
 //
-// <StatCard label="Баланс" value={dash.balance_stars} format="stars" icon={<Wallet />} tone="tangerine" spark={dash.sales_7d} />
+// <StatCard label="Баланс" value={dash.balance} format="money" icon={<Wallet />} tone="tangerine" spark={dash.sales_7d} />
 
 import type { ReactNode } from "react";
 import { Glass } from "./Glass";
 import { AnimatedNumber } from "./AnimatedNumber";
 import { Sparkline, type SparkTone } from "./Sparkline";
 import { StarGlyph } from "./Stars";
+import { useCurrency } from "./Price";
 import "./cards.css";
 
 export interface StatCardProps {
   label: string;
   value: number;
-  /** "stars" — со знаком ★. */
-  format?: "number" | "stars";
+  /** "money" — сумма в валюте площадки (₽ или знак звезды). */
+  format?: "number" | "money";
   icon?: ReactNode;
   tone?: SparkTone;
   /** Мелкая подпись под числом («+3 за сегодня»). */
@@ -25,6 +26,7 @@ export interface StatCardProps {
 }
 
 export function StatCard({ label, value, format = "number", icon, tone = "tangerine", caption, spark, wide = false, onClick }: StatCardProps) {
+  const currency = useCurrency();
   return (
     <Glass
       as={onClick ? "button" : "div"}
@@ -40,8 +42,9 @@ export function StatCard({ label, value, format = "number", icon, tone = "tanger
         <span className="stat-card__label">{label}</span>
       </span>
       <span className="stat-card__value">
-        {format === "stars" && <StarGlyph size={wide ? 26 : 20} />}
+        {format === "money" && currency === "XTR" && <StarGlyph size={wide ? 26 : 20} />}
         <AnimatedNumber value={value} />
+        {format === "money" && currency === "RUB" && <span className="stat-card__rub">₽</span>}
       </span>
       {(caption || spark) && (
         <span className="stat-card__foot">

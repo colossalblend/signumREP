@@ -1,12 +1,9 @@
-// Сумма в Telegram Stars с собственным SVG-знаком (не эмодзи).
+// Собственный SVG-знак Telegram Stars (не эмодзи). Суммы рисует <Price>.
 //
-// <Stars amount={149} />  <Stars amount={1280} size="xl" />  <StarGlyph size={14} />
+// <StarGlyph size={14} />  <StarGlyph mono />
 
 import { useId } from "react";
-import { formatStars } from "../../lib/format";
 import "./badges.css";
-
-export type StarsSize = "xs" | "sm" | "md" | "lg" | "xl";
 
 /** Пятиконечная звезда со скруглёнными лучами и сочным градиентом sun → tangerine. */
 export function StarGlyph({ size = 16, className = "", mono = false }: { size?: number; className?: string; mono?: boolean }) {
@@ -31,24 +28,3 @@ export function StarGlyph({ size = 16, className = "", mono = false }: { size?: 
   );
 }
 
-const GLYPH: Record<StarsSize, number> = { xs: 11, sm: 13, md: 16, lg: 20, xl: 28 };
-
-export interface StarsProps {
-  amount: number;
-  size?: StarsSize;
-  /** Подпись перед суммой: «от». */
-  prefix?: string;
-  /** Знак ★ одноцветный (currentColor) — для заливок. */
-  mono?: boolean;
-  className?: string;
-}
-
-export function Stars({ amount, size = "md", prefix, mono, className = "" }: StarsProps) {
-  return (
-    <span className={`stars stars--${size} ${className}`} aria-label={`${prefix ? prefix + " " : ""}${amount} Stars`}>
-      {prefix && <span className="stars__prefix">{prefix}</span>}
-      <StarGlyph size={GLYPH[size]} mono={mono} />
-      <span className="stars__amount t-num">{formatStars(amount)}</span>
-    </span>
-  );
-}
