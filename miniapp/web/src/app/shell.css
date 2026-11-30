@@ -12,27 +12,6 @@
   width: 100%;
 }
 
-.splash {
-  position: fixed;
-  inset: 0;
-  z-index: 5;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 16px;
-}
-
-.splash svg {
-  filter: drop-shadow(0 18px 30px rgb(255 106 43 / 0.45));
-}
-
-.splash__name {
-  font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 18px;
-  letter-spacing: -0.02em;
-}
-
 .center-screen {
   display: grid;
   place-content: center;

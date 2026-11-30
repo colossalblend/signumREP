@@ -19,10 +19,86 @@
     <meta name="format-detection" content="telephone=no" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <title>Signum Market</title>
+    <!-- Заставка загрузки: видна сразу, до скриптов и шрифтов. Убирается из src/lib/boot.ts. -->
+    <style>
+      html, body { margin: 0; background: #140e12; }
+      html[data-theme="light"], html[data-theme="light"] body { background: #fff4ea; }
+      #boot {
+        position: fixed; inset: 0; z-index: 9999; display: grid; place-content: center; justify-items: center; gap: 18px;
+        background:
+          radial-gradient(60vmax 60vmax at 15% 10%, rgb(255 106 43 / 0.32), transparent 60%),
+          radial-gradient(55vmax 55vmax at 90% 85%, rgb(255 63 108 / 0.26), transparent 60%),
+          radial-gradient(40vmax 40vmax at 85% 15%, rgb(110 42 90 / 0.45), transparent 60%),
+          #140e12;
+        color: #fff3e6;
+        font: 800 17px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+        letter-spacing: -0.02em;
+        transition: opacity 0.32s ease, transform 0.32s ease, visibility 0s linear 0.32s;
+      }
+      html[data-theme="light"] #boot {
+        background:
+          radial-gradient(60vmax 60vmax at 15% 10%, rgb(255 106 43 / 0.22), transparent 60%),
+          radial-gradient(55vmax 55vmax at 90% 85%, rgb(255 63 108 / 0.16), transparent 60%),
+          #fff4ea;
+        color: #1e1418;
+      }
+      #boot.is-gone { opacity: 0; transform: scale(1.04); visibility: hidden; pointer-events: none; }
+      .boot__orb { position: relative; width: 88px; height: 88px; }
+      .boot__orb::before {
+        content: ""; position: absolute; inset: -14px; border-radius: 50%;
+        background: radial-gradient(closest-side, rgb(255 106 43 / 0.5), transparent);
+        animation: boot-breathe 1.8s ease-in-out infinite;
+      }
+      .boot__orb::after {
+        content: ""; position: absolute; inset: 4px; border-radius: 50%; pointer-events: none;
+        background: radial-gradient(38% 22% at 34% 24%, rgb(255 255 255 / 0.5), transparent 70%),
+                    radial-gradient(closest-side, transparent 82%, rgb(255 255 255 / 0.18));
+      }
+      .boot__slice {
+        position: relative; display: block; width: 88px; height: 88px;
+        animation: boot-spin 2.6s cubic-bezier(0.45, 0.05, 0.25, 1) infinite;
+        filter: drop-shadow(0 14px 24px rgb(255 106 43 / 0.4));
+      }
+      .boot__bar { width: 112px; height: 4px; border-radius: 99px; overflow: hidden; background: rgb(255 243 230 / 0.12); }
+      html[data-theme="light"] .boot__bar { background: rgb(30 20 24 / 0.1); }
+      .boot__bar::after {
+        content: ""; display: block; width: 40%; height: 100%; border-radius: inherit;
+        background: linear-gradient(90deg, #ffc83d, #ff6a2b, #ff3f6c);
+        animation: boot-bar 1.2s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+      }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+      @keyframes boot-breathe { 0%, 100% { opacity: 0.55; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.06); } }
+      @keyframes boot-bar { from { transform: translateX(-110%); } to { transform: translateX(285%); } }
+      @media (prefers-reduced-motion: reduce) {
+        .boot__slice, .boot__orb::before, .boot__bar::after { animation: none; }
+        .boot__bar::after { width: 100%; opacity: 0.6; }
+      }
+    </style>
     <!-- SDK Telegram Mini Apps: должен загрузиться до приложения (синхронно). -->
     <script src="https://telegram.org/js/telegram-web-app.js?59"></script>
   </head>
   <body>
+    <div id="boot" role="status" aria-label="Загрузка">
+      <div class="boot__orb" aria-hidden="true">
+        <svg class="boot__slice" viewBox="0 0 88 88">
+          <defs>
+            <radialGradient id="boot-g" cx="40%" cy="35%" r="70%">
+              <stop offset="0" stop-color="#FFC83D" />
+              <stop offset=".55" stop-color="#FF6A2B" />
+              <stop offset="1" stop-color="#FF3F6C" />
+            </radialGradient>
+          </defs>
+          <circle cx="44" cy="44" r="40" fill="url(#boot-g)" />
+          <circle cx="44" cy="44" r="33" fill="none" stroke="#FFF3E6" stroke-opacity=".55" stroke-width="2.5" />
+          <g stroke="#FFF3E6" stroke-opacity=".5" stroke-width="2.2" stroke-linecap="round">
+            <path d="M44 15v58M15 44h58M23.5 23.5l41 41M64.5 23.5l-41 41" />
+          </g>
+          <circle cx="44" cy="44" r="4.5" fill="#FFF3E6" fill-opacity=".85" />
+        </svg>
+      </div>
+      <span>Signum Market</span>
+      <div class="boot__bar" aria-hidden="true"></div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -1,34 +1,10 @@
-// Служебные экраны оболочки: загрузка, ошибка, блокировка, «нет доступа», 404.
+// Служебные экраны оболочки (заставка загрузки — в index.html): ошибка, блокировка, «нет доступа», 404.
 
-import { motion } from "motion/react";
 import { RotateCcw, UserRound } from "lucide-react";
 import { Link } from "react-router-dom";
 import { EmptyState, GlassButton, PageHeader } from "../components/ui";
 import { errorMessage } from "../api";
-import { springs } from "../lib/motion";
 import type { SellerStatus } from "../api/types";
-
-export function SplashScreen() {
-  return (
-    <div className="splash" aria-busy="true" aria-label="Загрузка">
-      <motion.svg width="84" height="84" viewBox="0 0 64 64" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={springs.bouncy}>
-        <defs>
-          <linearGradient id="splash-g" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stopColor="#FFC83D" />
-            <stop offset=".55" stopColor="#FF6A2B" />
-            <stop offset="1" stopColor="#FF3F6C" />
-          </linearGradient>
-        </defs>
-        <circle cx="32" cy="34" r="20" fill="url(#splash-g)" />
-        <path d="M32 14c3-6 9-8 14-7-2 6-7 9-14 7z" fill="#C4F03A" />
-        <motion.g animate={{ rotate: 360 }} transition={{ duration: 6, repeat: Infinity, ease: "linear" }} style={{ originX: "32px", originY: "34px" }}>
-          <path d="M32 21v26M19 34h26M22.8 24.8l18.4 18.4M41.2 24.8 22.8 43.2" stroke="#FFF3E6" strokeOpacity=".55" strokeWidth="2" strokeLinecap="round" />
-        </motion.g>
-      </motion.svg>
-      <span className="splash__name">Signum Market</span>
-    </div>
-  );
-}
 
 export function ErrorScreen({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   return (

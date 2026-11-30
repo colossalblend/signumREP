@@ -13,7 +13,8 @@ import { useMe } from "./MeProvider";
 import { depthOf, isRootPath, useGoBack } from "./navigation";
 import { pageVariants, type NavDirection } from "./Page";
 import { guarded, ROUTES } from "./routes";
-import { BlockedScreen, ErrorScreen, OpenInTelegramScreen, SplashScreen } from "./Screens";
+import { BlockedScreen, ErrorScreen, OpenInTelegramScreen } from "./Screens";
+import { hideBootSplash } from "../lib/boot";
 import { MockPaymentHost } from "./demo/MockPaymentHost";
 import "./shell.css";
 
@@ -83,9 +84,14 @@ export function Shell() {
     return list;
   }, [isSeller, isAdmin]);
 
+  const booting = !outsideTelegram && loading && !me;
+  useEffect(() => {
+    if (!booting) hideBootSplash();
+  }, [booting]);
+
   let body;
   if (outsideTelegram) body = <OpenInTelegramScreen />;
-  else if (loading && !me) body = <SplashScreen />;
+  else if (loading && !me) body = null; // пока грузимся, видна заставка из index.html
   else if (error && !me) body = <ErrorScreen error={error} onRetry={reload} />;
   else if (me?.banned) body = <BlockedScreen />;
   else
