@@ -1,0 +1,46 @@
+.kit-section {
+  margin-top: 28px;
+}
+
+.kit-section__title {
+  margin: 0 4px 12px;
+}
+
+.kit-glass-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.kit-glass-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.kit-tile {
+  display: grid;
+  place-items: center;
+  height: 84px;
+  font-weight: 800;
+  font-size: 13px;
+}
+
+.kit-pad {
+  padding: 16px;
+}
+
+.kit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.kit-row--between {
+  justify-content: space-between;
+}
+
+.kit-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

@@ -1,0 +1,149 @@
+/* Общие стили экранов-заготовок. Агенты экранов могут переписать или удалить. */
+
+.seller-strip {
+  display: flex;
+  gap: 10px;
+}
+
+.seller-chip {
+  --glass-radius: var(--r-lg);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  flex: none;
+  width: 132px;
+  padding: 12px;
+  text-align: left;
+}
+
+.seller-chip.is-active {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--tangerine) 70%, transparent),
+    var(--shadow-2);
+}
+
+.seller-chip__name {
+  font-weight: 800;
+  font-size: 14px;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.seller-chip__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-3);
+}
+
+.rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--warning-ink);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.rating svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+.search {
+  --glass-radius: var(--r-pill);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 0 18px;
+}
+
+.search svg {
+  width: 19px;
+  height: 19px;
+  color: var(--text-3);
+  flex: none;
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.search input::placeholder {
+  color: var(--text-4);
+}
+
+.search:focus-within {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--tangerine) 70%, transparent),
+    var(--shadow-2);
+}
+
+.app-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+}
+
+.kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 16px;
+  font-size: 14.5px;
+}
+
+.kv dt {
+  color: var(--text-3);
+  font-weight: 700;
+}
+
+.kv dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 700;
+}
+
+.card-pad {
+  padding: 16px;
+}
+
+.action-bar {
+  position: sticky;
+  bottom: calc(var(--inset-bottom) + 12px);
+  z-index: 20;
+  margin-top: 20px;
+}
+
+.native-select {
+  width: 100%;
+  min-height: 52px;
+  padding: 0 16px;
+  border-radius: var(--r-md);
+  border: 0;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+  appearance: none;
+}
+
+.native-select option {
+  color: #1e1418;
+}

@@ -1,0 +1,118 @@
+// Оболочка: загрузка Me, блокировка, маршруты с анимированными переходами,
+// Telegram BackButton, ролевой таб-бар, тосты, демо-инструменты.
+
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useLocation, useNavigate, useRoutes } from "react-router-dom";
+import { AnimatePresence, motion } from "motion/react";
+import { ClipboardList, ShieldCheck, Store, Briefcase, UserRound } from "lucide-react";
+import { isMockMode } from "../api";
+import { CurrencyProvider, TabBar, Toaster, type TabItem } from "../components/ui";
+import { startRoute, useBackButton } from "../lib/telegram";
+import { springs } from "../lib/motion";
+import { useMe } from "./MeProvider";
+import { depthOf, isRootPath, useGoBack } from "./navigation";
+import { pageVariants, type NavDirection } from "./Page";
+import { guarded, ROUTES } from "./routes";
+import { BlockedScreen, ErrorScreen, SplashScreen } from "./Screens";
+import { MockPaymentHost } from "./demo/MockPaymentHost";
+import "./shell.css";
+
+// Демо-переключатель тянет за собой мок — грузим его отдельным чанком только в демо-режиме.
+const DemoSwitcher = lazy(() => import("./demo/DemoSwitcher").then((m) => ({ default: m.DemoSwitcher })));
+
+function useDirection(pathname: string): NavDirection {
+  const prev = useRef(pathname);
+  const dir = useRef<NavDirection>("tab");
+  if (prev.current !== pathname) {
+    const a = depthOf(prev.current);
+    const b = depthOf(pathname);
+    dir.current = b > a ? "push" : b < a ? "pop" : "tab";
+    prev.current = pathname;
+  }
+  return dir.current;
+}
+
+function Routes() {
+  const { me } = useMe();
+  const location = useLocation();
+  const routes = useMemo(() => ROUTES.map((r) => ({ path: r.path, element: guarded(r, me!) })), [me]);
+  const element = useRoutes(routes, location);
+  const direction = useDirection(location.pathname);
+
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [location.pathname]);
+
+  return (
+    <div className="app-pages">
+      <AnimatePresence mode="popLayout" initial={false} custom={direction}>
+        <motion.div key={location.pathname} className="app-page" custom={direction} variants={pageVariants} initial="initial" animate="enter" exit="exit">
+          {element}
+        </motion.div>
+      </AnimatePresence>
+    </div>
+  );
+}
+
+export function Shell() {
+  const { me, loading, error, reload, isSeller, isAdmin } = useMe();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const goBack = useGoBack();
+  const root = isRootPath(location.pathname);
+
+  useBackButton(me && !me.banned && !root ? goBack : null);
+
+  // Холодный старт из бота: start_param = order_<id> → экран заказа (один раз).
+  const handledStart = useRef(false);
+  useEffect(() => {
+    if (!me || handledStart.current) return;
+    handledStart.current = true;
+    const target = startRoute();
+    if (target && location.pathname === "/") navigate(target, { replace: false });
+  }, [me, location.pathname, navigate]);
+
+  const tabs = useMemo<TabItem[]>(() => {
+    const list: TabItem[] = [
+      { to: "/", label: "Маркет", icon: <Store /> },
+      { to: "/orders", label: "Заказы", icon: <ClipboardList /> },
+    ];
+    if (isSeller) list.push({ to: "/seller", label: "Продажи", icon: <Briefcase /> });
+    if (isAdmin) list.push({ to: "/admin", label: "Админ", icon: <ShieldCheck /> });
+    list.push({ to: "/profile", label: "Профиль", icon: <UserRound /> });
+    return list;
+  }, [isSeller, isAdmin]);
+
+  let body;
+  if (loading && !me) body = <SplashScreen />;
+  else if (error && !me) body = <ErrorScreen error={error} onRetry={reload} />;
+  else if (me?.banned) body = <BlockedScreen />;
+  else
+    body = (
+      <>
+        <Routes />
+        <AnimatePresence>
+          {root && (
+            <motion.div key="tabbar" initial={{ y: 96, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 96, opacity: 0 }} transition={springs.sheet} style={{ position: "relative", zIndex: 50 }}>
+              <TabBar items={tabs} />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </>
+    );
+
+  return (
+    <CurrencyProvider currency={me?.currency ?? "RUB"}>
+      <div className="app-shell">
+        {body}
+        <Toaster />
+        {isMockMode && me && (
+          <Suspense fallback={null}>
+            <DemoSwitcher />
+          </Suspense>
+        )}
+        {isMockMode && <MockPaymentHost />}
+      </div>
+    </CurrencyProvider>
+  );
+}

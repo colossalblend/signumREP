@@ -753,7 +753,8 @@ function paymentFor(o: OrderRec): CreateOrderResponse {
 async function askFor(link: string): Promise<OrderRec | null> {
   const o = world.orders.get(link.split("/").pop() ?? "");
   if (!o || o.status !== "pending_payment") return null;
-  const ok = await askMockPayment({ title: world.apps.get(o.app_id)!.title, amount: o.price, currency: o.currency, seller: world.sellers.get(o.seller_id)!.display_name });
+  const app = world.apps.get(o.app_id)!;
+  const ok = await askMockPayment({ title: app.title, color: app.color, amount: o.price, currency: o.currency, seller: world.sellers.get(o.seller_id)!.display_name });
   return ok ? o : null;
 }
 

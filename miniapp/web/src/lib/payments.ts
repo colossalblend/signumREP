@@ -25,6 +25,8 @@ export function registerMockPaymentHandler(handler: MockPaymentHandler | null) {
 
 export interface MockPaymentRequest {
   title: string;
+  /** Цвет иконки приложения. */
+  color?: string;
   amount: number;
   currency: Currency;
   seller: string;

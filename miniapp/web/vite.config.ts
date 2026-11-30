@@ -28,10 +28,20 @@ export default defineConfig(({ mode }) => ({
     },
   },
   preview: { host: true, port: 4173 },
+  // Свой (пустой) PostCSS — иначе Vite подхватит postcss.config.js десктопного приложения из корня репо.
+  css: { postcss: { plugins: [] } },
   build: {
     target: ["es2021", "safari15", "chrome100"],
     sourcemap: false,
     cssCodeSplit: true,
     assetsInlineLimit: 0,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ["react", "react-dom", "react-router-dom"],
+          motion: ["motion", "motion/react"],
+        },
+      },
+    },
   },
 }));

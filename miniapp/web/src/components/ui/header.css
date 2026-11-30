@@ -1,0 +1,95 @@
+.page-header {
+  position: relative;
+  padding: 8px 4px 4px;
+  margin-bottom: 18px;
+}
+
+.page-header__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  margin: 0 -4px 10px;
+}
+
+.page-header__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.page-header__titles {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  will-change: transform, opacity;
+}
+
+.page-header__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.page-header__eyebrow {
+  color: var(--accent-ink);
+}
+
+.page-header__title {
+  overflow-wrap: anywhere;
+}
+
+.page-header__subtitle {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-2);
+  line-height: 1.4;
+}
+
+.page-header__extra {
+  margin-top: 18px;
+}
+
+/* Компактная полоска при прокрутке. */
+.page-bar {
+  --glass-radius: var(--r-pill);
+  position: fixed;
+  z-index: 60;
+  top: calc(var(--inset-top) + 8px);
+  left: 50%;
+  translate: -50% 0;
+  width: min(calc(100% - 2 * var(--gutter)), calc(var(--content-max) - 2 * var(--gutter)));
+  display: grid;
+  grid-template-columns: 56px 1fr 56px;
+  align-items: center;
+  min-height: 50px;
+  padding: 3px;
+}
+
+:root[data-demo] .page-bar {
+  width: min(calc(100% - 2 * var(--gutter) - 84px), calc(var(--content-max) - 2 * var(--gutter) - 84px));
+  translate: calc(-50% - 42px) 0;
+}
+
+.page-bar__title {
+  text-align: center;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.page-bar__side {
+  display: flex;
+  align-items: center;
+}
+
+.page-bar__side--end {
+  justify-content: flex-end;
+}
+
+.page-bar__side--end .icon-btn {
+  width: 44px !important;
+  height: 44px !important;
+}

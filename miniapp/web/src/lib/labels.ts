@@ -1,17 +1,17 @@
 // Русские подписи для перечислений из api/types.ts.
 
-import type { Category, OrderStatus, SellerStatus, TwoFaStatus, Role } from "../api/types";
+import type { AppleAccountStatus, Category, OrderStatus, Role, SellerStatus, TwoFaStatus } from "../api/types";
 
 export type Tone = "accent" | "success" | "warning" | "danger" | "info" | "neutral";
 
 export const ORDER_STATUS: Record<OrderStatus, { label: string; tone: Tone; live?: boolean; hint: string }> = {
-  pending_payment: { label: "Ждёт оплаты", tone: "warning", live: true, hint: "Счёт открыт 30 минут" },
-  paid: { label: "Оплачен", tone: "accent", live: true, hint: "Данные Apple ID готовы к раскрытию" },
-  delivered: { label: "Данные выданы", tone: "info", live: true, hint: "Установите и подтвердите" },
-  completed: { label: "Завершён", tone: "success", hint: "Установка подтверждена" },
-  disputed: { label: "Спор", tone: "danger", live: true, hint: "Разбирается администратор" },
-  refunded: { label: "Возврат", tone: "neutral", hint: "Stars возвращены" },
-  expired: { label: "Истёк", tone: "neutral", hint: "Счёт не был оплачен" },
+  pending_payment: { label: "Ждёт оплаты", tone: "warning", live: true, hint: "Ссылка на оплату действует 15 минут" },
+  paid: { label: "Оплачен", tone: "accent", live: true, hint: "Можно устанавливать" },
+  delivered: { label: "Устанавливается", tone: "info", live: true, hint: "Данные для входа открыты" },
+  completed: { label: "Готово", tone: "success", hint: "Приложение установлено" },
+  disputed: { label: "Проблема", tone: "danger", live: true, hint: "Разбирается администратор" },
+  refunded: { label: "Деньги вернули", tone: "neutral", hint: "Возврат оформлен" },
+  expired: { label: "Не оплачен", tone: "neutral", hint: "Время на оплату вышло" },
 };
 
 export const SELLER_STATUS: Record<SellerStatus, { label: string; tone: Tone }> = {
@@ -22,8 +22,16 @@ export const SELLER_STATUS: Record<SellerStatus, { label: string; tone: Tone }> 
   suspended: { label: "Приостановлен", tone: "danger" },
 };
 
+export const ACCOUNT_STATUS: Record<AppleAccountStatus, { label: string; tone: Tone; live?: boolean }> = {
+  needs_code: { label: "Нужен код", tone: "warning", live: true },
+  active: { label: "Активен", tone: "success" },
+  busy: { label: "Занят заказом", tone: "accent", live: true },
+  login_failed: { label: "Не удалось войти", tone: "danger" },
+  disabled: { label: "Выключен", tone: "neutral" },
+};
+
 export const TWOFA_STATUS: Record<TwoFaStatus, { label: string; tone: Tone }> = {
-  waiting: { label: "Ждём продавца", tone: "warning" },
+  waiting: { label: "Ждём код", tone: "warning" },
   answered: { label: "Код получен", tone: "success" },
   expired: { label: "Истёк", tone: "neutral" },
 };

@@ -454,3 +454,29 @@ export function setClosingConfirmation(enabled: boolean) {
   if (enabled) wa.enableClosingConfirmation();
   else wa.disableClosingConfirmation();
 }
+
+// ───────────────────────── Запуск: хэш и start_param ─────────────────────────
+
+/**
+ * Telegram дописывает параметры запуска в хэш (`#tgWebAppData=…&tgWebAppVersion=…`). SDK уже
+ * прочитал их к этому моменту, поэтому вычищаем, оставляя только маршрут HashRouter:
+ *   "#/orders/o_1&tgWebAppData=…" → "#/orders/o_1",  "#tgWebAppData=…" → "#/".
+ * Вызывается в main.tsx до монтирования роутера.
+ */
+export function normalizeLaunchHash() {
+  const raw = window.location.hash;
+  if (!raw.includes("tgWebApp")) return;
+  const body = raw.slice(1);
+  const idx = body.search(/[?&#]?tgWebApp/);
+  let route = idx >= 0 ? body.slice(0, idx) : body;
+  if (!route.startsWith("/")) route = "/";
+  history.replaceState(history.state, "", `${window.location.pathname}${window.location.search}#${route}`);
+}
+
+/** start_param вида `order_<id>` → путь экрана заказа (или null). */
+export function startRoute(): string | null {
+  const sp = getStartParam();
+  if (!sp) return null;
+  const m = /^order_([A-Za-z0-9_-]{1,64})$/.exec(sp);
+  return m ? `/orders/${m[1]}` : null;
+}
