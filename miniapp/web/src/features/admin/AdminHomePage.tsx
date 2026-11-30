@@ -2,11 +2,11 @@
 
 import { useNavigate } from "react-router-dom";
 import { motion } from "motion/react";
-import { AppWindow, ArrowRight, BadgeCheck, ClipboardList, History, KeyRound, ShieldAlert, Store, Users, UserPlus } from "lucide-react";
+import { AppWindow, ArrowRight, BadgeCheck, ClipboardList, HandCoins, History, KeyRound, ShieldAlert, Store, Users, UserPlus } from "lucide-react";
 import { api } from "../../api";
 import { Glass, ListRow, PageHeader, Skeleton, SkeletonRow, StatCard, TonePill } from "../../components/ui";
 import { useAsync, useInterval } from "../../lib/useAsync";
-import { formatRelative } from "../../lib/format";
+import { formatMoney, formatRelative } from "../../lib/format";
 import { rise } from "../../lib/motion";
 import { ErrorBlock } from "../seller/components/ErrorBlock";
 import { auditLabel, auditTarget, auditTone } from "./components/audit";
@@ -38,6 +38,16 @@ export default function AdminHomePage() {
             <StatCard wide label="Оборот" value={d.revenue} format="money" icon={<Store />} spark={d.revenue_7d} caption="последние 7 дней на графике" />
           </motion.div>
           <motion.div {...rise(1)}>
+            <StatCard
+              label="Выплаты"
+              value={d.payouts_pending}
+              icon={<HandCoins />}
+              tone="sun"
+              caption={d.payouts_pending ? `ждут ${formatMoney(d.payouts_pending_sum, d.currency)}` : "все выплачены"}
+              onClick={() => navigate("/admin/payouts")}
+            />
+          </motion.div>
+          <motion.div {...rise(1)}>
             <StatCard label="Заказов сегодня" value={d.orders_today} icon={<ClipboardList />} tone="lime" onClick={() => navigate("/admin/orders")} />
           </motion.div>
           <motion.div {...rise(2)}>
@@ -52,7 +62,7 @@ export default function AdminHomePage() {
           <motion.div {...rise(5)}>
             <StatCard label="Аккаунты" value={d.accounts} icon={<KeyRound />} tone="tangerine" caption={`${d.accounts_busy} заняты заказами`} />
           </motion.div>
-          <motion.div {...rise(6)}>
+          <motion.div className="ap-wide" {...rise(6)}>
             <StatCard label="Пользователи" value={d.users} icon={<Users />} tone="lime" onClick={() => navigate("/admin/users")} />
           </motion.div>
         </div>
@@ -76,6 +86,14 @@ export default function AdminHomePage() {
             trail={d && d.disputes_open > 0 ? <TonePill tone="danger" live size="sm">{d.disputes_open} спор</TonePill> : undefined}
             chevron
             onClick={() => navigate(d && d.disputes_open > 0 ? "/admin/orders?status=disputed" : "/admin/orders")}
+          />
+          <ListRow
+            lead={<span className="list-row__lead-icon"><HandCoins /></span>}
+            title="Выплаты продавцам"
+            subtitle={d ? (d.payouts_pending ? `${formatMoney(d.payouts_pending_sum, d.currency)} ждут перевода` : "Новых заявок нет") : " "}
+            trail={d && d.payouts_pending > 0 ? <TonePill tone="warning" live size="sm">{d.payouts_pending}</TonePill> : undefined}
+            chevron
+            onClick={() => navigate("/admin/payouts")}
           />
           <ListRow lead={<span className="list-row__lead-icon"><AppWindow /></span>} title="Каталог" subtitle="Приложения, цвета, скрытие" chevron onClick={() => navigate("/admin/apps")} />
           <ListRow lead={<span className="list-row__lead-icon"><Users /></span>} title="Пользователи" subtitle={d ? `${d.users} человек` : " "} chevron onClick={() => navigate("/admin/users")} />
