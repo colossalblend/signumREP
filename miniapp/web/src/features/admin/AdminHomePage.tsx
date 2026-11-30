@@ -1,39 +1,118 @@
-// ЗАГОТОВКА админки (/admin): метрики и разделы.
+// Админка (/admin): метрики площадки, разделы со счётчиками, последние события журнала.
 
 import { useNavigate } from "react-router-dom";
-import { AppWindow, BadgeCheck, ClipboardList, Coins, History, ShieldAlert, Users } from "lucide-react";
+import { motion } from "motion/react";
+import { AppWindow, ArrowRight, BadgeCheck, ClipboardList, History, KeyRound, ShieldAlert, Store, Users, UserPlus } from "lucide-react";
 import { api } from "../../api";
-import { Glass, ListRow, PageHeader, Skeleton, StatCard, TonePill } from "../../components/ui";
-import { useAsync } from "../../lib/useAsync";
-import "../features.css";
+import { Glass, ListRow, PageHeader, Skeleton, SkeletonRow, StatCard, TonePill } from "../../components/ui";
+import { useAsync, useInterval } from "../../lib/useAsync";
+import { formatRelative } from "../../lib/format";
+import { rise } from "../../lib/motion";
+import { ErrorBlock } from "../seller/components/ErrorBlock";
+import { auditLabel, auditTarget, auditTone } from "./components/audit";
+import "./components/admin.css";
 
 export default function AdminHomePage() {
   const navigate = useNavigate();
-  const { data } = useAsync((signal) => api.admin.stats({ signal }), []);
+  const stats = useAsync((signal) => api.admin.stats({ signal }), []);
+  const audit = useAsync((signal) => api.admin.audit(5, { signal }), []);
+  useInterval(() => void stats.reload(true), 20_000);
+  const d = stats.data;
+
   return (
     <div className="page has-tabbar">
-      <PageHeader eyebrow="Администратор" title="Обзор" subtitle={data ? `${data.users} пользователей · ${data.sellers} продавцов` : " "} />
-      {data ? (
+      <PageHeader eyebrow="Администратор" title="Обзор" subtitle={d ? `${d.orders_total} заказов за всё время` : " "} />
+
+      {stats.error && !d ? (
+        <ErrorBlock error={stats.error} onRetry={() => void stats.reload()} />
+      ) : !d ? (
         <div className="stat-grid">
-          <StatCard wide label="Оборот" value={data.revenue} format="money" icon={<Coins />} spark={data.revenue_7d} caption="за всё время" />
-          <StatCard label="Заказов сегодня" value={data.orders_today} icon={<ClipboardList />} tone="lime" caption={`всего ${data.orders_total}`} />
-          <StatCard label="Споры" value={data.disputes_open} icon={<ShieldAlert />} tone="grapefruit" onClick={() => navigate("/admin/orders")} />
+          <Skeleton h={150} r="xl" style={{ gridColumn: "1 / -1" }} />
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <Skeleton key={i} h={112} r="xl" />
+          ))}
         </div>
       ) : (
         <div className="stat-grid">
-          <Skeleton h={150} r="xl" style={{ gridColumn: "1 / -1" }} />
-          <Skeleton h={118} r="xl" />
-          <Skeleton h={118} r="xl" />
+          <motion.div className="ap-wide" {...rise(0)}>
+            <StatCard wide label="Оборот" value={d.revenue} format="money" icon={<Store />} spark={d.revenue_7d} caption="последние 7 дней на графике" />
+          </motion.div>
+          <motion.div {...rise(1)}>
+            <StatCard label="Заказов сегодня" value={d.orders_today} icon={<ClipboardList />} tone="lime" onClick={() => navigate("/admin/orders")} />
+          </motion.div>
+          <motion.div {...rise(2)}>
+            <StatCard label="Открытые споры" value={d.disputes_open} icon={<ShieldAlert />} tone="grapefruit" caption={d.disputes_open ? "нужно решение" : "всё спокойно"} onClick={() => navigate("/admin/orders?status=disputed")} />
+          </motion.div>
+          <motion.div {...rise(3)}>
+            <StatCard label="Заявки" value={d.sellers_pending} icon={<UserPlus />} tone="sun" caption="ждут проверки" onClick={() => navigate("/admin/sellers")} />
+          </motion.div>
+          <motion.div {...rise(4)}>
+            <StatCard label="Продавцы" value={d.sellers} icon={<BadgeCheck />} tone="berry" onClick={() => navigate("/admin/sellers?status=approved")} />
+          </motion.div>
+          <motion.div {...rise(5)}>
+            <StatCard label="Аккаунты" value={d.accounts} icon={<KeyRound />} tone="tangerine" caption={`${d.accounts_busy} заняты заказами`} />
+          </motion.div>
+          <motion.div {...rise(6)}>
+            <StatCard label="Пользователи" value={d.users} icon={<Users />} tone="lime" onClick={() => navigate("/admin/users")} />
+          </motion.div>
         </div>
       )}
+
       <section className="section">
+        <h2 className="section-title">Разделы</h2>
         <Glass className="list-group" radius="xl" refract={false}>
-          <ListRow lead={<span className="list-row__lead-icon"><BadgeCheck /></span>} title="Продавцы" trail={data && data.sellers_pending > 0 ? <TonePill tone="warning" live size="sm">{data.sellers_pending} ждут</TonePill> : undefined} chevron onClick={() => navigate("/admin/sellers")} />
-          <ListRow lead={<span className="list-row__lead-icon"><ClipboardList /></span>} title="Заказы и споры" chevron onClick={() => navigate("/admin/orders")} />
-          <ListRow lead={<span className="list-row__lead-icon"><AppWindow /></span>} title="Каталог" subtitle={data ? `${data.accounts} аккаунтов, ${data.accounts_busy} заняты` : " "} chevron onClick={() => navigate("/admin/apps")} />
-          <ListRow lead={<span className="list-row__lead-icon"><Users /></span>} title="Пользователи" chevron onClick={() => navigate("/admin/users")} />
+          <ListRow
+            lead={<span className="list-row__lead-icon"><BadgeCheck /></span>}
+            title="Продавцы"
+            subtitle={d ? `${d.sellers} работают` : " "}
+            trail={d && d.sellers_pending > 0 ? <TonePill tone="warning" live size="sm">{d.sellers_pending} {d.sellers_pending === 1 ? "заявка" : "заявки"}</TonePill> : undefined}
+            chevron
+            onClick={() => navigate("/admin/sellers")}
+          />
+          <ListRow
+            lead={<span className="list-row__lead-icon"><ClipboardList /></span>}
+            title="Заказы и споры"
+            subtitle={d ? `${d.orders_today} сегодня` : " "}
+            trail={d && d.disputes_open > 0 ? <TonePill tone="danger" live size="sm">{d.disputes_open} спор</TonePill> : undefined}
+            chevron
+            onClick={() => navigate(d && d.disputes_open > 0 ? "/admin/orders?status=disputed" : "/admin/orders")}
+          />
+          <ListRow lead={<span className="list-row__lead-icon"><AppWindow /></span>} title="Каталог" subtitle="Приложения, цвета, скрытие" chevron onClick={() => navigate("/admin/apps")} />
+          <ListRow lead={<span className="list-row__lead-icon"><Users /></span>} title="Пользователи" subtitle={d ? `${d.users} человек` : " "} chevron onClick={() => navigate("/admin/users")} />
           <ListRow lead={<span className="list-row__lead-icon"><History /></span>} title="Журнал действий" chevron onClick={() => navigate("/admin/audit")} />
         </Glass>
+      </section>
+
+      <section className="section">
+        <div className="sp-section-head">
+          <h2 className="section-title">Последние события</h2>
+          <button type="button" className="sp-link" onClick={() => navigate("/admin/audit")}>
+            Журнал <ArrowRight />
+          </button>
+        </div>
+        {!audit.data ? (
+          <Glass className="list-group" radius="xl" refract={false}>
+            <SkeletonRow icon={32} />
+            <SkeletonRow icon={32} />
+            <SkeletonRow icon={32} />
+          </Glass>
+        ) : (
+          <Glass className="list-group ap-feed" radius="xl" refract={false}>
+            {audit.data.items.map((e, i) => (
+              <motion.div key={e.id} className="ap-feed__row" {...rise(i + 3)}>
+                <span className={`ap-dot ap-dot--${auditTone(e.action)}`} />
+                <span className="ap-feed__body">
+                  <span className="ap-feed__title">
+                    <b>{e.actor_label}</b> · {auditLabel(e.action).toLowerCase()}
+                  </span>
+                  <span className="ap-feed__sub">
+                    {auditTarget(e.target)} · {formatRelative(e.at)}
+                  </span>
+                </span>
+              </motion.div>
+            ))}
+          </Glass>
+        )}
       </section>
     </div>
   );

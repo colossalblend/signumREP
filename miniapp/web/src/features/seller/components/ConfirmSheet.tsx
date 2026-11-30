@@ -1,7 +1,7 @@
 // Подтверждение действия в стеклянном шите, по желанию — с комментарием.
 // <ConfirmSheet open title="Удалить аккаунт?" text="…" confirmLabel="Удалить" tone="danger" onConfirm={async (note) => …} onClose={…} />
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { GlassButton, Sheet, TextArea } from "../../../components/ui";
 import "./seller.css";
 
@@ -31,14 +31,21 @@ export function ConfirmSheet({ open, onClose, title, text, children, confirmLabe
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+  const needNote = (note?.min ?? 0) > 0;
 
   useEffect(() => {
     if (open) {
       setValue("");
       setTouched(false);
       setBusy(false);
+      // Обязательный комментарий — сразу ставим курсор (после фокуса самого шита).
+      if (needNote) {
+        const t = window.setTimeout(() => areaRef.current?.focus({ preventScroll: true }), 360);
+        return () => window.clearTimeout(t);
+      }
     }
-  }, [open]);
+  }, [open, needNote]);
 
   const min = note?.min ?? 0;
   const max = note?.max ?? 500;
@@ -80,6 +87,7 @@ export function ConfirmSheet({ open, onClose, title, text, children, confirmLabe
         {children}
         {note && (
           <TextArea
+            ref={areaRef}
             label={note.label}
             placeholder={note.placeholder}
             maxLength={max}
