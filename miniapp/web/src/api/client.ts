@@ -8,6 +8,7 @@ import type {
   AccountLoginRequest,
   AccountLoginResponse,
   AdminOrder,
+  AdminPayout,
   AdminSeller,
   AdminStats,
   AdminUser,
@@ -16,6 +17,7 @@ import type {
   AuditEntry,
   BuyerDevice,
   CatalogApp,
+  CreatePayoutRequest,
   CatalogResponse,
   Category,
   CreateOrderRequest,
@@ -26,6 +28,10 @@ import type {
   Me,
   Order,
   OrderStatus,
+  PayoutDetails,
+  PayoutOptions,
+  PayoutRequest,
+  PayoutStatus,
   SellerApplication,
   SellerDashboard,
   SellerOrder,
@@ -119,6 +125,12 @@ export interface CreateAppBody {
 
 export type UpdateAppBody = Partial<CreateAppBody & { hidden: boolean }>;
 
+export interface PayoutPaidBody {
+  /** Номер операции в банке или хеш транзакции. */
+  tx_ref?: string;
+  note?: string;
+}
+
 export type SellerAction = "approve" | "reject" | "suspend" | "restore";
 export type UserAction = "ban" | "unban";
 
@@ -189,6 +201,18 @@ export interface Api {
     twoFa(o?: ReadOptions): Promise<ListResponse<TwoFaRequest>>;
     /** POST /seller/2fa/{request_id} — code: ровно 6 цифр */
     answerTwoFa(requestId: string, code: string, o?: MutateOptions): Promise<TwoFaRequest>;
+    payouts: {
+      /** GET /seller/payouts/options — доступно, минимум, банки СБП, сети, сохранённые реквизиты */
+      options(o?: ReadOptions): Promise<PayoutOptions>;
+      /** GET /seller/payouts — история заявок */
+      list(o?: ReadOptions): Promise<ListResponse<PayoutRequest>>;
+      /** POST /seller/payouts — новая заявка (сумма резервируется) */
+      create(body: CreatePayoutRequest, o?: MutateOptions): Promise<PayoutRequest>;
+      /** POST /seller/payouts/{id}/cancel — только pending */
+      cancel(payoutId: string, o?: MutateOptions): Promise<PayoutRequest>;
+      /** DELETE /seller/payouts/saved/{id} */
+      deleteSaved(savedId: string, o?: MutateOptions): Promise<{ ok: true }>;
+    };
   };
   admin: {
     /** GET /admin/stats */
@@ -217,6 +241,18 @@ export interface Api {
     userAction(userId: number, action: UserAction, note?: string, o?: MutateOptions): Promise<AdminUser>;
     /** GET /admin/audit?limit= */
     audit(limit?: number, o?: ReadOptions): Promise<ListResponse<AuditEntry>>;
+    payouts: {
+      /** GET /admin/payouts?status= */
+      list(status?: PayoutStatus, o?: ReadOptions): Promise<ListResponse<AdminPayout>>;
+      /** POST /admin/payouts/{id}/details — полные реквизиты (no-store, запись в журнал). Не кэшировать и не сохранять. */
+      details(payoutId: string, o?: MutateOptions): Promise<PayoutDetails>;
+      /** POST /admin/payouts/{id}/take — pending → processing */
+      take(payoutId: string, o?: MutateOptions): Promise<AdminPayout>;
+      /** POST /admin/payouts/{id}/paid — → paid */
+      paid(payoutId: string, body: PayoutPaidBody, o?: MutateOptions): Promise<AdminPayout>;
+      /** POST /admin/payouts/{id}/reject — note 3–300, деньги возвращаются в доступный баланс */
+      reject(payoutId: string, note: string, o?: MutateOptions): Promise<AdminPayout>;
+    };
   };
 }
 
@@ -373,6 +409,13 @@ export const httpApi: Api = {
     orders: (o) => request("GET", "/seller/orders", undefined, o),
     twoFa: (o) => request("GET", "/seller/2fa", undefined, o),
     answerTwoFa: (id, code, o) => request("POST", `/seller/2fa/${seg(id)}`, { code }, o),
+    payouts: {
+      options: (o) => request("GET", "/seller/payouts/options", undefined, o),
+      list: (o) => request("GET", "/seller/payouts", undefined, o),
+      create: (body, o) => request("POST", "/seller/payouts", body, o),
+      cancel: (id, o) => request("POST", `/seller/payouts/${seg(id)}/cancel`, undefined, o),
+      deleteSaved: (id, o) => request("DELETE", `/seller/payouts/saved/${seg(id)}`, undefined, o),
+    },
   },
   admin: {
     stats: (o) => request("GET", "/admin/stats", undefined, o),
@@ -388,5 +431,13 @@ export const httpApi: Api = {
     users: (query, o) => request("GET", "/admin/users" + qs({ query }), undefined, o),
     userAction: (id, action, note, o) => request("POST", `/admin/users/${seg(id)}/${action}`, note ? { note } : {}, o),
     audit: (limit = 100, o) => request("GET", "/admin/audit" + qs({ limit }), undefined, o),
+    payouts: {
+      list: (status, o) => request("GET", "/admin/payouts" + qs({ status }), undefined, o),
+      // fetch уже идёт с cache: "no-store"; ответ нигде не сохраняется.
+      details: (id, o) => request("POST", `/admin/payouts/${seg(id)}/details`, undefined, o),
+      take: (id, o) => request("POST", `/admin/payouts/${seg(id)}/take`, undefined, o),
+      paid: (id, body, o) => request("POST", `/admin/payouts/${seg(id)}/paid`, body, o),
+      reject: (id, note, o) => request("POST", `/admin/payouts/${seg(id)}/reject`, { note }, o),
+    },
   },
 };

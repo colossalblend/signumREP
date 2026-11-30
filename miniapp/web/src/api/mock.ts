@@ -9,13 +9,30 @@
 // Роль демо-пользователя и валюта переключаются через mockControl (плашка «Демо»).
 
 import deviceData from "../../../server/signum_market/devices.json";
+import sbpData from "../../../server/signum_market/sbp_banks.json";
 import { registerMockInvoiceHandler } from "../lib/telegram";
 import { askMockPayment, registerMockPaymentHandler } from "../lib/payments";
 import { ApiError, type Api, type MutateOptions, type ReadOptions } from "./client";
+import {
+  cardError,
+  cryptoAddressError,
+  digitsOnly,
+  holderError,
+  isTonNetwork,
+  maskCard,
+  maskPhone,
+  memoError,
+  normalizePhone,
+  phoneError,
+  recipientError,
+  shortAddress,
+} from "../features/seller/payouts/validate";
 import type {
   AccountApp,
   AdminOrder,
+  AdminPayout,
   AdminSeller,
+  AdminStats,
   AdminUser,
   AppDetail,
   AppleAccount,
@@ -24,6 +41,8 @@ import type {
   CatalogApp,
   Category,
   CreateOrderResponse,
+  CreatePayoutRequest,
+  CryptoNetwork,
   Credentials,
   Currency,
   DeviceCatalog,
@@ -31,7 +50,15 @@ import type {
   Offer,
   Order,
   OrderStatus,
+  PayoutDetails,
+  PayoutMethod,
+  PayoutOptions,
+  PayoutRequest,
+  PayoutStatus,
   Role,
+  SavedPayoutDestination,
+  SbpBank,
+  SellerDashboard,
   SellerOrder,
   SellerPublic,
   SellerStatus,
@@ -211,6 +238,36 @@ interface TwoFaRec {
   code?: string;
 }
 
+/** Полные реквизиты — как в зашифрованной колонке сервера. */
+type PayoutSecret = Omit<PayoutDetails, "payout_id" | "method">;
+
+interface PayoutRec {
+  id: string;
+  seller_id: string;
+  method: PayoutMethod;
+  amount: number;
+  status: PayoutStatus;
+  label: string;
+  bank_name?: string;
+  network?: CryptoNetwork;
+  secret: PayoutSecret;
+  created_at: string;
+  processed_at?: string;
+  note?: string;
+  tx_ref?: string;
+}
+
+interface SavedRec {
+  id: string;
+  seller_id: string;
+  method: PayoutMethod;
+  label: string;
+  bank_name?: string;
+  network?: CryptoNetwork;
+  secret: PayoutSecret;
+  last_used_at: string;
+}
+
 interface UserRec {
   user: User;
   banned: boolean;
@@ -314,6 +371,10 @@ interface World {
   accounts: Map<string, AccountRec>;
   orders: Map<string, OrderRec>;
   twofa: Map<string, TwoFaRec>;
+  payouts: Map<string, PayoutRec>;
+  saved: Map<string, SavedRec>;
+  /** Заработанное до демо-истории заказов (чтобы было что выводить). */
+  carry: Map<string, number>;
   audit: AuditEntry[];
   idem: Map<string, unknown>;
   auditSeq: number;
@@ -333,7 +394,7 @@ const EXTRA_PURCHASES: Omit<PurchaseRec, "selling" | "price" | "sales">[] = [
 function createWorld(persona: Persona, currency: Currency): World {
   const w: World = {
     persona, currency, users: new Map(), sellers: new Map(), apps: new Map(), accounts: new Map(),
-    orders: new Map(), twofa: new Map(), audit: [], idem: new Map(), auditSeq: 1,
+    orders: new Map(), twofa: new Map(), payouts: new Map(), saved: new Map(), carry: new Map(), audit: [], idem: new Map(), auditSeq: 1,
   };
   const addUser = (u: User, days: number, banned = false) => w.users.set(u.id, { user: u, banned, created_at: ago(days * DAY) });
   addUser(ME, 45);
@@ -421,6 +482,8 @@ function createWorld(persona: Persona, currency: Currency): World {
   }
   order("o_dsp2", "acc_us2", "happ", 510207, "disputed", 7 * HOUR, { dispute_reason: "Пишет «Недоступно в вашей стране», установить не получается." });
 
+  seedPayouts(w);
+
   // — Журнал —
   const seedAudit: [number, number, string, string, string, string?][] = [
     [3 * MIN, ME_ID, "Алина Морозова", "order.reveal", "order:o_4b8x1q", "Показаны данные для входа"],
@@ -442,6 +505,67 @@ function createWorld(persona: Persona, currency: Currency): World {
 
   applyPersona(w, persona);
   return w;
+}
+
+// ───────────────────────── Выводы: справочники и сиды ─────────────────────────
+
+const SBP_BANKS: SbpBank[] = (sbpData as { banks: SbpBank[] }).banks;
+const SBP_UPDATED_AT: string = (sbpData as { updated_at: string }).updated_at;
+const CRYPTO_NETWORKS: PayoutOptions["crypto_networks"] = [
+  { id: "USDT_TRC20", label: "USDT TRC-20", hint: "Сеть Tron, адрес начинается с T" },
+  { id: "USDT_TON", label: "USDT TON", hint: "USDT в сети TON" },
+  { id: "TON", label: "TON", hint: "Монета TON. Для биржи нужен комментарий" },
+  { id: "BTC", label: "BTC", hint: "Биткоин, адрес bc1…, 1… или 3…" },
+];
+const PAYOUT_MIN = 500;
+const PAYOUT_MAX_PENDING = 3;
+const networkLabel = (n: CryptoNetwork) => CRYPTO_NETWORKS.find((x) => x.id === n)?.label ?? n;
+const bankById = (id: string) => SBP_BANKS.find((b) => b.id === id);
+
+function destinationOf(method: PayoutMethod, secret: PayoutSecret): { label: string; bank_name?: string; network?: CryptoNetwork } {
+  if (method === "card") return { label: `Карта ${maskCard(secret.card_number ?? "")}` };
+  if (method === "sbp") return { label: `СБП · ${secret.sbp_bank_name} · ${maskPhone(secret.sbp_phone ?? "")}`, bank_name: secret.sbp_bank_name };
+  return { label: `${networkLabel(secret.crypto_network!)} · ${shortAddress(secret.crypto_address ?? "")}`, network: secret.crypto_network };
+}
+
+const sbpSecret = (bankId: string, phone: string, recipient: string): PayoutSecret => ({ sbp_bank_id: bankId, sbp_bank_name: bankById(bankId)?.name ?? "Банк", sbp_phone: phone, sbp_recipient: recipient });
+
+function seedPayouts(w: World) {
+  const p = (id: string, seller_id: string, method: PayoutMethod, amount: number, status: PayoutStatus, createdAgo: number, secret: PayoutSecret, extra: Partial<PayoutRec> = {}) => {
+    const created = now() - createdAgo;
+    const done = status === "paid" || status === "rejected" || status === "cancelled";
+    w.payouts.set(id, { id, seller_id, method, amount, status, secret, created_at: iso(created), processed_at: done ? iso(created + 3 * HOUR) : undefined, ...destinationOf(method, secret), ...extra });
+  };
+  const sv = (id: string, seller_id: string, method: PayoutMethod, usedAgo: number, secret: PayoutSecret) =>
+    w.saved.set(id, { id, seller_id, method, secret, last_used_at: ago(usedAgo), ...destinationOf(method, secret) });
+
+  const visa: PayoutSecret = { card_number: "4242424242424242", card_holder: "ALINA MOROZOVA" };
+  const trc: PayoutSecret = { crypto_network: "USDT_TRC20", crypto_address: "TQ3hR1n7mXUsEBcE6BtVcBn9GDJN4ux9F2" };
+  const tbank = sbpSecret("100000000004", "+79161234567", "Алина Морозова");
+
+  // Демо-продавец: история и сохранённые реквизиты.
+  w.carry.set(DEMO_SELLER, 9400);
+  p("po_d1", DEMO_SELLER, "crypto", 2500, "paid", 16 * DAY, trc, { tx_ref: "7c1e0d5a9b3f42e8a6d1c0b9f8e7d6c5b4a39281706f5e4d3c2b1a0918273645" });
+  p("po_d2", DEMO_SELLER, "card", 3000, "paid", 8 * DAY, visa, { tx_ref: "Операция 48213907" });
+  p("po_d3", DEMO_SELLER, "sbp", 1500, "rejected", 5 * DAY, sbpSecret("100000000008", "+79161234567", "Алина Морозова"), { note: "Номер не привязан к Альфа-Банку. Проверьте банк и отправьте заявку снова" });
+  p("po_d4", DEMO_SELLER, "card", 800, "cancelled", 3 * DAY, visa);
+  p("po_d5", DEMO_SELLER, "sbp", 1200, "pending", 2 * HOUR, tbank);
+  sv("sd_1", DEMO_SELLER, "card", 8 * DAY, visa);
+  sv("sd_2", DEMO_SELLER, "sbp", 2 * HOUR, tbank);
+  sv("sd_3", DEMO_SELLER, "crypto", 16 * DAY, trc);
+
+  // Другие продавцы — для админки.
+  w.carry.set("s_appbank", 42000);
+  w.carry.set("s_safe", 18000);
+  w.carry.set("s_fast", 12500);
+  w.carry.set("s_istore", 6000);
+  w.carry.set("s_usa", 3000);
+  p("po_a1", "s_appbank", "card", 7400, "pending", 25 * MIN, { card_number: "2200700412345679", card_holder: "MAKSIM ORLOV" });
+  p("po_a2", "s_safe", "crypto", 3200, "pending", 70 * MIN, { crypto_network: "USDT_TON", crypto_address: "UQBvW8Z5huBkMJYdnfAEM5JqTNkuWX3diqYENkWsIL0XggGG", crypto_memo: "84120577" });
+  p("po_a3", "s_fast", "sbp", 5000, "processing", 4 * HOUR, sbpSecret("100000000111", "+79037654321", "Сергей Волков"));
+  p("po_a4", "s_istore", "crypto", 2100, "paid", 2 * DAY, { crypto_network: "BTC", crypto_address: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq" }, { tx_ref: "f4184fc596403b9d638783cf57adfe4c75c605f6356fbc91338530e9831e9e16" });
+  p("po_a5", "s_usa", "card", 900, "rejected", 3 * DAY, { card_number: "5555555555554444" }, { note: "Карта иностранного банка — переводим только на российские карты" });
+  p("po_a6", "s_appbank", "sbp", 10000, "paid", 6 * DAY, sbpSecret("100000000004", "+79267770011", "Максим Орлов"), { tx_ref: "B6330081245770" });
 }
 
 function applyPersona(w: World, persona: Persona) {
@@ -770,10 +894,76 @@ registerMockInvoiceHandler(async (link) => {
   return "paid";
 });
 
-function sellerDashboardData() {
+/** Деньги продавца по правилу контракта: available = заработано − выплачено − в заявках. */
+function sellerMoney(sellerId: string) {
+  const k = (100 - COMMISSION) / 100;
+  let earned = world.carry.get(sellerId) ?? 0;
+  for (const o of world.orders.values()) if (o.seller_id === sellerId && o.status === "completed") earned += Math.floor(o.price * k);
+  let withdrawn = 0;
+  let reserved = 0;
+  for (const p of world.payouts.values()) {
+    if (p.seller_id !== sellerId) continue;
+    if (p.status === "paid") withdrawn += p.amount;
+    else if (p.status === "pending" || p.status === "processing") reserved += p.amount;
+  }
+  return { earned, withdrawn, reserved, available: Math.max(0, earned - withdrawn - reserved) };
+}
+
+function payoutView(p: PayoutRec): PayoutRequest {
+  return {
+    id: p.id, method: p.method, amount: p.amount, currency: world.currency, status: p.status, destination_label: p.label,
+    bank_name: p.bank_name, network: p.network, created_at: p.created_at, processed_at: p.processed_at, note: p.note, tx_ref: p.tx_ref,
+  };
+}
+
+function adminPayoutView(p: PayoutRec): AdminPayout {
+  const s = world.sellers.get(p.seller_id)!;
+  return { ...payoutView(p), seller: { id: s.id, display_name: s.display_name }, user: s.user, seller_available: sellerMoney(s.id).available };
+}
+
+function savedView(r: SavedRec): SavedPayoutDestination {
+  return { id: r.id, method: r.method, label: r.label, last_used_at: r.last_used_at };
+}
+
+function adminPayout(id: string): PayoutRec {
+  const p = world.payouts.get(id);
+  if (!p || p.status === "cancelled") throw err.notFound("Заявка не найдена");
+  return p;
+}
+
+/** Новые реквизиты из тела запроса → секрет; ошибки — 422 с человеческим текстом. */
+function secretFromBody(body: CreatePayoutRequest): PayoutSecret {
+  const fail = (m: string | null) => {
+    if (m) throw err.validation(m);
+  };
+  if (body.method === "card") {
+    if (!body.card) throw err.validation("Укажите карту");
+    fail(cardError(body.card.number));
+    fail(holderError(body.card.holder ?? ""));
+    return { card_number: digitsOnly(body.card.number), card_holder: body.card.holder?.trim() || undefined };
+  }
+  if (body.method === "sbp") {
+    if (!body.sbp) throw err.validation("Укажите телефон и банк");
+    fail(phoneError(body.sbp.phone));
+    if (!body.sbp.bank_id) throw err.validation("Выберите банк");
+    if (!bankById(body.sbp.bank_id)) throw err.validation("Такого банка нет в списке СБП");
+    fail(recipientError(body.sbp.recipient));
+    return sbpSecret(body.sbp.bank_id, normalizePhone(body.sbp.phone)!, body.sbp.recipient.trim().replace(/\s+/g, " "));
+  }
+  if (!body.crypto) throw err.validation("Укажите адрес");
+  if (!CRYPTO_NETWORKS.some((n) => n.id === body.crypto!.network)) throw err.validation("Выберите сеть");
+  fail(cryptoAddressError(body.crypto.network, body.crypto.address));
+  const memo = isTonNetwork(body.crypto.network) ? body.crypto.memo?.trim() || undefined : undefined;
+  fail(memoError(memo ?? ""));
+  return { crypto_network: body.crypto.network, crypto_address: body.crypto.address.trim(), crypto_memo: memo };
+}
+
+const sameSecret = (a: PayoutSecret, b: PayoutSecret) => JSON.stringify(a) === JSON.stringify(b);
+
+function sellerDashboardData(): SellerDashboard {
   const s = demoSeller();
   const orders = [...world.orders.values()].filter((o) => o.seller_id === s.id);
-  const k = (100 - COMMISSION) / 100;
+  const money = sellerMoney(s.id);
   const startToday = new Date();
   startToday.setHours(0, 0, 0, 0);
   const sold = orders.filter((o) => o.paid_at && o.status !== "refunded");
@@ -789,7 +979,9 @@ function sellerDashboardData() {
   return {
     seller: sellerPublic(s),
     currency: world.currency,
-    balance: orders.filter((o) => o.status === "completed").reduce((sum, o) => sum + Math.floor(o.price * k), 0),
+    balance: money.available,
+    payout_reserved: money.reserved,
+    withdrawn_total: money.withdrawn,
     pending_balance: orders.filter((o) => ["paid", "delivered", "disputed"].includes(o.status)).reduce((sum, o) => sum + o.price, 0),
     commission_percent: COMMISSION,
     sales_today: days[6],
@@ -1139,6 +1331,80 @@ export const mockApi: Api = {
         audit("twofa.answer", `order:${r.order_id}`);
         return twoFaView(r, true);
       }),
+    payouts: {
+      options: (o) =>
+        read(o, (): PayoutOptions => {
+          requireSeller();
+          return {
+            currency: world.currency,
+            available: sellerMoney(DEMO_SELLER).available,
+            min_amount: PAYOUT_MIN,
+            max_pending: PAYOUT_MAX_PENDING,
+            sbp_banks: SBP_BANKS,
+            sbp_banks_updated_at: SBP_UPDATED_AT,
+            crypto_networks: CRYPTO_NETWORKS,
+            saved: [...world.saved.values()].filter((r) => r.seller_id === DEMO_SELLER).sort((a, b) => b.last_used_at.localeCompare(a.last_used_at)).map(savedView),
+          };
+        }),
+      list: (o) =>
+        read(o, () => {
+          requireSeller();
+          return { items: [...world.payouts.values()].filter((p) => p.seller_id === DEMO_SELLER).sort((a, b) => b.created_at.localeCompare(a.created_at)).map(payoutView) };
+        }),
+      create: (body, o) =>
+        mutate(o, "seller.payout", () => {
+          requireSeller();
+          if (!["card", "sbp", "crypto"].includes(body.method)) throw err.validation("Выберите способ");
+          if (!Number.isInteger(body.amount) || body.amount <= 0) throw err.validation("Введите целую сумму");
+          if (body.amount < PAYOUT_MIN) throw err.validation(`Минимум для вывода — ${PAYOUT_MIN} ${world.currency === "XTR" ? "Stars" : "₽"}`);
+          const mine = [...world.payouts.values()].filter((p) => p.seller_id === DEMO_SELLER);
+          if (mine.filter((p) => p.status === "pending" || p.status === "processing").length >= PAYOUT_MAX_PENDING) {
+            throw new ApiError(409, "too_many_payouts", `Одновременно можно держать не больше ${PAYOUT_MAX_PENDING} заявок`);
+          }
+          if (body.amount > sellerMoney(DEMO_SELLER).available) throw new ApiError(409, "insufficient_balance", "Недостаточно денег на балансе");
+          let secret: PayoutSecret;
+          const t = now();
+          if (body.saved_destination_id) {
+            const r = world.saved.get(body.saved_destination_id);
+            if (!r || r.seller_id !== DEMO_SELLER || r.method !== body.method) throw err.notFound("Сохранённые реквизиты не найдены");
+            secret = r.secret;
+            r.last_used_at = iso(t);
+          } else {
+            secret = secretFromBody(body);
+            if (body.save !== false) {
+              const same = [...world.saved.values()].find((r) => r.seller_id === DEMO_SELLER && r.method === body.method && sameSecret(r.secret, secret));
+              if (same) same.last_used_at = iso(t);
+              else {
+                const id = newId("sd");
+                world.saved.set(id, { id, seller_id: DEMO_SELLER, method: body.method, secret, last_used_at: iso(t), ...destinationOf(body.method, secret) });
+              }
+            }
+          }
+          const rec: PayoutRec = { id: newId("po"), seller_id: DEMO_SELLER, method: body.method, amount: body.amount, status: "pending", secret, created_at: iso(t), ...destinationOf(body.method, secret) };
+          world.payouts.set(rec.id, rec);
+          audit("payout.create", `payout:${rec.id}`, `${rec.amount} ${world.currency}`);
+          return payoutView(rec);
+        }),
+      cancel: (id, o) =>
+        mutate(o, "seller.payout.cancel", () => {
+          requireSeller();
+          const p = world.payouts.get(id);
+          if (!p || p.seller_id !== DEMO_SELLER) throw err.notFound("Заявка не найдена");
+          if (p.status !== "pending") throw err.conflict(p.status === "processing" ? "Заявку уже взяли в работу — отменить нельзя" : "Заявка уже закрыта");
+          p.status = "cancelled";
+          p.processed_at = iso(now());
+          audit("payout.cancel", `payout:${p.id}`);
+          return payoutView(p);
+        }),
+      deleteSaved: (id, o) =>
+        mutate(o, "seller.payout.saved", () => {
+          requireSeller();
+          const r = world.saved.get(id);
+          if (!r || r.seller_id !== DEMO_SELLER) throw err.notFound("Реквизиты не найдены");
+          world.saved.delete(id);
+          return { ok: true as const };
+        }),
+    },
   },
 
   admin: {
@@ -1158,6 +1424,7 @@ export const mockApi: Api = {
           }).reduce((s, x) => s + x.price, 0));
         }
         const accounts = [...world.accounts.values()];
+        const waiting = [...world.payouts.values()].filter((p) => p.status === "pending" || p.status === "processing");
         return {
           currency: world.currency,
           users: world.users.size,
@@ -1170,7 +1437,9 @@ export const mockApi: Api = {
           disputes_open: orders.filter((x) => x.status === "disputed").length,
           revenue: paid.reduce((s, x) => s + x.price, 0),
           revenue_7d,
-        };
+          payouts_pending: waiting.length,
+          payouts_pending_sum: waiting.reduce((s, p) => s + p.amount, 0),
+        } satisfies AdminStats;
       }),
     sellers: (status, o) =>
       read(o, () => {
@@ -1280,6 +1549,60 @@ export const mockApi: Api = {
         requireAdmin();
         return { items: world.audit.slice(0, Math.max(1, Math.min(500, limit))) };
       }),
+    payouts: {
+      list: (status, o) =>
+        read(o, () => {
+          requireAdmin();
+          return {
+            items: [...world.payouts.values()]
+              .filter((p) => (status ? p.status === status : p.status !== "cancelled"))
+              .sort((a, b) => b.created_at.localeCompare(a.created_at))
+              .map(adminPayoutView),
+          };
+        }),
+      // Полные реквизиты: без кэша идемпотентности (ответ нигде не сохраняется), каждое открытие — в журнал.
+      details: async (id, o) => {
+        await latency(o?.signal);
+        if (world.users.get(ME_ID)!.banned) throw err.banned();
+        requireAdmin();
+        const p = adminPayout(id);
+        audit("payout.details", `payout:${p.id}`);
+        return { payout_id: p.id, method: p.method, ...p.secret };
+      },
+      take: (id, o) =>
+        mutate(o, "admin.payout.take", () => {
+          requireAdmin();
+          const p = adminPayout(id);
+          if (p.status !== "pending") throw err.conflict(p.status === "processing" ? "Заявку уже взяли в работу" : "Заявка уже закрыта");
+          p.status = "processing";
+          audit("payout.take", `payout:${p.id}`);
+          return adminPayoutView(p);
+        }),
+      paid: (id, body, o) =>
+        mutate(o, "admin.payout.paid", () => {
+          requireAdmin();
+          const p = adminPayout(id);
+          if (p.status !== "pending" && p.status !== "processing") throw err.conflict("Заявка уже закрыта");
+          const tx = body.tx_ref?.trim() ?? "";
+          const note = body.note?.trim() ?? "";
+          if (tx.length > 200) throw err.validation("Номер операции — не больше 200 символов");
+          if (note.length > 300) throw err.validation("Комментарий — не больше 300 символов");
+          Object.assign(p, { status: "paid", processed_at: iso(now()), tx_ref: tx || undefined, note: note || undefined });
+          audit("payout.paid", `payout:${p.id}`, `${p.amount} ${world.currency}`);
+          return adminPayoutView(p);
+        }),
+      reject: (id, note, o) =>
+        mutate(o, "admin.payout.reject", () => {
+          requireAdmin();
+          const p = adminPayout(id);
+          const n = note.trim();
+          if (n.length < 3 || n.length > 300) throw err.validation("Причина — от 3 до 300 символов");
+          if (p.status !== "pending" && p.status !== "processing") throw err.conflict("Заявка уже закрыта");
+          Object.assign(p, { status: "rejected", processed_at: iso(now()), note: n });
+          audit("payout.reject", `payout:${p.id}`, n);
+          return adminPayoutView(p);
+        }),
+    },
   },
 };
 
