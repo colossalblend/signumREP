@@ -80,6 +80,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 const latency = (signal?: AbortSignal) => sleep(250 + Math.random() * 350, signal);
+/** Вход в Apple ID на сервере долгий — в демо ждём пару секунд, чтобы было видно состояние ожидания. */
+const slow = () => sleep(1400 + Math.random() * 900);
 const clone = <T,>(v: T): T => (v === undefined || v === null ? v : (JSON.parse(JSON.stringify(v)) as T));
 
 function rng(seed: number) {
@@ -1025,7 +1027,7 @@ export const mockApi: Api = {
         return { items: [...world.accounts.values()].filter((a) => a.seller_id === DEMO_SELLER).sort((a, b) => b.created_at.localeCompare(a.created_at)).map(accountView) };
       }),
     addAccount: (body, o) =>
-      mutate(o, "seller.accounts.add", () => {
+      slow().then(() => mutate(o, "seller.accounts.add", () => {
         requireSeller();
         if (!EMAIL_RE.test(body.apple_id.trim())) throw err.validation("Apple ID — это почта, например name@icloud.com");
         if (body.password.length < 8 || body.password.length > 128) throw err.validation("Пароль — не короче 8 символов");
@@ -1034,9 +1036,9 @@ export const mockApi: Api = {
         world.accounts.set(rec.id, rec);
         audit("account.add", `account:${rec.id}`);
         return { account: accountView(rec), needs_code: true };
-      }),
+      })),
     submitCode: (id, code, o) =>
-      mutate(o, "seller.accounts.code", () => {
+      slow().then(() => mutate(o, "seller.accounts.code", () => {
         requireSeller();
         const a = myAccount(id);
         if (a.state !== "needs_code") throw err.conflict("Код сейчас не нужен");
@@ -1048,9 +1050,9 @@ export const mockApi: Api = {
         syncPurchases(a);
         audit("account.login", `account:${a.id}`);
         return accountView(a);
-      }),
+      })),
     changePassword: (id, password, o) =>
-      mutate(o, "seller.accounts.password", () => {
+      slow().then(() => mutate(o, "seller.accounts.password", () => {
         requireSeller();
         const a = myAccount(id);
         if (activeOrderOf(a.id)) throw err.busy("Аккаунт занят заказом — пароль можно сменить после него");
@@ -1060,16 +1062,16 @@ export const mockApi: Api = {
         a.error = undefined;
         audit("account.password", `account:${a.id}`);
         return { account: accountView(a), needs_code: true };
-      }),
+      })),
     syncAccount: (id, o) =>
-      mutate(o, "seller.accounts.sync", () => {
+      slow().then(() => mutate(o, "seller.accounts.sync", () => {
         requireSeller();
         const a = myAccount(id);
         if (a.state !== "active") throw err.conflict("Сначала войдите в аккаунт");
         syncPurchases(a);
         audit("account.sync", `account:${a.id}`);
         return accountView(a);
-      }),
+      })),
     setAccountEnabled: (id, enabled, o) =>
       mutate(o, "seller.accounts.enable", () => {
         requireSeller();

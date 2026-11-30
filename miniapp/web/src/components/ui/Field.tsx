@@ -123,6 +123,7 @@ export function NumberField({ label, hint, error, value, onChange, min = 0, max 
             disabled={disabled}
             placeholder={placeholder}
             value={value ?? ""}
+            style={{ width: `${Math.max(2, String(value ?? placeholder ?? "").length) + 1}ch` }}
             aria-invalid={!!error || undefined}
             aria-describedby={error || hint ? `${fid}-msg` : undefined}
             onChange={(e) => {

@@ -11,6 +11,7 @@
 import { useEffect, useRef } from "react";
 import type { CreateOrderResponse, Currency, Order } from "../api/types";
 import { openExternal, openInvoice } from "./telegram";
+import { devMarkPaid } from "../api/client";
 
 export type PaymentOutcome = "opened" | "paid" | "cancelled" | "failed" | "pending";
 
@@ -63,9 +64,18 @@ export function currentMockPayment(): MockPaymentRequest | null {
 
 // ── Публичный API ──
 
-export async function openPayment(res: Pick<CreateOrderResponse, "payment_kind" | "payment_url">): Promise<PaymentOutcome> {
+export async function openPayment(res: Pick<CreateOrderResponse, "order" | "payment_kind" | "payment_url">): Promise<PaymentOutcome> {
   const url = res.payment_url;
   if (url.startsWith("mock://")) return mockHandler ? mockHandler(url) : "failed";
+  if (url.startsWith("dev://")) {
+    // Dev-сервер: ссылку не открываем, «оплачиваем» напрямую; опрос заказа увидит paid.
+    try {
+      await devMarkPaid(res.order.id);
+      return "opened";
+    } catch {
+      return "failed";
+    }
+  }
   if (res.payment_kind === "stars_invoice") return openInvoice(url);
   return openExternal(url) ? "opened" : "failed";
 }

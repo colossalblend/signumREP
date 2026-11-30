@@ -5,7 +5,7 @@ import { ClipboardList, KeyRound, MessageSquareCode, TrendingUp, Wallet } from "
 import { api } from "../../api";
 import { Glass, ListRow, PageHeader, Skeleton, StatCard, TonePill } from "../../components/ui";
 import { useAsync } from "../../lib/useAsync";
-import { countLabel } from "../../lib/format";
+import { countLabel, formatMoney } from "../../lib/format";
 import "../features.css";
 
 export default function SellerHomePage() {
@@ -16,7 +16,7 @@ export default function SellerHomePage() {
       <PageHeader eyebrow="Продажи" title={data?.seller.display_name ?? "Кабинет"} subtitle={data ? `Комиссия площадки ${data.commission_percent}%` : " "} />
       {data ? (
         <div className="stat-grid">
-          <StatCard wide label="Баланс" value={data.balance} format="money" icon={<Wallet />} caption={<>Ещё в пути: {data.pending_balance}</>} spark={data.sales_7d} />
+          <StatCard wide label="Баланс" value={data.balance} format="money" icon={<Wallet />} caption={`Ещё в пути: ${formatMoney(data.pending_balance, data.currency)}`} spark={data.sales_7d} />
           <StatCard label="Продаж сегодня" value={data.sales_today} icon={<TrendingUp />} tone="lime" />
           <StatCard label="Ждут код" value={data.pending_2fa} icon={<MessageSquareCode />} tone="grapefruit" onClick={() => navigate("/seller/2fa")} />
         </div>

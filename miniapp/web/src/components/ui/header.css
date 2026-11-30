@@ -57,8 +57,9 @@
   position: fixed;
   z-index: 60;
   top: calc(var(--inset-top) + 8px);
-  left: 50%;
-  translate: -50% 0;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
   width: min(calc(100% - 2 * var(--gutter)), calc(var(--content-max) - 2 * var(--gutter)));
   display: grid;
   grid-template-columns: 56px 1fr 56px;
@@ -68,8 +69,7 @@
 }
 
 :root[data-demo] .page-bar {
-  width: min(calc(100% - 2 * var(--gutter) - 84px), calc(var(--content-max) - 2 * var(--gutter) - 84px));
-  translate: calc(-50% - 42px) 0;
+  right: 84px;
 }
 
 .page-bar__title {
@@ -92,4 +92,9 @@
 .page-bar__side--end .icon-btn {
   width: 44px !important;
   height: 44px !important;
+}
+
+/* Демо-плашка занимает правый верхний угол — сдвигаем кнопки шапки левее. */
+:root[data-demo] .page-header__actions {
+  margin-right: 86px;
 }

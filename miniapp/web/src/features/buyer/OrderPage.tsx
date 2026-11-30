@@ -1,7 +1,7 @@
 // ЗАГОТОВКА экрана заказа (/orders/:orderId) — открывается и по прямой ссылке из бота.
 // Показывает основу потока: ожидание оплаты (опрос 3 с) → «Установить» → данные для входа → код.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { motion } from "motion/react";
 import { AppWindow, KeyRound, Mail, RefreshCw } from "lucide-react";
@@ -29,6 +29,11 @@ export default function OrderPage() {
     setData(next);
   });
 
+  // Последний запрос кода (если уже был) — сразу при открытии.
+  useEffect(() => {
+    api.orders.getTwoFa(orderId).then(setTwofa, () => undefined);
+  }, [orderId]);
+
   // Пока ждём код — опрашиваем каждые 2 с.
   useInterval(async () => {
     try {
@@ -55,7 +60,7 @@ export default function OrderPage() {
   const active = order.status === "paid" || order.status === "delivered";
   return (
     <div className="page">
-      <PageHeader lead={<AppIcon app={order.app} size={64} />} eyebrow={`Заказ ${order.id}`} title={order.app.title} subtitle={ORDER_STATUS[order.status].hint} />
+      <PageHeader lead={<AppIcon app={order.app} size={64} />} eyebrow="Заказ" title={order.app.title} subtitle={ORDER_STATUS[order.status].hint} />
 
       <Glass className="app-hero" radius="xl" refract={false}>
         <div className="row-between">

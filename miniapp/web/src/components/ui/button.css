@@ -134,8 +134,16 @@
 }
 
 .btn--sm.btn--primary::after,
-.btn--icon-only.btn--primary::after {
+.btn--icon-only.btn--primary::after,
+.icon-btn.btn--primary::after {
   display: none;
+}
+
+.icon-btn.btn--primary::before {
+  left: 18%;
+  right: 18%;
+  top: 3px;
+  height: 42%;
 }
 
 @media (hover: hover) {

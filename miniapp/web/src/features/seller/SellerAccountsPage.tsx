@@ -76,6 +76,7 @@ export default function SellerAccountsPage() {
         footer={<GlassButton size="lg" block loading={busy} onClick={submit}>{step ? "Подтвердить" : "Войти"}</GlassButton>}
       >
         <div className="stack" style={{ gap: 16 }}>
+          {busy && <p className="t-sm t-muted">Связываемся с Apple. Иногда это занимает до трёх минут — не закрывайте окно.</p>}
           {step ? (
             <Field label="Код из 6 цифр" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value.replace(/\D/g, "") })} hint="В демо подходит 123456" />
           ) : (

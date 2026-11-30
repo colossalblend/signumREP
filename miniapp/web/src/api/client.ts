@@ -79,10 +79,14 @@ export function errorMessage(e: unknown): string {
 
 export interface ReadOptions {
   signal?: AbortSignal;
+  /** Свой таймаут, мс (по умолчанию 15 000). */
+  timeoutMs?: number;
 }
 
 export interface MutateOptions {
   signal?: AbortSignal;
+  /** Свой таймаут, мс (по умолчанию 15 000). */
+  timeoutMs?: number;
   /** Передайте свой ключ, чтобы повтор запроса (ретрай) был идемпотентным. Иначе — новый uuid. */
   idempotencyKey?: string;
 }
@@ -220,6 +224,8 @@ export interface Api {
 
 const BASE = "/api/v1";
 const TIMEOUT_MS = 15_000;
+/** Вход в Apple ID и синхронизация покупок на сервере могут идти до ~3 минут. */
+export const ACCOUNT_TIMEOUT_MS = 200_000;
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -259,7 +265,7 @@ async function request<T>(
   const timer = window.setTimeout(() => {
     timedOut = true;
     ctrl.abort();
-  }, TIMEOUT_MS);
+  }, opts.timeoutMs ?? TIMEOUT_MS);
   const onOuterAbort = () => ctrl.abort();
   opts.signal?.addEventListener("abort", onOuterAbort, { once: true });
 
@@ -314,6 +320,17 @@ async function request<T>(
 
 // ───────────────────────── Реальный API ─────────────────────────
 
+/** Долгие операции с Apple ID: таймаут 200 с, если вызывающий не задал свой. */
+const long = <T extends MutateOptions>(o?: T): MutateOptions => ({ ...o, timeoutMs: o?.timeoutMs ?? ACCOUNT_TIMEOUT_MS });
+
+/**
+ * Только для сервера с MINIAPP_DEV=1: payment_url вида `dev://…` нельзя открывать —
+ * вместо оплаты помечаем заказ оплаченным (на боевом сервере эндпоинта нет → 404).
+ */
+export function devMarkPaid(orderId: string, o?: MutateOptions): Promise<unknown> {
+  return request("POST", `/dev/orders/${seg(orderId)}/mark-paid`, undefined, o);
+}
+
 export const httpApi: Api = {
   me: (o) => request("GET", "/me", undefined, o),
   updateDevice: (device, o) => request("PUT", "/me/device", device, o),
@@ -345,10 +362,10 @@ export const httpApi: Api = {
     application: (o) => request("GET", "/seller/application", undefined, o),
     dashboard: (o) => request("GET", "/seller/dashboard", undefined, o),
     accounts: (o) => request("GET", "/seller/accounts", undefined, o),
-    addAccount: (body, o) => request("POST", "/seller/accounts", body, o),
-    submitCode: (id, code, o) => request("POST", `/seller/accounts/${seg(id)}/code`, { code }, o),
-    changePassword: (id, password, o) => request("POST", `/seller/accounts/${seg(id)}/password`, { password }, o),
-    syncAccount: (id, o) => request("POST", `/seller/accounts/${seg(id)}/sync`, undefined, o),
+    addAccount: (body, o) => request("POST", "/seller/accounts", body, long(o)),
+    submitCode: (id, code, o) => request("POST", `/seller/accounts/${seg(id)}/code`, { code }, long(o)),
+    changePassword: (id, password, o) => request("POST", `/seller/accounts/${seg(id)}/password`, { password }, long(o)),
+    syncAccount: (id, o) => request("POST", `/seller/accounts/${seg(id)}/sync`, undefined, long(o)),
     setAccountEnabled: (id, enabled, o) => request("PATCH", `/seller/accounts/${seg(id)}`, { enabled }, o),
     deleteAccount: (id, o) => request("DELETE", `/seller/accounts/${seg(id)}`, undefined, o),
     accountApps: (id, o) => request("GET", `/seller/accounts/${seg(id)}/apps`, undefined, o),

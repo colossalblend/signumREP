@@ -102,6 +102,7 @@
 }
 
 .kv {
+  margin: 0;
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 10px 16px;

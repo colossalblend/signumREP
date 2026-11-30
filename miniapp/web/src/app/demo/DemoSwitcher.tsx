@@ -54,7 +54,7 @@ export function DemoSwitcher() {
     <>
       <MotionGlass as="button" type="button" className="demo-pill" intensity="strong" radius="pill" interactive onClick={() => setOpen(true)} whileTap={{ scale: 0.94 }} transition={springs.press} aria-label={`Демо: ${label}. Сменить роль`}>
         <span className="demo-pill__dot" />
-        Демо · {label}
+        Демо
       </MotionGlass>
       <Sheet open={open} onClose={() => setOpen(false)} title="Демо-режим" subtitle="Данные ненастоящие и живут до перезагрузки страницы.">
         <section className="demo-section">
