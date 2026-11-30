@@ -11,10 +11,12 @@ function kindOf(model: string): Kind {
   const m = model.toLowerCase();
   const pro = m.includes("pro");
   const gen = Number(/iphone (\d+)/.exec(m)?.[1] ?? 0);
-  const single = m.includes(" se") || m.includes("xr") || m.includes("16e");
+  // Одна камера: SE, XR, модели «e» (16e, 17e…) и Air.
+  const eModel = /iphone \d+e\b/.test(m);
+  const single = m.includes(" se") || m.includes("xr") || eModel || m.includes("air");
   const lenses: 1 | 2 | 3 = pro ? 3 : single ? 1 : 2;
   // Вертикальный блок камер: XS, а также 16 и 16 Plus.
-  const vertical = (m.includes("xs") || (gen === 16 && !pro && !m.includes("16e"))) && lenses === 2;
+  const vertical = (m.includes("xs") || (gen === 16 && !pro && !eModel)) && lenses === 2;
   const square = gen >= 11 || pro;
   const finish = FINISHES[(gen + (pro ? 2 : 0) + m.length) % FINISHES.length];
   return { lenses, square, vertical, finish };

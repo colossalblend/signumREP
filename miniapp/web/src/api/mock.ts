@@ -8,6 +8,7 @@
 // приложения пропадают из каталога, карточки приложения и ленты продавцов.
 // Роль демо-пользователя и валюта переключаются через mockControl (плашка «Демо»).
 
+import deviceData from "../../../server/signum_market/devices.json";
 import { registerMockInvoiceHandler } from "../lib/telegram";
 import { askMockPayment, registerMockPaymentHandler } from "../lib/payments";
 import { ApiError, type Api, type MutateOptions, type ReadOptions } from "./client";
@@ -219,18 +220,8 @@ interface UserRec {
 
 // ───────────────────────── Справочники ─────────────────────────
 
-const DEVICES: DeviceCatalog = {
-  models: [
-    "iPhone 16 Pro Max", "iPhone 16 Pro", "iPhone 16 Plus", "iPhone 16", "iPhone 16e",
-    "iPhone 15 Pro Max", "iPhone 15 Pro", "iPhone 15 Plus", "iPhone 15",
-    "iPhone 14 Pro Max", "iPhone 14 Pro", "iPhone 14 Plus", "iPhone 14",
-    "iPhone 13 Pro Max", "iPhone 13 Pro", "iPhone 13", "iPhone 13 mini",
-    "iPhone 12 Pro Max", "iPhone 12 Pro", "iPhone 12", "iPhone 12 mini",
-    "iPhone SE (3-го поколения)", "iPhone 11 Pro Max", "iPhone 11 Pro", "iPhone 11",
-    "iPhone XS Max", "iPhone XS", "iPhone XR", "iPhone SE (2-го поколения)",
-  ],
-  ios_versions: ["18.3", "18.2", "18.1", "18.0", "17.7", "17.6", "17.5", "17.4", "17.3", "17.2", "17.1", "17.0", "16.7", "16.6", "16.5", "16.4", "16.3", "16.2", "16.1", "16.0", "15.8", "15.7", "15.6", "15.5", "15.4", "15.0"],
-};
+// Тот же список, что отдаёт сервер (GET /devices) — один файл на оба.
+const DEVICES: DeviceCatalog = { models: deviceData.models, ios_versions: deviceData.ios_versions };
 
 const ME_ID = 700100;
 const DEMO_SELLER = "s_demo";

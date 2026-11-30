@@ -308,7 +308,7 @@ signum_market/
   telegram_api.py  Bot API: сообщения, счета Stars, возвраты, callback
   bot.py           /start, возврат после оплаты, «Проверить ещё раз»
   ipatool.py       драйверы входа в Apple ID: real и fake
-  devices.py       список iPhone и версий iOS
+  devices.py       список iPhone и версий iOS (данные — devices.json, его же читает демо-режим)
   routes/          public, buyer, seller, admin, webhook (бот и ЮKassa), dev
   tasks.py         фоновые задачи (каждые 15 с)
   seed.py          каталог и демо-данные

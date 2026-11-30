@@ -23,6 +23,8 @@ export default defineConfig(({ mode }) => ({
   server: {
     host: true,
     port: 5173,
+    // Демо-режим читает общий список iPhone из ../server/signum_market/devices.json.
+    fs: { allow: [".."] },
     proxy: {
       "/api": { target: "http://127.0.0.1:8080", changeOrigin: false },
     },
