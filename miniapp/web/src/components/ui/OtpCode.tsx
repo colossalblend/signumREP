@@ -24,9 +24,26 @@ export interface OtpCodeProps {
   onCopy?: () => void;
 }
 
-export async function copyText(text: string): Promise<boolean> {
+let clearTimer: number | undefined;
+
+/** Через минуту стираем скопированный пароль или код из буфера (новое копирование перезапускает таймер). */
+function scheduleClipboardClear(text: string, afterMs = 60_000) {
+  window.clearTimeout(clearTimer);
+  clearTimer = window.setTimeout(async () => {
+    // Буфер не читаем: на iOS это вызывает системный запрос «Вставить».
+    void text;
+    try {
+      await navigator.clipboard.writeText("");
+    } catch {
+      /* без доступа к буферу ничего не сделать */
+    }
+  }, afterMs);
+}
+
+export async function copyText(text: string, opts: { sensitive?: boolean } = {}): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
+    if (opts.sensitive) scheduleClipboardClear(text);
     return true;
   } catch {
     // Запасной путь для старых WebView.
@@ -63,7 +80,7 @@ export function OtpCode({ code, waiting = false, expiresAt, onCopy }: OtpCodePro
 
   const copy = async () => {
     if (!code) return;
-    if (await copyText(code)) {
+    if (await copyText(code, { sensitive: true })) {
       setCopied(true);
       haptic.success();
       toast.success("Код скопирован", { silent: true, description: "Вставьте его в окне входа Apple ID" });

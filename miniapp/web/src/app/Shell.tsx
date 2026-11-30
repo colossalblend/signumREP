@@ -5,7 +5,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef } from "rea
 import { useLocation, useNavigate, useRoutes } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { ClipboardList, ShieldCheck, Store, Briefcase, UserRound } from "lucide-react";
-import { isMockMode } from "../api";
+import { isMockMode, outsideTelegram } from "../api";
 import { CurrencyProvider, TabBar, Toaster, type TabItem } from "../components/ui";
 import { startRoute, useBackButton } from "../lib/telegram";
 import { springs } from "../lib/motion";
@@ -13,7 +13,7 @@ import { useMe } from "./MeProvider";
 import { depthOf, isRootPath, useGoBack } from "./navigation";
 import { pageVariants, type NavDirection } from "./Page";
 import { guarded, ROUTES } from "./routes";
-import { BlockedScreen, ErrorScreen, SplashScreen } from "./Screens";
+import { BlockedScreen, ErrorScreen, OpenInTelegramScreen, SplashScreen } from "./Screens";
 import { MockPaymentHost } from "./demo/MockPaymentHost";
 import "./shell.css";
 
@@ -84,7 +84,8 @@ export function Shell() {
   }, [isSeller, isAdmin]);
 
   let body;
-  if (loading && !me) body = <SplashScreen />;
+  if (outsideTelegram) body = <OpenInTelegramScreen />;
+  else if (loading && !me) body = <SplashScreen />;
   else if (error && !me) body = <ErrorScreen error={error} onRetry={reload} />;
   else if (me?.banned) body = <BlockedScreen />;
   else

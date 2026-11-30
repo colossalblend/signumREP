@@ -66,10 +66,10 @@ export function SecretField({ label, value, masked = true, autoHideMs = 60_000, 
   };
 
   const copy = async () => {
-    if (await copyText(value)) {
+    if (await copyText(value, { sensitive: masked })) {
       setCopied(true);
       haptic.success();
-      toast.success(copiedText ?? "Скопировано", { silent: true, description: masked ? "Буфер обмена не очищается сам — не делитесь им" : undefined });
+      toast.success(copiedText ?? "Скопировано", { silent: true, description: masked ? "Через минуту уберём из буфера" : undefined });
       window.setTimeout(() => setCopied(false), 1600);
     } else {
       toast.error("Не удалось скопировать");

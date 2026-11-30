@@ -47,6 +47,14 @@ export function ErrorScreen({ error, onRetry }: { error: unknown; onRetry: () =>
   );
 }
 
+export function OpenInTelegramScreen() {
+  return (
+    <div className="page center-screen">
+      <EmptyState art="lock" title="Откройте Маркет в Telegram" text="Маркет работает только внутри бота. Откройте бота и нажмите «Открыть Маркет»." />
+    </div>
+  );
+}
+
 export function BlockedScreen() {
   return (
     <div className="page center-screen">
