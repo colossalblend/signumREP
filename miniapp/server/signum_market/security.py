@@ -1,0 +1,180 @@
+"""Middleware: заголовки безопасности, CORS, ошибки, ограничения тела, initData, частота."""
+
+from __future__ import annotations
+
+import logging
+from typing import Awaitable, Callable
+
+from aiohttp import web
+
+from . import repo
+from .auth import InitDataError, validate_init_data
+from .context import Context, ctx, handler_attr
+from .errors import ApiError, banned, error_response, rate_limited, unauthorized
+
+log = logging.getLogger(__name__)
+
+Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+API_PREFIX = "/api/v1"
+MAX_BODY = 64 * 1024
+
+# CSP для отдаваемого HTML — строго по контракту, плюс только ужесточающие директивы.
+HTML_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' https://telegram.org; "
+    "frame-ancestors https://web.telegram.org https://*.telegram.org; "
+    "object-src 'none'; base-uri 'none'; form-action 'none'"
+)
+# Для JSON и прочих ответов — запрещено всё.
+API_CSP = "default-src 'none'; frame-ancestors 'none'"
+
+COMMON_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), "
+                          "interest-cohort=(), browsing-topics=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+
+CORS_METHODS = "GET, POST, PATCH, DELETE, OPTIONS"
+CORS_HEADERS = "Authorization, Content-Type, X-Idempotency-Key"
+
+
+def is_api(request: web.Request) -> bool:
+    return request.path == API_PREFIX or request.path.startswith(API_PREFIX + "/")
+
+
+def client_ip(request: web.Request, trust_proxy: bool) -> str:
+    if trust_proxy:
+        real = request.headers.get("X-Real-IP", "").strip()
+        if real:
+            return real[:64]
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            return forwarded.split(",")[-1].strip()[:64]
+    return request.remote or "unknown"
+
+
+@web.middleware
+async def security_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
+    c: Context = ctx(request)
+    origin = request.headers.get("Origin", "")
+    origin_ok = bool(origin) and bool(c.cfg.allowed_origin) and origin == c.cfg.allowed_origin
+
+    if request.method == "OPTIONS" and is_api(request):
+        if origin_ok:
+            response: web.StreamResponse = web.Response(status=204)
+            response.headers["Access-Control-Allow-Methods"] = CORS_METHODS
+            response.headers["Access-Control-Allow-Headers"] = CORS_HEADERS
+            response.headers["Access-Control-Max-Age"] = "600"
+        else:
+            response = error_response(403, "forbidden", "Источник запроса не разрешён")
+    else:
+        response = await handler(request)
+
+    headers = response.headers
+    for name, value in COMMON_HEADERS.items():
+        headers.setdefault(name, value)
+    if "Content-Security-Policy" not in headers:
+        content_type = headers.get("Content-Type", "")
+        headers["Content-Security-Policy"] = HTML_CSP if content_type.startswith("text/html") else API_CSP
+    if is_api(request):
+        headers["Cache-Control"] = "no-store"
+        headers["Pragma"] = "no-cache"
+    if origin_ok and is_api(request):
+        headers["Access-Control-Allow-Origin"] = origin
+        headers["Access-Control-Expose-Headers"] = "Retry-After, Idempotent-Replayed"
+        headers["Vary"] = "Origin"
+    return response
+
+
+@web.middleware
+async def error_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
+    try:
+        return await handler(request)
+    except ApiError as exc:
+        return error_response(exc.status, exc.code, exc.message, exc.headers)
+    except web.HTTPException as exc:
+        if not is_api(request):
+            raise
+        mapping = {
+            404: ("not_found", "Не найдено"),
+            405: ("method_not_allowed", "Метод не поддерживается"),
+            413: ("payload_too_large", "Слишком большой запрос (не более 64 КБ)"),
+        }
+        code, message = mapping.get(exc.status, ("bad_request" if exc.status < 500 else "internal",
+                                                 "Некорректный запрос" if exc.status < 500 else "Внутренняя ошибка"))
+        return error_response(exc.status, code, message)
+    except Exception:  # noqa: BLE001
+        log.exception("unhandled error on %s %s", request.method, request.path)
+        return error_response(500, "internal", "Внутренняя ошибка сервера")
+
+
+@web.middleware
+async def guard_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
+    """Ограничение размера тела, только JSON, лимит по IP."""
+    if not is_api(request):
+        return await handler(request)
+    c = ctx(request)
+    if request.content_length is not None and request.content_length > MAX_BODY:
+        raise ApiError(413, "payload_too_large", "Слишком большой запрос (не более 64 КБ)")
+    if request.method in ("POST", "PATCH", "PUT", "DELETE") and (request.content_length or request.body_exists):
+        if request.content_type != "application/json":
+            raise ApiError(415, "unsupported_media_type", "Ожидается Content-Type: application/json")
+    ip = client_ip(request, c.cfg.trust_proxy)
+    request["sm_ip"] = ip
+    if not handler_attr(request, "sm_public", False):  # вебхук Telegram защищён секретом
+        retry = c.limiter.hit(f"ip:{ip}", c.cfg.rate_limits.ip)
+        if retry is not None:
+            raise rate_limited(retry)
+    return await handler(request)
+
+
+@web.middleware
+async def auth_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
+    if not is_api(request) or handler_attr(request, "sm_public", False):
+        return await handler(request)
+    if request.match_info.http_exception is not None:
+        return await handler(request)  # неизвестный маршрут → 404/405
+
+    c = ctx(request)
+    header = request.headers.get("Authorization", "")
+    scheme, _, init_data = header.partition(" ")
+    if scheme.lower() != "tma" or not init_data:
+        _count_auth_failure(request, c)
+        raise unauthorized()
+    try:
+        parsed = validate_init_data(init_data.strip(), c.cfg.auth_bot_token, c.cfg.initdata_ttl, c.clock.now())
+    except InitDataError as exc:
+        _count_auth_failure(request, c)
+        raise unauthorized(exc.message) from None
+
+    def load(conn):  # noqa: ANN001, ANN202
+        user = repo.upsert_user(conn, parsed.user, c.clock.now())
+        return user, repo.get_seller_by_user(conn, user["id"])
+
+    user, seller = await c.db.tx(load)
+    request["sm_user"] = user
+    request["sm_seller"] = seller
+    if user["banned"] and not handler_attr(request, "sm_allow_banned", False):
+        raise banned()
+
+    limits = c.cfg.rate_limits
+    retry = c.limiter.hit(f"user:{user['id']}", limits.user)
+    if retry is None:
+        bucket = handler_attr(request, "sm_bucket")
+        if bucket:
+            retry = c.limiter.hit(f"{bucket}:{user['id']}", getattr(limits, bucket))
+    if retry is not None:
+        raise rate_limited(retry)
+    return await handler(request)
+
+
+def _count_auth_failure(request: web.Request, c: Context) -> None:
+    ip = request.get("sm_ip") or client_ip(request, c.cfg.trust_proxy)
+    retry = c.limiter.hit(f"authfail:{ip}", c.cfg.rate_limits.auth_fail)
+    if retry is not None:
+        raise rate_limited(retry)

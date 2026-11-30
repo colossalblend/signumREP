@@ -1,0 +1,255 @@
+"""SQLite: одно соединение, один поток.
+
+Все обращения к БД идут через однопоточный executor, поэтому операции строго
+последовательны, а каждая функция выполняется внутри своей транзакции
+(BEGIN IMMEDIATE … COMMIT / ROLLBACK при исключении). Это делает атомарными,
+например, проверку свободных слотов и создание заказа.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import logging
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, TypeVar
+
+log = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+MIGRATIONS: list[str] = [
+    # 1 — исходная схема
+    """
+    CREATE TABLE users (
+        id            INTEGER PRIMARY KEY,           -- Telegram user id
+        first_name    TEXT NOT NULL,
+        last_name     TEXT,
+        username      TEXT,
+        photo_url     TEXT,
+        language_code TEXT,
+        banned        INTEGER NOT NULL DEFAULT 0,
+        ban_note      TEXT,
+        created_at    TEXT NOT NULL,
+        last_seen_at  TEXT NOT NULL
+    );
+    CREATE INDEX users_username ON users(username);
+
+    CREATE TABLE sellers (
+        id            TEXT PRIMARY KEY,
+        user_id       INTEGER NOT NULL UNIQUE REFERENCES users(id),
+        status        TEXT NOT NULL CHECK (status IN ('pending','approved','rejected','suspended')),
+        display_name  TEXT NOT NULL,
+        about         TEXT NOT NULL DEFAULT '',
+        contact       TEXT NOT NULL DEFAULT '',
+        note          TEXT,
+        submitted_at  TEXT NOT NULL,
+        approved_at   TEXT,
+        updated_at    TEXT NOT NULL
+    );
+    CREATE INDEX sellers_status ON sellers(status);
+
+    CREATE TABLE apps (
+        id            TEXT PRIMARY KEY,
+        title         TEXT NOT NULL,
+        bundle_id     TEXT NOT NULL UNIQUE,
+        app_store_id  TEXT NOT NULL,
+        developer     TEXT NOT NULL,
+        category      TEXT NOT NULL,
+        color         TEXT NOT NULL,
+        icon_url      TEXT,
+        description   TEXT NOT NULL DEFAULT '',
+        min_ios       TEXT NOT NULL DEFAULT '15.0',
+        hidden        INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL
+    );
+
+    CREATE TABLE offers (
+        id                  TEXT PRIMARY KEY,
+        seller_id           TEXT NOT NULL REFERENCES sellers(id),
+        app_id              TEXT NOT NULL REFERENCES apps(id),
+        price_stars         INTEGER NOT NULL CHECK (price_stars BETWEEN 1 AND 100000),
+        storefront          TEXT NOT NULL,
+        credentials_enc     BLOB,                   -- AES-GCM({"apple_id","password"}), aad = offer id
+        apple_id_masked     TEXT NOT NULL,
+        slots               INTEGER NOT NULL CHECK (slots BETWEEN 1 AND 1000),
+        active              INTEGER NOT NULL DEFAULT 1,
+        deleted             INTEGER NOT NULL DEFAULT 0,
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL
+    );
+    CREATE INDEX offers_app ON offers(app_id);
+    CREATE INDEX offers_seller ON offers(seller_id);
+
+    CREATE TABLE orders (
+        id                          TEXT PRIMARY KEY,
+        buyer_id                    INTEGER NOT NULL REFERENCES users(id),
+        offer_id                    TEXT NOT NULL REFERENCES offers(id),
+        seller_id                   TEXT NOT NULL REFERENCES sellers(id),
+        app_id                      TEXT NOT NULL REFERENCES apps(id),
+        price_stars                 INTEGER NOT NULL,
+        commission_percent          INTEGER NOT NULL,
+        storefront                  TEXT NOT NULL,
+        status                      TEXT NOT NULL CHECK (status IN
+            ('pending_payment','paid','delivered','completed','disputed','refunded','expired')),
+        invoice_link                TEXT,
+        created_at                  TEXT NOT NULL,
+        expires_at                  TEXT NOT NULL,
+        paid_at                     TEXT,
+        access_until                TEXT,
+        revealed                    INTEGER NOT NULL DEFAULT 0,
+        revealed_at                 TEXT,
+        completed_at                TEXT,
+        refunded_at                 TEXT,
+        dispute_reason              TEXT,
+        admin_note                  TEXT,
+        telegram_payment_charge_id  TEXT UNIQUE,
+        provider_payment_charge_id  TEXT,
+        updated_at                  TEXT NOT NULL
+    );
+    CREATE INDEX orders_buyer ON orders(buyer_id, created_at);
+    CREATE INDEX orders_seller ON orders(seller_id, created_at);
+    CREATE INDEX orders_offer_status ON orders(offer_id, status);
+    CREATE INDEX orders_status ON orders(status);
+
+    -- Платежи, которые не удалось привязать к заказу (для разбора/возврата).
+    CREATE TABLE orphan_payments (
+        telegram_payment_charge_id  TEXT PRIMARY KEY,
+        user_id                     INTEGER NOT NULL,
+        payload                     TEXT,
+        total_amount                INTEGER,
+        currency                    TEXT,
+        reason                      TEXT NOT NULL,
+        refunded                    INTEGER NOT NULL DEFAULT 0,
+        created_at                  TEXT NOT NULL
+    );
+
+    CREATE TABLE twofa_requests (
+        id            TEXT PRIMARY KEY,
+        order_id      TEXT NOT NULL REFERENCES orders(id),
+        seller_id     TEXT NOT NULL REFERENCES sellers(id),
+        status        TEXT NOT NULL CHECK (status IN ('waiting','answered','expired')),
+        created_at    TEXT NOT NULL,
+        answered_at   TEXT,
+        expires_at    TEXT NOT NULL,
+        code_enc      BLOB
+    );
+    CREATE INDEX twofa_order ON twofa_requests(order_id, created_at);
+    CREATE INDEX twofa_seller_status ON twofa_requests(seller_id, status);
+
+    CREATE TABLE idempotency (
+        user_id       INTEGER NOT NULL,
+        route         TEXT NOT NULL,
+        key           TEXT NOT NULL,
+        body_hash     TEXT NOT NULL,
+        status        INTEGER NOT NULL,
+        response      TEXT NOT NULL,
+        created_at    TEXT NOT NULL,
+        PRIMARY KEY (user_id, route, key)
+    );
+    CREATE INDEX idempotency_created ON idempotency(created_at);
+
+    CREATE TABLE audit (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        at            TEXT NOT NULL,
+        actor_id      INTEGER NOT NULL,
+        actor_label   TEXT NOT NULL,
+        action        TEXT NOT NULL,
+        target        TEXT NOT NULL,
+        details       TEXT
+    );
+    """,
+]
+
+
+class Database:
+    def __init__(self, path: str):
+        self.path = path
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sqlite")
+        self._conn: sqlite3.Connection | None = None
+
+    async def open(self) -> None:
+        await self._submit(self._open)
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._submit(self._close)
+        self._executor.shutdown(wait=True)
+
+    async def tx(self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+        """Выполнить fn(conn, *args, **kwargs) в транзакции в потоке БД."""
+        return await self._submit(self._run_tx, fn, args, kwargs)
+
+    # ── внутреннее ──────────────────────────────────────────────────────────
+
+    async def _submit(self, fn: Callable[..., T], *args: Any) -> T:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._executor, functools.partial(fn, *args))
+
+    def _open(self) -> None:
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.create_function("casefold", 1, _casefold, deterministic=True)
+        self._conn = conn
+        self._migrate(conn)
+
+    def _close(self) -> None:
+        assert self._conn is not None
+        self._conn.close()
+        self._conn = None
+
+    def _run_tx(self, fn: Callable[..., T], args: tuple, kwargs: dict) -> T:
+        conn = self._conn
+        if conn is None:
+            raise RuntimeError("database is closed")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            result = fn(conn, *args, **kwargs)
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+        return result
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        for index, script in enumerate(MIGRATIONS[version:], start=version + 1):
+            log.info("applying migration %d", index)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for statement in _split_sql(script):
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA user_version={int(index)}")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+
+
+def _casefold(value: object) -> object:
+    return value.casefold() if isinstance(value, str) else value
+
+
+def _split_sql(script: str) -> list[str]:
+    statements, buf = [], []
+    for line in script.splitlines():
+        stripped = line.split("--", 1)[0].rstrip()
+        if not stripped.strip():
+            continue
+        buf.append(stripped)
+        if stripped.endswith(";") and sqlite3.complete_statement("\n".join(buf)):
+            statements.append("\n".join(buf))
+            buf = []
+    if buf and "".join(buf).strip():
+        statements.append("\n".join(buf))
+    return statements
