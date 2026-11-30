@@ -37,7 +37,7 @@ export default function ProfilePage() {
     <div className="page has-tabbar">
       <PageHeader eyebrow="Профиль" title={name} subtitle={me.user.username ? `@${me.user.username}` : undefined} lead={<SellerAvatar name={name} size={64} />} />
       <Glass className="list-group" radius="xl" refract={false}>
-        <ListRow lead={<span className="list-row__lead-icon"><Smartphone /></span>} title="Мой iPhone" subtitle={me.device ? `${me.device.model}, iOS ${me.device.ios}` : "Выберете при первой покупке"} />
+        <ListRow lead={<span className="list-row__lead-icon"><Smartphone /></span>} title="Мой iPhone" subtitle={me.device ? `${me.device.model}, iOS ${me.device.ios}` : "Выберите при первой покупке"} />
         <ListRow lead={<span className="list-row__lead-icon"><Store /></span>} title="Продажи" trail={<TonePill tone={status.tone}>{status.label}</TonePill>} />
       </Glass>
 

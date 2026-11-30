@@ -284,5 +284,7 @@ contentSafeAreaInset` Telegram и `env(safe-area-inset-*)`), `--vh-stable`
 
 ## Скриншоты
 
-`docs/screens/*.png` — заготовки экранов и витрина `#/kit` на iPhone 14 Pro (WebKit-подобный
-фолбэк: блюр) и Pixel 7 (Chromium: преломление), тёмная и светлая темы.
+`docs/screens/*.png` — заготовки экранов и витрина `#/kit` (части `kit-1…kit-6`) на iPhone 14 Pro
+(фолбэк для WebKit: блюр без SVG-преломления) и Pixel 7 (Chromium: преломление), тёмная и
+светлая темы. Сняты Playwright в демо-режиме с `deviceScaleFactor` пресета и уменьшены до 60 %,
+чтобы не раздувать репозиторий. Имя: `<экран>-<устройство>-<тема>.png`.
