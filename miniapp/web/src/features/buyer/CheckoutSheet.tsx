@@ -18,7 +18,7 @@ import DevicePicker from "./DevicePicker";
 import { PaymentWaiting } from "./components/PaymentWaiting";
 import { PhoneGlyph } from "./components/PhoneGlyph";
 import { Rating } from "../shared/Rating";
-import { useMeasuredHeight } from "./lib";
+import { useMeasuredHeight, iosTooOld } from "./lib";
 import "./buyer.css";
 
 export interface CheckoutSheetProps {
@@ -49,12 +49,19 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
   const key = useRef(newIdempotencyKey());
   const [bodyRef, height] = useMeasuredHeight<HTMLDivElement>();
 
+  // Сохранённый iPhone (лежит в профиле на сервере) подставляется сразу: если он
+  // подходит приложению, выбор пропускаем и открываем оплату. Сменить — тапом по строке iPhone.
+  const savedOk = !!me?.device && !!app && !iosTooOld(me.device.ios, app.min_ios);
+  const [changing, setChanging] = useState(false);
+
   useEffect(() => {
     if (!open) return;
-    setStep("device");
-    setDevice(null);
+    setStep(savedOk && me?.device ? "pay" : "device");
+    setDevice(savedOk && me?.device ? me.device : null);
+    setChanging(false);
     setOrder(null);
     key.current = newIdempotencyKey();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- только при открытии
   }, [open, offer?.id]);
 
   const onUpdate = useCallback((next: Order) => setOrder(next), []);
@@ -136,8 +143,9 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
             {step === "device" && app && (
               <motion.div key="device" initial={{ opacity: 0, x: -24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24, transition: { duration: 0.14 } }} transition={springs.gentle}>
                 <DevicePicker
-                  initial={me?.device}
+                  initial={changing ? device ?? me?.device : me?.device}
                   minIos={app.min_ios}
+                  skipSummary={changing}
                   onConfirm={(d) => {
                     setDevice(d);
                     setStep("pay");
@@ -167,7 +175,10 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
                       </span>
                       <span className="receipt__aside">Аккаунт: {storefrontLabel(offer.storefront)}</span>
                     </div>
-                    <button type="button" className="receipt__row receipt__row--btn" onClick={() => setStep("device")} aria-label={`iPhone: ${device.model}, iOS ${device.ios}. Изменить`}>
+                    <button type="button" className="receipt__row receipt__row--btn" onClick={() => {
+                        setChanging(true);
+                        setStep("device");
+                      }} aria-label={`iPhone: ${device.model}, iOS ${device.ios}. Изменить`}>
                       <span className="receipt__phone">
                         <PhoneGlyph model={device.model} size={30} />
                       </span>
