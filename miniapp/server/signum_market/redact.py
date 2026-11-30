@@ -11,7 +11,7 @@ import logging
 import re
 
 # /bot<id>:<token>/ в URL Bot API и голые токены вида 123456:AA…
-_BOT_TOKEN_RE = re.compile(r"\b\d{5,}:[A-Za-z0-9_-]{30,}\b")
+_BOT_TOKEN_RE = re.compile(r"(?<!\d)\d{5,}:[A-Za-z0-9_-]{30,}")
 # initData в заголовке Authorization: tma …
 _TMA_RE = re.compile(r"(?i)\btma\s+\S+")
 _HASH_RE = re.compile(r"(?i)\b(hash|signature)=[0-9A-Za-z_-]{20,}")
