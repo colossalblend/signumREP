@@ -26,11 +26,15 @@ from . import repo
 from .context import Context
 from .payouts import money_text
 from .payout_validation import method_title
+from .bot import PAYOUT_TAKE_PREFIX, SELLER_APPROVE_PREFIX, SELLER_REJECT_PREFIX
 
 log = logging.getLogger(__name__)
 
 IMPORTANT = "important"
 ALL = "all"
+
+# Один раз на заказ: напоминание покупателю за столько минут до истечения окна оплаты.
+PAYMENT_REMINDER_MINUTES = 3
 
 SELLER_ORDERS = "#/seller/orders"
 SELLER_2FA = "#/seller/2fa"
@@ -48,6 +52,7 @@ class Message:
     button: str | None = None
     path: str = ""
     continue_order: str | None = None   # «Оплата прошла. Продолжите установку» (bot.send_continue)
+    extra_row: list[dict[str, Any]] | None = None   # доп. ряд callback-кнопок (например, для админов)
 
 
 @dataclass
@@ -58,6 +63,7 @@ class Plan:
     admin_level: str = IMPORTANT
     admin_button: str | None = None
     admin_path: str = ""
+    admin_extra_row: list[dict[str, Any]] | None = None   # доп. ряд кнопок в сообщении админам
     exclude: set[int] = field(default_factory=set)
 
 
@@ -102,7 +108,8 @@ async def _deliver(c: Context, plan: Plan) -> None:
         # Админ, который сам продавец/покупатель этого заказа, получает только личное сообщение.
         exclude = plan.exclude | {m.chat_id for m in plan.direct}
         for admin_id in admin_recipients(c, plan.admin_level, exclude):
-            messages.append(Message(admin_id, plan.admin_text, plan.admin_button, plan.admin_path))
+            messages.append(Message(admin_id, plan.admin_text, plan.admin_button, plan.admin_path,
+                                     extra_row=plan.admin_extra_row))
     if not messages:
         return
     results = await asyncio.gather(*(_send(c, m) for m in messages), return_exceptions=True)
@@ -117,7 +124,11 @@ async def _send(c: Context, m: Message) -> None:
 
         await bot.send_continue(c, m.chat_id, m.continue_order)
         return
-    await c.telegram.notify(m.chat_id, m.text, m.button, m.path)
+    rows = None
+    if m.extra_row:
+        # web_app_button может вернуть None без публичного https-адреса — notify() сам уберёт пустые.
+        rows = [[c.telegram.web_app_button(m.button, m.path)] if m.button else [], m.extra_row]
+    await c.telegram.notify(m.chat_id, m.text, m.button, m.path, rows=rows)
 
 
 # ── заказы ──────────────────────────────────────────────────────────────────
@@ -167,8 +178,12 @@ def _order_plan(conn: sqlite3.Connection, c: Context, order_id: str, event: str,
         minutes = max(1, c.cfg.twofa_code_ttl // 60)
         plan.direct.append(Message(buyer, f"Продавец прислал код. Он виден в заказе {minutes} минут.",
                                    "Открыть заказ", f"#/orders/{row['id']}"))
+    elif event == "payment_reminder":
+        plan.direct.append(Message(
+            buyer, f"Осталось {PAYMENT_REMINDER_MINUTES} минуты на оплату {app}, {price}. "
+                   "Потом счёт закроется.", "Открыть заказ", f"#/orders/{row['id']}"))
     elif event in ("completed", "autocompleted"):
-        why = "покупатель подтвердил установку" if event == "completed" else "24 часа прошли без жалоб"
+        why = "покупатель подтвердил установку" if event == "completed" else "24 часа прошли без жалобы"
         to_seller(Message(seller, f"Заказ закрыт: {app}, {why}. Аккаунт снова в каталоге. "
                                   f"+{net} к балансу.", "Открыть продажи", SELLER_ORDERS))
         admin(f"Заказ завершён: {app}, {price}, продавец {seller_name}.", ALL)
@@ -199,7 +214,7 @@ def _order_plan(conn: sqlite3.Connection, c: Context, order_id: str, event: str,
     return plan
 
 
-# ── выплаты ─────────────────────────────────────────────────────────────────
+# ── выплаты ──────────────────────────────────────────────────────────────────
 
 def _payout_plan(conn: sqlite3.Connection, c: Context, payout_id: str, event: str,
                  actor_id: int | None) -> Plan | None:
@@ -221,6 +236,7 @@ def _payout_plan(conn: sqlite3.Connection, c: Context, payout_id: str, event: st
     if event == "created":
         to_seller(f"Заявка на вывод {amount} ({method}) принята. Обычно обрабатываем в течение дня.")
         plan.admin_text = f"Новая заявка на вывод: {amount}, {method}."
+        plan.admin_extra_row = [{"text": "Взять в работу", "callback_data": PAYOUT_TAKE_PREFIX + payout_id}]
     elif event == "cancelled":
         plan.admin_text = f"Продавец {name} отменил заявку на вывод {amount}."
     elif event == "processing":
@@ -238,7 +254,7 @@ def _payout_plan(conn: sqlite3.Connection, c: Context, payout_id: str, event: st
     return plan
 
 
-# ── заявки продавцов ────────────────────────────────────────────────────────
+# ── заявки продавцов ─────────────────────────────────────────────────────────────────
 
 SELLER_MESSAGES = {
     "approve": ("Заявка одобрена. Добавьте аккаунт Apple ID в кабинете продавца.", "одобрил продавца"),
@@ -259,6 +275,10 @@ def _seller_plan(conn: sqlite3.Connection, c: Context, seller_id: str, event: st
                 admin_button="Открыть админку", admin_path=ADMIN_SELLERS)
     if event == "applied":
         plan.admin_text = f"Новая заявка продавца: {name}."
+        plan.admin_extra_row = [
+            {"text": "Одобрить", "callback_data": SELLER_APPROVE_PREFIX + seller_id},
+            {"text": "Отклонить", "callback_data": SELLER_REJECT_PREFIX + seller_id},
+        ]
         plan.exclude.add(seller["user_id"])
         return plan
     if event not in SELLER_MESSAGES:

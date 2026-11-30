@@ -31,6 +31,17 @@ def run_maintenance(conn: sqlite3.Connection, c: Context, events: list[tuple[str
     events.extend((row["id"], "expired") for row in expired)
     result["orders_expired"] = len(expired)
 
+    # 1b. Напоминание об оплате: один раз, когда до истечения остаётся ~PAYMENT_REMINDER_MINUTES.
+    #     Окно шириной в один тик цикла (INTERVAL) — иначе напоминание уходило бы на каждом тике подряд.
+    reminder_at = now_dt + timedelta(minutes=notifications.PAYMENT_REMINDER_MINUTES)
+    reminder_window_start = iso(reminder_at - timedelta(seconds=INTERVAL))
+    reminders = conn.execute(
+        "SELECT id FROM orders WHERE status = 'pending_payment' AND pay_until <= ? AND pay_until > ?",
+        (iso(reminder_at), reminder_window_start),
+    ).fetchall()
+    events.extend((row["id"], "payment_reminder") for row in reminders)
+    result["payment_reminders_sent"] = len(reminders)
+
     # 2. Запросы 2FA: истёкшие → expired, коды стираются.
     result["twofa_expired"] = conn.execute(
         "UPDATE twofa_requests SET status = 'expired', code_enc = NULL "
@@ -66,7 +77,8 @@ def run_maintenance(conn: sqlite3.Connection, c: Context, events: list[tuple[str
 async def run_once(c: Context) -> dict[str, int]:
     events: list[tuple[str, str]] = []
     result = await c.db.tx(run_maintenance, c, events)
-    # Только строки, которые UPDATE действительно перевёл: повторный проход ничего не пришлёт.
+    # expired/autocompleted — то, что реально перевёл UPDATE, повторный проход ничего не пришлёт.
+    # payment_reminder — то, что попало в окно одного тика (см. комментарий в run_maintenance).
     for order_id, event in events:
         notifications.order_event(c, order_id, event)
     c.limiter.purge()
