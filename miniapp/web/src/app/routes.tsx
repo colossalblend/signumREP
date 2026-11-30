@@ -13,12 +13,14 @@ import SellerAccountsPage from "../features/seller/SellerAccountsPage";
 import SellerAccountPage from "../features/seller/SellerAccountPage";
 import SellerTwoFaPage from "../features/seller/SellerTwoFaPage";
 import SellerOrdersPage from "../features/seller/SellerOrdersPage";
+import SellerPayoutsPage from "../features/seller/SellerPayoutsPage";
 import AdminHomePage from "../features/admin/AdminHomePage";
 import AdminSellersPage from "../features/admin/AdminSellersPage";
 import AdminOrdersPage from "../features/admin/AdminOrdersPage";
 import AdminAppsPage from "../features/admin/AdminAppsPage";
 import AdminUsersPage from "../features/admin/AdminUsersPage";
 import AdminAuditPage from "../features/admin/AdminAuditPage";
+import AdminPayoutsPage from "../features/admin/AdminPayoutsPage";
 import KitPage from "./kit/KitPage";
 import { NotFoundScreen, SellerOnlyScreen } from "./Screens";
 
@@ -43,6 +45,7 @@ export const ROUTES: RouteDef[] = [
   { path: "/seller/accounts/:accountId", element: <SellerAccountPage />, guard: "seller" },
   { path: "/seller/2fa", element: <SellerTwoFaPage />, guard: "seller" },
   { path: "/seller/orders", element: <SellerOrdersPage />, guard: "seller" },
+  { path: "/seller/payouts", element: <SellerPayoutsPage />, guard: "seller" },
   // Админ
   { path: "/admin", element: <AdminHomePage />, guard: "admin" },
   { path: "/admin/sellers", element: <AdminSellersPage />, guard: "admin" },
@@ -50,6 +53,7 @@ export const ROUTES: RouteDef[] = [
   { path: "/admin/apps", element: <AdminAppsPage />, guard: "admin" },
   { path: "/admin/users", element: <AdminUsersPage />, guard: "admin" },
   { path: "/admin/audit", element: <AdminAuditPage />, guard: "admin" },
+  { path: "/admin/payouts", element: <AdminPayoutsPage />, guard: "admin" },
   // Служебное: витрина компонентов (скрытая, открывается из «Демо» или по #/kit)
   { path: "/kit", element: <KitPage /> },
   { path: "*", element: <NotFoundScreen /> },

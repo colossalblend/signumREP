@@ -1,8 +1,9 @@
 // Кабинет продавца (/seller): баланс, продажи за неделю, запросы кодов, счётчики и последние заказы.
 
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "motion/react";
-import { ArrowRight, ChevronRight, KeyRound, LayoutGrid, Lock, MessageSquareCode, Plus, ShoppingBag, Users } from "lucide-react";
+import { ArrowRight, ArrowUpRight, ChevronRight, KeyRound, LayoutGrid, Lock, MessageSquareCode, Plus, ShoppingBag, Users } from "lucide-react";
 import { api } from "../../api";
 import { AnimatedNumber, AppIcon, Glass, GlassButton, PageHeader, Skeleton, SkeletonRow, Sparkline, StarGlyph, StatusPill, useCurrency } from "../../components/ui";
 import { useAsync, useInterval } from "../../lib/useAsync";
@@ -10,6 +11,7 @@ import { formatMoney, formatNumber, formatRelative, plural } from "../../lib/for
 import { rise, springs } from "../../lib/motion";
 import { haptic } from "../../lib/telegram";
 import { ErrorBlock } from "./components/ErrorBlock";
+import { WithdrawSheet } from "./payouts/WithdrawSheet";
 import "./components/seller.css";
 
 const DAY_NAMES = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
@@ -20,6 +22,7 @@ export default function SellerHomePage() {
   const dash = useAsync((signal) => api.seller.dashboard({ signal }), []);
   const orders = useAsync((signal) => api.seller.orders({ signal }), []);
   useInterval(() => void dash.reload(true), 15_000);
+  const [withdraw, setWithdraw] = useState(false);
   const d = dash.data;
 
   if (dash.error && !d) {
@@ -66,6 +69,22 @@ export default function SellerHomePage() {
               </div>
               <div className="sp-balance__pending">
                 Ещё в пути: <b className="t-num">{formatMoney(d.pending_balance, currency)}</b> — придут после закрытия заказов
+              </div>
+              <div className="sp-balance__payout">
+                <button type="button" className="sp-balance__lines" onClick={() => (haptic.tap(), navigate("/seller/payouts"))} aria-label="История выводов">
+                  <span>
+                    В заявках: <b className="t-num">{formatMoney(d.payout_reserved, currency)}</b>
+                  </span>
+                  <span>
+                    Выведено: <b className="t-num">{formatMoney(d.withdrawn_total, currency)}</b>
+                  </span>
+                  <span className="sp-balance__history">
+                    История <ArrowRight />
+                  </span>
+                </button>
+                <GlassButton icon={<ArrowUpRight />} onClick={() => setWithdraw(true)}>
+                  Вывести
+                </GlassButton>
               </div>
               <div className="sp-week">
                 <Sparkline data={week.length > 1 ? week : [0, 0]} width={300} height={56} tone="tangerine" label="Продажи за 7 дней" />
@@ -135,6 +154,8 @@ export default function SellerHomePage() {
           </motion.div>
         </div>
       )}
+
+      <WithdrawSheet open={withdraw} onClose={() => setWithdraw(false)} onCreated={() => void dash.reload(true)} onFinished={() => navigate("/seller/payouts")} />
 
       <section className="section">
         <div className="sp-section-head">
