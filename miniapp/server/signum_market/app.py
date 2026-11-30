@@ -42,7 +42,7 @@ def create_app(cfg: Config, *, telegram: TelegramAPI | None = None, clock: Clock
     )
     app[CTX] = context
     setup_routes(app, cfg)
-    app.router.add_route("GET", "/{tail:.*}", spa_handler)
+    app.router.add_route("GET", r"/{tail:(?!api(?:/|$)).*}", spa_handler)
     app.cleanup_ctx.append(_lifecycle)
     return app
 
