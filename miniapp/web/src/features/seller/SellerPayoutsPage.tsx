@@ -146,7 +146,7 @@ function PayoutItem({ payout: p, onCancel }: { payout: PayoutRequest; onCancel: 
   return (
     <Glass radius="xl" refract={false} className={`pw-item ${closed ? "is-closed" : ""}`}>
       <div className="pw-item__top">
-        <MethodIcon method={p.method} />
+        <MethodIcon method={p.method} network={p.network} />
         <div className="pw-item__titles">
           <span className="pw-item__dest">{p.destination_label}</span>
           <span className="pw-item__meta">{meta}</span>
