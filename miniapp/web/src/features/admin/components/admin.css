@@ -689,3 +689,9 @@
   text-align: right;
   font-weight: 800;
 }
+
+.ap-seg-scroll .segmented__item {
+  padding: 0 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}

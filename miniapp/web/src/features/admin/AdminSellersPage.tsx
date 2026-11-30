@@ -79,7 +79,7 @@ export default function AdminSellersPage() {
     <div className="page">
       <PageHeader eyebrow="Администратор" title="Продавцы" subtitle={data ? `${counts.approved ?? 0} работают · ${counts.pending ?? 0} ждут решения` : " "}>
         <div className="ap-seg-scroll">
-          <SegmentedControl<Tab> label="Статус" value={tab} onChange={setTab} size="sm" block={false} options={TABS.map((t) => ({ ...t, badge: t.value === "pending" ? counts.pending || undefined : undefined }))} />
+          <SegmentedControl<Tab> label="Статус" value={tab} onChange={setTab} options={TABS.map((t) => ({ ...t, badge: t.value === "pending" ? counts.pending || undefined : undefined }))} />
         </div>
       </PageHeader>
 
