@@ -23,8 +23,8 @@ type Tab = Exclude<PayoutStatus, "cancelled">;
 const TABS: { value: Tab; label: string }[] = [
   { value: "pending", label: "Новые" },
   { value: "processing", label: "В работе" },
-  { value: "paid", label: "Выплачено" },
-  { value: "rejected", label: "Отклонено" },
+  { value: "paid", label: "Готово" },
+  { value: "rejected", label: "Отказ" },
 ];
 
 type Pending = { payout: AdminPayout; kind: "take" | "paid" | "reject" };
