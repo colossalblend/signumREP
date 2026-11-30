@@ -54,7 +54,7 @@ class Payment:
         amount = data.get("amount") or {}
         value = str(amount.get("value", ""))
         rubles: int | None = None
-        if value.replace(".", "", 1).isdigit():
+        if value.isascii() and value.replace(".", "", 1).isdigit():
             whole, _, frac = value.partition(".")
             if not frac.strip("0"):
                 rubles = int(whole)

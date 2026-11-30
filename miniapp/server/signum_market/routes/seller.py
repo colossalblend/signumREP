@@ -406,6 +406,8 @@ async def account_password(request: web.Request) -> web.Response:
 
         def save(conn: sqlite3.Connection) -> None:
             now_dt = c.clock.now()
+            if is_busy(conn, account_id):
+                raise conflict(BUSY_MESSAGE, "account_busy")
             if state == "failed":
                 conn.execute("UPDATE apple_accounts SET login_state = 'failed', error = ?, updated_at = ? "
                              "WHERE id = ?", (error, iso(now_dt), account_id))
@@ -613,6 +615,11 @@ def _answer_2fa(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, seller:
     if row["status"] != "waiting" or now >= row["expires_at"]:
         raise conflict("Запрос уже закрыт или истёк", "twofa_closed")
     order = conn.execute("SELECT * FROM orders WHERE id = ?", (row["order_id"],)).fetchone()
+    if order is None or order["seller_id"] != seller["id"]:
+        raise not_found("Запрос не найден")
+    fresh = repo.get_seller(conn, seller["id"])
+    if fresh is None or fresh["status"] != "approved":
+        raise forbidden("Кабинет продавца приостановлен администратором")
     if order["status"] not in ("paid", "delivered") or not order["access_until"] or now >= order["access_until"]:
         raise conflict("Заказ уже закрыт", "twofa_closed")
     conn.execute(
@@ -629,7 +636,8 @@ def _answer_2fa(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, seller:
 @rate_bucket("twofa")
 async def answer_2fa(request: web.Request) -> web.Response:
     c = ctx(request)
-    seller = require_seller(request)
+    # Приостановленный продавец кодов не передаёт (его аккаунты уже скрыты из каталога).
+    seller = require_seller(request, write=True)
     request_id = path_id(request)
     body = await read_json(request, TwoFaAnswerBody)
     data, buyer_id = await c.db.tx(_answer_2fa, c, current_user(request), seller, request_id, body.code)

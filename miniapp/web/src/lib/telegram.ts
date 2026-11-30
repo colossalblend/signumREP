@@ -404,8 +404,11 @@ const TELEGRAM_HOSTS = new Set(["t.me"]);
 /** Разрешён ли адрес для открытия наружу (белый список из CONTRACT.md). */
 export function isAllowedExternal(url: string): boolean {
   try {
+    // Только абсолютный https без логина/пароля в адресе и без нестандартного порта. Хост сравнивается
+    // целиком (Set) или по суффиксу с точкой — «apps.apple.com.evil.com» и «evilyookassa.ru» не пройдут.
+    if (typeof url !== "string" || url.length > 2048 || !/^https:\/\//i.test(url)) return false;
     const u = new URL(url);
-    if (u.protocol !== "https:" || u.username || u.password) return false;
+    if (u.protocol !== "https:" || u.username || u.password || u.port) return false;
     const host = u.hostname.toLowerCase();
     return TELEGRAM_HOSTS.has(host) || EXTERNAL_HOSTS.has(host) || EXTERNAL_SUFFIXES.some((s) => host.endsWith(s));
   } catch {

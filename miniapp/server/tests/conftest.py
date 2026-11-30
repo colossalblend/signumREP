@@ -210,7 +210,7 @@ class Env:
         payload = body or {"type": "notification", "event": event,
                            "object": {"id": payment_id, "status": "succeeded", "paid": True,
                                       "amount": {"value": "1.00", "currency": "RUB"}}}
-        resp = await self.client.post("/api/v1/pay/yookassa/webhook", json=payload, headers={"X-Real-IP": ip})
+        resp = await self.client.post("/api/v1/pay/yookassa/webhook", json=payload, headers={"X-Forwarded-For": ip})
         await resp.read()
         await self.ctx.drain()
         return resp

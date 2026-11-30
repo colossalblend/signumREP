@@ -14,11 +14,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import parse_qsl
 
 MAX_INIT_DATA_LEN = 4096
+_HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 FUTURE_SKEW = 60
 
 
@@ -69,16 +71,16 @@ def validate_init_data(init_data: str, bot_token: str, ttl: int, now: datetime) 
         fields[key] = value
 
     received = fields.get("hash", "")
-    if len(received) != 64:
+    if not _HEX64.fullmatch(received):
         raise InitDataError("Не получилось войти. Откройте Маркет заново")
     expected = compute_hash(fields, bot_token)
     if not hmac.compare_digest(expected, received.lower()):
         raise InitDataError("Не получилось войти. Откройте Маркет заново")
 
-    try:
-        auth_date = int(fields.get("auth_date", ""))
-    except ValueError as exc:
-        raise InitDataError("Не получилось войти. Откройте Маркет заново") from exc
+    raw_date = fields.get("auth_date", "")
+    if not (raw_date.isascii() and raw_date.isdigit() and len(raw_date) <= 12):
+        raise InitDataError("Не получилось войти. Откройте Маркет заново")
+    auth_date = int(raw_date)
     ts = int(now.timestamp())
     if auth_date > ts + FUTURE_SKEW:
         raise InitDataError("Проверьте время на телефоне и откройте Маркет заново")

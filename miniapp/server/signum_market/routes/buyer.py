@@ -158,6 +158,8 @@ async def pay_order(request: web.Request) -> web.Response:
         order = owned_order(conn, order_id, user["id"])
         if order["status"] != "pending_payment" or iso(c.clock.now()) >= order["pay_until"]:
             raise conflict("Заказ уже не ждёт оплаты", "invalid_status")
+        if not payments._seller_can_serve(conn, order["seller_id"]):
+            raise conflict("Продавец сейчас недоступен. Выберите другого продавца.", "offer_unavailable")
         app = repo.get_app(conn, order["app_id"])
         seller = repo.get_seller(conn, order["seller_id"])
         return order, app["title"], seller["display_name"]
@@ -322,7 +324,7 @@ async def get_2fa(request: web.Request) -> web.Response:
     order_id = path_id(request)
 
     def load(conn: sqlite3.Connection) -> dict[str, Any] | None:
-        owned_order(conn, order_id, user["id"])
+        order = owned_order(conn, order_id, user["id"])
         row = conn.execute(
             "SELECT * FROM twofa_requests WHERE order_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (order_id,),
@@ -331,7 +333,10 @@ async def get_2fa(request: web.Request) -> web.Response:
             return None
         now = c.clock.now()
         code = None
-        if row["status"] == "answered" and row["code_enc"] is not None and iso(now) < row["expires_at"]:
+        open_order = (order["status"] in ("paid", "delivered") and order["access_until"]
+                      and iso(now) < order["access_until"])
+        if open_order and row["status"] == "answered" and row["code_enc"] is not None \
+                and iso(now) < row["expires_at"]:
             try:
                 code = c.cipher.decrypt(row["code_enc"], associated_data=row["id"])
             except DecryptError:

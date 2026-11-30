@@ -72,10 +72,10 @@ async def handle_message(c: Context, message: dict[str, Any]) -> None:
     text = message.get("text")
     chat = message.get("chat") or {}
     sender = message.get("from") or {}
-    if not isinstance(text, str) or chat.get("type") != "private":
+    if not isinstance(text, str) or chat.get("type") != "private" or len(text) > 256:
         return
     chat_id, user_id = chat.get("id"), sender.get("id")
-    if not isinstance(chat_id, int) or not isinstance(user_id, int):
+    if not isinstance(chat_id, int) or not isinstance(user_id, int) or chat_id != user_id:
         return
     command, _, param = text.strip().partition(" ")
     if command.split("@", 1)[0] != "/start":
@@ -92,14 +92,16 @@ async def handle_callback(c: Context, callback: dict[str, Any]) -> None:
     data = callback.get("data")
     user_id = (callback.get("from") or {}).get("id")
     message = callback.get("message") or {}
-    chat_id = (message.get("chat") or {}).get("id", user_id)
+    chat = message.get("chat") or {}
+    chat_id = chat.get("id", user_id)
     if not callback_id:
         return
     try:
         await c.telegram.answer_callback_query(callback_id)
     except TelegramError:
         pass
-    if not isinstance(data, str) or not data.startswith(CHECK_PREFIX) or not isinstance(user_id, int) \
-            or not isinstance(chat_id, int):
+    # Статус заказа отвечаем только в личный чат самого покупателя (не в группу, куда переслали кнопку).
+    if not isinstance(data, str) or len(data) > 64 or not data.startswith(CHECK_PREFIX) \
+            or not isinstance(user_id, int) or chat_id != user_id or chat.get("type", "private") != "private":
         return
     await order_status_reply(c, user_id, chat_id, data[len(CHECK_PREFIX):])

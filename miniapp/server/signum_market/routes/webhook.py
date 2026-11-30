@@ -12,7 +12,7 @@ from aiohttp import web
 
 from .. import bot, payments
 from ..context import Context, ctx, json_response, no_idempotency, public
-from ..errors import ApiError, bad_request, unauthorized
+from ..errors import ApiError, bad_request, rate_limited, unauthorized
 from ..security import client_ip
 from ..yookassa import YooKassaError, ip_allowed
 
@@ -101,7 +101,12 @@ async def yookassa_webhook(request: web.Request) -> web.Response:
     c = ctx(request)
     if c.cfg.payments != "yookassa":
         raise ApiError(404, "not_found", "Не найдено")
-    ip = client_ip(request, c.cfg.trust_proxy)
+    ip = client_ip(request, c.cfg.proxy_networks)
+    # Публичный маршрут не проходит общий лимит по IP — ограничиваем здесь (каждое уведомление
+    # = запрос к API ЮKassa).
+    retry = c.limiter.hit(f"yookassa:{ip}", c.cfg.rate_limits.ip)
+    if retry is not None:
+        raise rate_limited(retry)
     if c.cfg.yookassa_ip_check and not ip_allowed(ip):
         log.warning("yookassa webhook from unexpected address")
         raise ApiError(403, "forbidden", "Нет доступа")

@@ -36,6 +36,8 @@ def check_pre_checkout(conn: sqlite3.Connection, payload: str, payer_id: int, am
         return "Время на оплату вышло. Оформите покупку заново."
     if currency != "XTR" or amount != order["price"]:
         return "Сумма не совпадает с заказом. Оформите покупку заново."
+    if not _seller_can_serve(conn, order["seller_id"]):
+        return "Продавец сейчас недоступен. Выберите другого продавца."
     return None
 
 
@@ -74,6 +76,9 @@ def apply_payment(conn: sqlite3.Connection, cfg: Config, *, provider: str, order
         reason = "amount_mismatch"
     elif order["status"] not in ("pending_payment", "expired"):
         reason = "already_paid"
+    elif not _seller_can_serve(conn, order["seller_id"]):
+        # Продавца приостановили/заблокировали, пока покупатель платил: заказ не выполнить — возврат.
+        reason = "seller_unavailable"
 
     ts = iso(now)
     if reason is None:
@@ -103,6 +108,12 @@ def apply_payment(conn: sqlite3.Connection, cfg: Config, *, provider: str, order
     app = repo.get_app(conn, order["app_id"])
     return PaymentOutcome("paid", order_id=order["id"], buyer_id=order["buyer_id"],
                           seller_user_id=seller["user_id"], app_title=app["title"])
+
+
+def _seller_can_serve(conn: sqlite3.Connection, seller_id: str) -> bool:
+    row = conn.execute("SELECT s.status, u.banned FROM sellers s JOIN users u ON u.id = s.user_id WHERE s.id = ?",
+                       (seller_id,)).fetchone()
+    return row is not None and row["status"] == "approved" and not row["banned"]
 
 
 def mark_orphan_refunded(conn: sqlite3.Connection, provider: str, payment_ref: str) -> None:

@@ -676,8 +676,9 @@
   height: 40px;
   padding: 0 10px;
   border-radius: var(--r-pill);
-  background: var(--cream);
+  background: #fff6ee;
   color: #3a0f1c;
+  box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--grapefruit) 70%, transparent);
   font-family: var(--font-display);
   font-weight: 800;
   font-size: 17px;

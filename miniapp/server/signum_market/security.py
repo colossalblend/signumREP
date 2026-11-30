@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from typing import Awaitable, Callable
 
@@ -51,15 +52,38 @@ def is_api(request: web.Request) -> bool:
     return request.path == API_PREFIX or request.path.startswith(API_PREFIX + "/")
 
 
-def client_ip(request: web.Request, trust_proxy: bool) -> str:
-    if trust_proxy:
-        real = request.headers.get("X-Real-IP", "").strip()
-        if real:
-            return real[:64]
-        forwarded = request.headers.get("X-Forwarded-For", "")
-        if forwarded:
-            return forwarded.split(",")[-1].strip()[:64]
-    return request.remote or "unknown"
+def _addr(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        addr = ipaddress.ip_address(value.strip().strip("[]"))
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
+def _trusted(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, networks: tuple) -> bool:
+    return any(addr.version == net.version and addr in net for net in networks)
+
+
+def client_ip(request: web.Request, networks: tuple) -> str:
+    """IP клиента. X-Forwarded-For учитывается ТОЛЬКО если соединение пришло от доверенного прокси
+    (MINIAPP_TRUSTED_PROXIES): идём по списку справа налево и берём первый адрес не из доверенных.
+    Левые элементы списка клиент может подделать, правый добавил наш nginx. X-Real-IP не читаем:
+    если прокси его не перезаписывает, клиент подставит любой адрес."""
+    remote = _addr(request.remote or "")
+    if remote is None:
+        return request.remote or "unknown"
+    if not networks or not _trusted(remote, networks):
+        return str(remote)
+    hops = [h for header in request.headers.getall("X-Forwarded-For", []) for h in header.split(",")]
+    for hop in reversed(hops):
+        addr = _addr(hop)
+        if addr is None:
+            break
+        if not _trusted(addr, networks):
+            return str(addr)
+    return str(remote)
 
 
 @web.middleware
@@ -130,7 +154,7 @@ async def guard_middleware(request: web.Request, handler: Handler) -> web.Stream
     if request.method in ("POST", "PATCH", "PUT", "DELETE") and (request.content_length or request.body_exists):
         if request.content_type != "application/json":
             raise ApiError(415, "unsupported_media_type", "Не получилось прочитать запрос")
-    ip = client_ip(request, c.cfg.trust_proxy)
+    ip = client_ip(request, c.cfg.proxy_networks)
     request["sm_ip"] = ip
     if not handler_attr(request, "sm_public", False):  # вебхук Telegram защищён секретом
         retry = c.limiter.hit(f"ip:{ip}", c.cfg.rate_limits.ip)
@@ -180,7 +204,7 @@ async def auth_middleware(request: web.Request, handler: Handler) -> web.StreamR
 
 
 def _count_auth_failure(request: web.Request, c: Context) -> None:
-    ip = request.get("sm_ip") or client_ip(request, c.cfg.trust_proxy)
+    ip = request.get("sm_ip") or client_ip(request, c.cfg.proxy_networks)
     retry = c.limiter.hit(f"authfail:{ip}", c.cfg.rate_limits.auth_fail)
     if retry is not None:
         raise rate_limited(retry)

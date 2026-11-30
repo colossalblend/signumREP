@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import hashlib
+import ipaddress
 import logging
 import os
 from dataclasses import dataclass, field
@@ -22,6 +24,30 @@ _DEFAULT_STATIC = (_PACKAGE_DIR.parent.parent / "web" / "dist").resolve()
 
 class ConfigError(RuntimeError):
     pass
+
+
+LOOPBACK = ("127.0.0.0/8", "::1/128")
+
+
+@functools.lru_cache(maxsize=8)
+def _networks(items: tuple[str, ...]) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    return tuple(ipaddress.ip_network(i, strict=False) for i in items)
+
+
+def parse_trusted_proxies(raw: str) -> tuple[str, ...]:
+    out: list[str] = []
+    for part in raw.replace(";", ",").replace(" ", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            net = ipaddress.ip_network(part, strict=False)
+        except ValueError as exc:
+            raise ConfigError(f"MINIAPP_TRUSTED_PROXIES: некорректный адрес {part!r}") from exc
+        if net.prefixlen == 0:
+            raise ConfigError("MINIAPP_TRUSTED_PROXIES: доверять всему интернету нельзя")
+        out.append(str(net))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -56,7 +82,8 @@ class Config:
     static_dir: str = str(_DEFAULT_STATIC)
     host: str = "127.0.0.1"
     port: int = 8080
-    trust_proxy: bool = False
+    trust_proxy: bool = False                  # устарело: = доверять только 127.0.0.1/::1
+    trusted_proxies: tuple[str, ...] = ()      # CIDR прокси, чьему X-Forwarded-For можно верить
     run_background_tasks: bool = True
     seed_demo: bool = False
     rate_limits: RateLimits = field(default_factory=RateLimits)
@@ -81,6 +108,12 @@ class Config:
     max_accounts_per_seller: int = 20
     login_attempts_per_hour: int = 5
     idempotency_ttl: int = 24 * 3600
+
+    @property
+    def proxy_networks(self) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+        if self.trusted_proxies:
+            return _networks(self.trusted_proxies)
+        return _networks(LOOPBACK) if self.trust_proxy else ()
 
     @property
     def currency(self) -> str:
@@ -148,6 +181,13 @@ class Config:
         if driver == "fake" and not dev:
             raise ConfigError("MINIAPP_IPATOOL_DRIVER=fake допустим только при MINIAPP_DEV=1")
         ipatool_home = env.get("MINIAPP_IPATOOL_HOME", "").strip() or str(Path(db_path).resolve().parent / "accounts")
+        static_root = Path(static_dir).resolve()
+        for name, value in (("MINIAPP_IPATOOL_HOME", ipatool_home), ("MINIAPP_DB_PATH", db_path)):
+            if Path(value).resolve().is_relative_to(static_root):
+                raise ConfigError(f"{name} не может лежать внутри каталога статики ({static_root})")
+
+        if dev:
+            _check_dev_mode(env, bot_token, secret_key)
 
         return Config(
             bot_token=bot_token,
@@ -164,6 +204,7 @@ class Config:
             host=env.get("MINIAPP_HOST", "127.0.0.1").strip() or "127.0.0.1",
             port=_int(env, "MINIAPP_PORT", 8080),
             trust_proxy=_bool(env.get("MINIAPP_TRUST_PROXY", "0")),
+            trusted_proxies=parse_trusted_proxies(env.get("MINIAPP_TRUSTED_PROXIES", "")),
             seed_demo=dev and _bool(env.get("MINIAPP_SEED_DEMO", "1")),
             payments=payments,
             bot_username=env.get("MINIAPP_BOT_USERNAME", "").strip().lstrip("@"),
@@ -175,6 +216,25 @@ class Config:
             ipatool_home=ipatool_home,
             auto_publish=_bool(env.get("MINIAPP_AUTO_PUBLISH", "0")),
         )
+
+
+def _check_dev_mode(env: dict[str, str], bot_token: str | None, yookassa_secret: str) -> None:
+    """MINIAPP_DEV=1 открывает /dev/orders/{id}/mark-paid (оплата без денег) и фейковый вход в Apple ID.
+    С боевыми ключами ЮKassa такой сервер не запускается; прочие признаки прода — громкое предупреждение."""
+    if yookassa_secret.startswith("live_") and not _bool(env.get("MINIAPP_DEV_ALLOW_LIVE", "0")):
+        raise ConfigError("MINIAPP_DEV=1 с боевым ключом ЮKassa (live_…) запрещён: dev-маршрут "
+                          "отметит заказ оплаченным без денег. Уберите MINIAPP_DEV в проде.")
+    signs = []
+    if bot_token:
+        signs.append("BOT_TOKEN")
+    if yookassa_secret:
+        signs.append("ключ ЮKassa")
+    public = env.get("MINIAPP_PUBLIC_URL", "").strip()
+    if public.startswith("https://") and not any(h in public for h in ("localhost", "127.0.0.1", ".local")):
+        signs.append("публичный MINIAPP_PUBLIC_URL")
+    if signs:
+        log.warning("!!! MINIAPP_DEV=1 при боевых настройках (%s): включены dev-маршруты оплаты без денег. "
+                    "НЕ ИСПОЛЬЗУЙТЕ В ПРОДЕ !!!", ", ".join(signs))
 
 
 def parse_data_key(raw: str) -> bytes:

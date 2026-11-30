@@ -50,7 +50,7 @@ class Context:
     def _task_done(self, task: asyncio.Task) -> None:
         self.tasks.discard(task)
         if not task.cancelled() and task.exception() is not None:
-            log.warning("background task failed: %r", task.exception())
+            log.warning("background task failed: %s", type(task.exception()).__name__)
 
     async def drain(self) -> None:
         """Дождаться фоновых задач. Завершённые задачи убираются здесь же, не полагаясь на порядок

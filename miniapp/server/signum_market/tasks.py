@@ -35,6 +35,10 @@ def run_maintenance(conn: sqlite3.Connection, c: Context, closed: list[tuple[int
         (now,),
     ).rowcount
     conn.execute("UPDATE twofa_requests SET code_enc = NULL WHERE status = 'expired' AND code_enc IS NOT NULL")
+    # Коды закрытых заказов (автозавершение, возврат, спор) тоже стираются сразу.
+    conn.execute(
+        "UPDATE twofa_requests SET status = 'expired', code_enc = NULL WHERE status IN ('waiting', 'answered') "
+        "AND order_id IN (SELECT id FROM orders WHERE status NOT IN ('paid', 'delivered'))")
 
     # 3. Оплаченные заказы без спора: по окончании access_until (24 ч) → completed.
     rows = conn.execute(
