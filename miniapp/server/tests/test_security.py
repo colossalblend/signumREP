@@ -5,14 +5,15 @@ from dataclasses import replace
 from signum_market import repo
 from signum_market.config import RateLimit, RateLimits
 
-from conftest import ADMIN_ID, BUYER_ID, OTHER_BUYER_ID, SELLER_ID, make_init_data
+from conftest import ADMIN_ID, BUYER_ID, DEVICE, OTHER_BUYER_ID, SELLER_ID, make_init_data
 
 
 # ── роли и владение ─────────────────────────────────────────────────────────
 
 async def test_non_seller_cannot_use_seller_api(env):
-    for method, path in (("GET", "/seller/dashboard"), ("GET", "/seller/offers"), ("GET", "/seller/orders"),
-                         ("GET", "/seller/2fa"), ("POST", "/seller/offers"), ("DELETE", "/seller/offers/off_x"),
+    for method, path in (("GET", "/seller/dashboard"), ("GET", "/seller/accounts"), ("GET", "/seller/orders"),
+                         ("GET", "/seller/2fa"), ("POST", "/seller/accounts"), ("DELETE", "/seller/accounts/acc_x"),
+                         ("POST", "/seller/accounts/acc_x/sync"), ("GET", "/seller/accounts/acc_x/apps"),
                          ("POST", "/seller/2fa/tfa_x")):
         resp = await env.req(method, path, json_body={} if method == "POST" else None)
         assert resp.status == 403, path
@@ -24,6 +25,7 @@ async def test_non_admin_cannot_use_admin_api(market):
         for method, path in (("GET", "/admin/stats"), ("GET", "/admin/sellers"), ("GET", "/admin/apps"),
                              ("GET", "/admin/orders"), ("GET", "/admin/users"), ("GET", "/admin/audit"),
                              ("POST", "/admin/apps"), ("POST", "/admin/orders/ord_x/refund"),
+                             ("GET", "/admin/sellers/sel_x/accounts"),
                              ("POST", f"/admin/users/{BUYER_ID}/ban"), ("POST", "/admin/sellers/sel_x/approve")):
             resp = await market.req(method, path, user, json_body={} if method == "POST" else None)
             assert resp.status == 403, (user, path)
@@ -34,7 +36,8 @@ async def test_buyer_cannot_touch_foreign_order(market):
     oid = order["id"]
     for method, path in (("GET", f"/orders/{oid}"), ("POST", f"/orders/{oid}/reveal"),
                          ("POST", f"/orders/{oid}/2fa"), ("GET", f"/orders/{oid}/2fa"),
-                         ("POST", f"/orders/{oid}/confirm"), ("POST", f"/dev/orders/{oid}/mark-paid")):
+                         ("POST", f"/orders/{oid}/confirm"), ("POST", f"/dev/orders/{oid}/mark-paid"),
+                         ("POST", f"/orders/{oid}/pay"), ("POST", f"/orders/{oid}/cancel")):
         resp = await market.req(method, path, OTHER_BUYER_ID)
         assert resp.status == 404, path
         assert (await resp.json())["error"]["code"] == "not_found"
@@ -46,23 +49,33 @@ async def test_buyer_cannot_touch_foreign_order(market):
     assert (await market.req("GET", f"/orders/{oid}", SELLER_ID)).status == 404
 
 
-async def test_seller_cannot_touch_foreign_offer(market):
+async def test_seller_cannot_touch_foreign_account(market):
     offer = await market.make_offer()
+    acc = offer["account_id"]
     await market.make_seller(4000, "Чужой")
-    assert (await market.req("PATCH", f"/seller/offers/{offer['id']}", 4000, json_body={"active": False})).status == 404
-    assert (await market.req("DELETE", f"/seller/offers/{offer['id']}", 4000)).status == 404
-    assert (await market.ok("GET", "/seller/offers", 4000))["items"] == []
+    for method, path, body in (("PATCH", f"/seller/accounts/{acc}", {"enabled": False}),
+                               ("DELETE", f"/seller/accounts/{acc}", None),
+                               ("POST", f"/seller/accounts/{acc}/sync", None),
+                               ("POST", f"/seller/accounts/{acc}/code", {"code": "123456"}),
+                               ("POST", f"/seller/accounts/{acc}/password", {"password": "x"}),
+                               ("GET", f"/seller/accounts/{acc}/apps", None),
+                               ("PUT", f"/seller/accounts/{acc}/apps/564177498", {"selling": False})):
+        resp = await market.req(method, path, 4000, json_body=body)
+        assert resp.status == 404, path
+    assert (await market.ok("GET", "/seller/accounts", 4000))["items"] == []
     assert (await market.ok("GET", "/seller/orders", 4000))["items"] == []
 
 
 async def test_password_never_returned_to_seller_or_admin(market):
     offer = await market.make_offer(password="Hidden-Pass-9")
-    texts = [str(offer)]
-    texts.append(str(await market.ok("GET", "/seller/offers", SELLER_ID)))
-    texts.append(str(await market.ok("PATCH", f"/seller/offers/{offer['id']}", SELLER_ID, json_body={"slots": 9})))
-    texts.append(str(await market.ok("GET", "/apps/vk")))
-    texts.append(str(await market.ok("GET", "/admin/audit?limit=500", ADMIN_ID)))
-    texts.append(str(await market.ok("GET", "/admin/sellers", ADMIN_ID)))
+    seller_id = (await market.ok("GET", "/me", SELLER_ID))["seller_id"]
+    texts = [str(await market.ok("GET", "/seller/accounts", SELLER_ID)),
+             str(await market.ok("GET", f"/seller/accounts/{offer['account_id']}/apps", SELLER_ID)),
+             str(await market.ok("POST", f"/seller/accounts/{offer['account_id']}/sync", SELLER_ID)),
+             str(await market.ok("GET", "/apps/vk")),
+             str(await market.ok("GET", "/admin/audit?limit=500", ADMIN_ID)),
+             str(await market.ok("GET", f"/admin/sellers/{seller_id}/accounts", ADMIN_ID)),
+             str(market.tg.calls)]
     assert all("Hidden-Pass-9" not in t and "seller.mail@icloud.com" not in t for t in texts)
 
 
@@ -152,21 +165,23 @@ async def test_unhandled_error_is_generic_500(env, monkeypatch):
 
 async def test_idempotency_replay(market):
     offer = await market.make_offer()
-    other = await market.make_offer(app_id="tbank")
+    other = await market.make_offer(apple_id="other.acc@icloud.com")
     headers = {"X-Idempotency-Key": "11111111-2222-4333-8444-555555555555"}
-    first = await market.req("POST", "/orders", json_body={"offer_id": offer["id"]}, headers=headers)
-    second = await market.req("POST", "/orders", json_body={"offer_id": offer["id"]}, headers=headers)
+    body = {"offer_id": offer["id"], "device": DEVICE}
+    first = await market.req("POST", "/orders", json_body=body, headers=headers)
+    second = await market.req("POST", "/orders", json_body=body, headers=headers)
     assert first.status == second.status == 200
     assert await first.json() == await second.json()
     assert second.headers.get("Idempotent-Replayed") == "true"
-    assert len(market.tg.by_method("createInvoiceLink")) == 1
-    mismatch = await market.req("POST", "/orders", json_body={"offer_id": other["id"]}, headers=headers)
+    assert len(market.yk.payments) == 1
+    mismatch = await market.req("POST", "/orders", json_body={"offer_id": other["id"], "device": DEVICE},
+                                headers=headers)
     assert mismatch.status == 409 and (await mismatch.json())["error"]["code"] == "idempotency_mismatch"
     # Тот же ключ у другого пользователя — независимый запрос.
-    third = await market.req("POST", "/orders", OTHER_BUYER_ID, json_body={"offer_id": offer["id"]}, headers=headers)
-    assert (await third.json())["order"]["id"] != (await first.json())["order"]["id"]
-    bad = await market.req("POST", "/orders", json_body={"offer_id": offer["id"]},
-                           headers={"X-Idempotency-Key": "bad key!"})
+    third = await market.req("POST", "/orders", OTHER_BUYER_ID, json_body={"offer_id": other["id"], "device": DEVICE},
+                             headers=headers)
+    assert third.status == 200 and (await third.json())["order"]["id"] != (await first.json())["order"]["id"]
+    bad = await market.req("POST", "/orders", json_body=body, headers={"X-Idempotency-Key": "bad key!"})
     assert bad.status == 400
 
 
@@ -183,15 +198,17 @@ async def test_strict_rate_limit_returns_429(make_env):
     env = await make_env(rate_limits=limits)
     await env.make_seller()
     offer = await env.make_offer()
+    other = await env.make_offer(apple_id="other.acc@icloud.com")
     for _ in range(2):
-        await env.req("POST", "/orders", json_body={"offer_id": offer["id"]})
-    resp = await env.req("POST", "/orders", json_body={"offer_id": offer["id"]})
+        await env.req("POST", "/orders", json_body={"offer_id": offer["id"], "device": DEVICE})
+    resp = await env.req("POST", "/orders", json_body={"offer_id": offer["id"], "device": DEVICE})
     assert resp.status == 429
     assert (await resp.json())["error"]["code"] == "rate_limited"
     assert int(resp.headers["Retry-After"]) >= 1
     # Другие эндпоинты и другие пользователи не затронуты.
     await env.ok("GET", "/orders")
-    assert (await env.req("POST", "/orders", OTHER_BUYER_ID, json_body={"offer_id": offer["id"]})).status == 200
+    assert (await env.req("POST", "/orders", OTHER_BUYER_ID,
+                          json_body={"offer_id": other["id"], "device": DEVICE})).status == 200
 
 
 async def test_user_and_ip_rate_limits(make_env):

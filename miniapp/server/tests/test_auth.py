@@ -63,7 +63,7 @@ def test_expired_rejected():
 
 
 def test_future_rejected_but_small_skew_ok():
-    with pytest.raises(InitDataError, match="будущего"):
+    with pytest.raises(InitDataError, match="время на телефоне"):
         validate_init_data(make_init_data(42, auth_date=int(time.time()) + 120), BOT_TOKEN, 3600, now())
     assert validate_init_data(make_init_data(42, auth_date=int(time.time()) + 30), BOT_TOKEN, 3600, now())
 
@@ -94,7 +94,8 @@ async def test_api_requires_init_data(env):
 async def test_me_upserts_user(env):
     me = await env.ok("GET", "/me")
     assert me == {"user": {"id": BUYER_ID, "first_name": "Тест", "username": f"u{BUYER_ID}", "language_code": "ru"},
-                  "roles": ["buyer"], "banned": False, "seller_status": "none"}
+                  "roles": ["buyer"], "banned": False, "seller_status": "none", "currency": "RUB",
+                  "bot_username": "signum_test_bot"}
     assert env.db("SELECT id FROM users WHERE id = ?", (BUYER_ID,))
     admin = await env.ok("GET", "/me", ADMIN_ID)
     assert admin["roles"] == ["buyer", "admin"]

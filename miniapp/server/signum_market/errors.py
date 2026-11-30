@@ -25,7 +25,7 @@ def bad_request(message: str = "Некорректный запрос") -> ApiEr
     return ApiError(400, "bad_request", message)
 
 
-def unauthorized(message: str = "Требуется вход через Telegram") -> ApiError:
+def unauthorized(message: str = "Откройте Маркет из Telegram") -> ApiError:
     return ApiError(401, "unauthorized", message)
 
 
@@ -34,7 +34,7 @@ def forbidden(message: str = "Недостаточно прав") -> ApiError:
 
 
 def banned() -> ApiError:
-    return ApiError(403, "banned", "Ваш аккаунт заблокирован администрацией")
+    return ApiError(403, "banned", "Доступ к Маркету закрыт администратором")
 
 
 def not_found(message: str = "Не найдено") -> ApiError:
@@ -51,9 +51,9 @@ def validation(message: str) -> ApiError:
 
 def rate_limited(retry_after: float) -> ApiError:
     seconds = max(1, int(retry_after + 0.999))
-    return ApiError(429, "rate_limited", f"Слишком много запросов. Повторите через {seconds} с",
+    return ApiError(429, "rate_limited", f"Слишком часто. Попробуйте через {seconds} с",
                     headers={"Retry-After": str(seconds)})
 
 
-def upstream(message: str = "Telegram временно недоступен, попробуйте ещё раз") -> ApiError:
+def upstream(message: str = "Не получилось связаться с оплатой. Попробуйте ещё раз") -> ApiError:
     return ApiError(503, "telegram_unavailable", message)

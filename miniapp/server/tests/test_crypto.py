@@ -44,8 +44,14 @@ def test_wrong_key_and_short_blob():
 
 async def test_credentials_stored_encrypted(market):
     offer = await market.make_offer(password="Very-Secret-42")
-    row = market.db("SELECT * FROM offers WHERE id = ?", (offer["id"],))[0]
+    row = market.db("SELECT * FROM apple_accounts WHERE id = ?", (offer["account_id"],))[0]
     assert b"Very-Secret-42" not in row["credentials_enc"]
     assert b"seller.mail" not in row["credentials_enc"]
-    assert offer["apple_id_masked"] == "se***@icloud.com"
-    assert "apple_password" not in offer and "password" not in offer
+    assert row["apple_id_masked"] == "se***@icloud.com"
+    # Блоб привязан к аккаунту: под другим id не расшифровывается.
+    from signum_market import repo
+    from signum_market.crypto import DecryptError
+
+    assert repo.decrypt_credentials(market.ctx.cipher, row["id"], row["credentials_enc"])[1] == "Very-Secret-42"
+    with pytest.raises(DecryptError):
+        repo.decrypt_credentials(market.ctx.cipher, "acc_other", row["credentials_enc"])

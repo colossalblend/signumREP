@@ -75,7 +75,7 @@ async def security_middleware(request: web.Request, handler: Handler) -> web.Str
             response.headers["Access-Control-Allow-Headers"] = CORS_HEADERS
             response.headers["Access-Control-Max-Age"] = "600"
         else:
-            response = error_response(403, "forbidden", "Источник запроса не разрешён")
+            response = error_response(403, "forbidden", "Запрос с чужого сайта")
     else:
         response = await handler(request)
 
@@ -108,15 +108,15 @@ async def error_middleware(request: web.Request, handler: Handler) -> web.Stream
             return web.Response(status=exc.status, text=exc.reason or "Error", content_type="text/plain")
         mapping = {
             404: ("not_found", "Не найдено"),
-            405: ("method_not_allowed", "Метод не поддерживается"),
-            413: ("payload_too_large", "Слишком большой запрос (не более 64 КБ)"),
+            405: ("method_not_allowed", "Так нельзя"),
+            413: ("payload_too_large", "Слишком много данных"),
         }
         code, message = mapping.get(exc.status, ("bad_request" if exc.status < 500 else "internal",
-                                                 "Некорректный запрос" if exc.status < 500 else "Внутренняя ошибка"))
+                                                 "Не получилось выполнить запрос" if exc.status < 500 else "Что-то пошло не так. Попробуйте позже"))
         return error_response(exc.status, code, message)
     except Exception:  # noqa: BLE001
         log.exception("unhandled error on %s %s", request.method, request.path)
-        return error_response(500, "internal", "Внутренняя ошибка сервера")
+        return error_response(500, "internal", "Что-то пошло не так. Попробуйте позже")
 
 
 @web.middleware
@@ -126,10 +126,10 @@ async def guard_middleware(request: web.Request, handler: Handler) -> web.Stream
         return await handler(request)
     c = ctx(request)
     if request.content_length is not None and request.content_length > MAX_BODY:
-        raise ApiError(413, "payload_too_large", "Слишком большой запрос (не более 64 КБ)")
+        raise ApiError(413, "payload_too_large", "Слишком много данных")
     if request.method in ("POST", "PATCH", "PUT", "DELETE") and (request.content_length or request.body_exists):
         if request.content_type != "application/json":
-            raise ApiError(415, "unsupported_media_type", "Ожидается Content-Type: application/json")
+            raise ApiError(415, "unsupported_media_type", "Не получилось прочитать запрос")
     ip = client_ip(request, c.cfg.trust_proxy)
     request["sm_ip"] = ip
     if not handler_attr(request, "sm_public", False):  # вебхук Telegram защищён секретом

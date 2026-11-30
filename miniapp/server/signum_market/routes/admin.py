@@ -14,6 +14,7 @@ from ..context import Context, ctx, json_response, path_id, path_int, read_json,
 from ..errors import ApiError, conflict, not_found, validation
 from ..schemas import CreateAppBody, NoteBody, PatchAppBody
 from ..telegram_api import TelegramError
+from ..yookassa import YooKassaError
 from ..timeutil import day_start, days_between, iso, parse
 
 log = logging.getLogger(__name__)
@@ -38,21 +39,24 @@ async def stats(request: web.Request) -> web.Response:
         paid = repo.PAID_STATUSES
         ph = repo.placeholders(paid)
         revenue_7d = [0] * 7
-        for row in conn.execute(f"SELECT paid_at, price_stars FROM orders WHERE paid_at >= ? AND status IN ({ph})",
+        for row in conn.execute(f"SELECT paid_at, price FROM orders WHERE paid_at >= ? AND status IN ({ph})",
                                 (iso(start), *paid)):
             index = days_between(start, parse(row["paid_at"]))
             if 0 <= index < 7:
-                revenue_7d[index] += row["price_stars"]
+                revenue_7d[index] += row["price"]
         return {
+            "currency": c.cfg.currency,
             "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
             "sellers": conn.execute("SELECT COUNT(*) FROM sellers WHERE status = 'approved'").fetchone()[0],
             "sellers_pending": conn.execute("SELECT COUNT(*) FROM sellers WHERE status = 'pending'").fetchone()[0],
+            "accounts": conn.execute("SELECT COUNT(*) FROM apple_accounts WHERE deleted = 0").fetchone()[0],
+            "accounts_busy": len(repo.account_locks(conn)),
             "orders_total": conn.execute("SELECT COUNT(*) FROM orders WHERE paid_at IS NOT NULL").fetchone()[0],
             "orders_today": conn.execute(
                 "SELECT COUNT(*) FROM orders WHERE paid_at >= ?", (iso(today),)).fetchone()[0],
             "disputes_open": conn.execute("SELECT COUNT(*) FROM orders WHERE status = 'disputed'").fetchone()[0],
-            "revenue_stars": conn.execute(
-                f"SELECT COALESCE(SUM(price_stars), 0) FROM orders WHERE status IN ({ph})", paid).fetchone()[0],
+            "revenue": conn.execute(
+                f"SELECT COALESCE(SUM(price), 0) FROM orders WHERE status IN ({ph})", paid).fetchone()[0],
             "revenue_7d": revenue_7d,
         }
 
@@ -66,9 +70,9 @@ def admin_sellers_json(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> lis
         return []
     ids = [r["id"] for r in rows]
     stats = repo.seller_stats(conn, ids)
-    offers = {r["seller_id"]: r["n"] for r in conn.execute(
-        f"SELECT seller_id, COUNT(*) AS n FROM offers WHERE deleted = 0 AND seller_id IN ({repo.placeholders(ids)}) "
-        "GROUP BY seller_id", ids)}
+    accounts = {r["seller_id"]: r["n"] for r in conn.execute(
+        f"SELECT seller_id, COUNT(*) AS n FROM apple_accounts WHERE deleted = 0 "
+        f"AND seller_id IN ({repo.placeholders(ids)}) GROUP BY seller_id", ids)}
     out = []
     for r in rows:
         public = repo.seller_public(r, stats)
@@ -81,7 +85,7 @@ def admin_sellers_json(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> lis
             "contact": r["contact"],
             "rating": public["rating"],
             "sales": public["sales"],
-            "offers": offers.get(r["id"], 0),
+            "accounts": accounts.get(r["id"], 0),
             "submitted_at": r["submitted_at"],
         }
         if r["note"]:
@@ -109,10 +113,10 @@ async def list_sellers(request: web.Request) -> web.Response:
 
 
 SELLER_TRANSITIONS = {
-    "approve": (("pending", "rejected"), "approved", "Ваша заявка продавца одобрена. Можно выставлять предложения."),
+    "approve": (("pending", "rejected"), "approved", "Заявка одобрена. Добавьте аккаунт Apple ID в кабинете продавца."),
     "reject": (("pending",), "rejected", "Ваша заявка продавца отклонена."),
-    "suspend": (("approved",), "suspended", "Ваш аккаунт продавца приостановлен администрацией."),
-    "restore": (("suspended",), "approved", "Ваш аккаунт продавца восстановлен."),
+    "suspend": (("approved",), "suspended", "Кабинет продавца приостановлен администратором."),
+    "restore": (("suspended",), "approved", "Кабинет продавца снова работает."),
 }
 
 
@@ -134,7 +138,7 @@ async def seller_action(request: web.Request) -> web.Response:
         if seller is None:
             raise not_found("Продавец не найден")
         if seller["status"] not in allowed_from:
-            raise conflict("Действие недоступно для текущего статуса продавца", "invalid_transition")
+            raise conflict("Для этого статуса так нельзя", "invalid_transition")
         conn.execute(
             "UPDATE sellers SET status = ?, note = ?, updated_at = ?, "
             "approved_at = CASE WHEN ? = 'approved' THEN COALESCE(approved_at, ?) ELSE approved_at END WHERE id = ?",
@@ -171,8 +175,9 @@ async def create_app_entry(request: web.Request) -> web.Response:
     def run(conn: sqlite3.Connection) -> dict[str, Any]:
         now_dt = c.clock.now()
         now = iso(now_dt)
-        if conn.execute("SELECT 1 FROM apps WHERE bundle_id = ?", (body.bundle_id,)).fetchone():
-            raise conflict("Приложение с таким bundle id уже есть", "duplicate_app")
+        if conn.execute("SELECT 1 FROM apps WHERE bundle_id = ? OR app_store_id = ?",
+                        (body.bundle_id, body.app_store_id)).fetchone():
+            raise conflict("Такое приложение уже есть в каталоге", "duplicate_app")
         app_id = repo.new_id("app")
         conn.execute(
             "INSERT INTO apps (id, title, bundle_id, app_store_id, developer, category, color, icon_url, "
@@ -202,9 +207,11 @@ async def patch_app(request: web.Request) -> web.Response:
         if repo.get_app(conn, app_id) is None:
             raise not_found("Приложение не найдено")
         fields = [f for f in APP_COLUMNS if f in body.model_fields_set]
-        if "bundle_id" in fields and conn.execute(
-                "SELECT 1 FROM apps WHERE bundle_id = ? AND id != ?", (body.bundle_id, app_id)).fetchone():
-            raise conflict("Приложение с таким bundle id уже есть", "duplicate_app")
+        if ("bundle_id" in fields and conn.execute(
+                "SELECT 1 FROM apps WHERE bundle_id = ? AND id != ?", (body.bundle_id, app_id)).fetchone()) or (
+                "app_store_id" in fields and conn.execute(
+                "SELECT 1 FROM apps WHERE app_store_id = ? AND id != ?", (body.app_store_id, app_id)).fetchone()):
+            raise conflict("Такое приложение уже есть в каталоге", "duplicate_app")
         values = [int(v) if isinstance(v, bool) else v for v in (getattr(body, f) for f in fields)]
         assignments = ", ".join(f"{f} = ?" for f in fields)  # имена только из APP_COLUMNS
         conn.execute(f"UPDATE apps SET {assignments}, updated_at = ? WHERE id = ?",
@@ -229,8 +236,9 @@ def admin_orders_json(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list
             "app_title": r["app_title"],
             "app_color": r["app_color"],
             "seller_name": r["seller_name"],
+            "account_masked": r["account_masked"],
             "buyer": users[r["buyer_id"]],
-            "price_stars": r["price_stars"],
+            "price": r["price"],
             "created_at": r["created_at"],
         }
         if r["paid_at"]:
@@ -242,8 +250,10 @@ def admin_orders_json(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list
 
 
 ADMIN_ORDER_SQL = (
-    "SELECT o.*, a.title AS app_title, a.color AS app_color, s.display_name AS seller_name "
-    "FROM orders o JOIN apps a ON a.id = o.app_id JOIN sellers s ON s.id = o.seller_id"
+    "SELECT o.*, a.title AS app_title, a.color AS app_color, s.display_name AS seller_name, "
+    "ac.apple_id_masked AS account_masked "
+    "FROM orders o JOIN apps a ON a.id = o.app_id JOIN sellers s ON s.id = o.seller_id "
+    "JOIN apple_accounts ac ON ac.id = o.account_id"
 )
 
 
@@ -279,7 +289,7 @@ async def refund(request: web.Request) -> web.Response:
     body = await read_json(request, NoteBody, allow_empty=True)
     lock = f"refund:{order_id}"
     if lock in c.locks:
-        raise conflict("Возврат по этому заказу уже выполняется", "in_progress")
+        raise conflict("Возврат уже выполняется", "in_progress")
     c.locks.add(lock)
     try:
         def check(conn: sqlite3.Connection) -> sqlite3.Row:
@@ -287,20 +297,13 @@ async def refund(request: web.Request) -> web.Response:
             if order is None:
                 raise not_found("Заказ не найден")
             if order["status"] not in ("paid", "delivered", "disputed"):
-                raise conflict("Возврат возможен только для оплаченного заказа", "invalid_status")
-            if not order["telegram_payment_charge_id"]:
-                raise conflict("У заказа нет платежа Telegram", "invalid_status")
+                raise conflict("Вернуть можно только оплаченный заказ", "invalid_status")
+            if not (order["telegram_payment_charge_id"] or order["payment_id"]):
+                raise conflict("У заказа нет платежа", "invalid_status")
             return order
 
         order = await c.db.tx(check)
-        charge_id = order["telegram_payment_charge_id"]
-        if not (c.cfg.dev and charge_id.startswith("dev_")):
-            try:
-                await c.telegram.refund_star_payment(order["buyer_id"], charge_id)
-            except TelegramError as exc:
-                if "CHARGE_ALREADY_REFUNDED" not in exc.description.upper():
-                    log.warning("refund failed for %s: %s", order_id, exc.description)
-                    raise ApiError(502, "refund_failed", f"Telegram не выполнил возврат: {exc.description}") from None
+        await _refund_payment(c, order)
 
         def finish(conn: sqlite3.Connection) -> dict[str, Any]:
             now_dt = c.clock.now()
@@ -317,7 +320,8 @@ async def refund(request: web.Request) -> web.Response:
         data = await c.db.tx(finish)
     finally:
         c.locks.discard(lock)
-    c.spawn(c.telegram.notify(order["buyer_id"], "По вашему заказу оформлен возврат звёзд."))
+    c.spawn(c.telegram.notify(order["buyer_id"], "По вашему заказу оформлен возврат."))
+    c.spawn(_notify_seller_closed(c, order["id"], "оформлен возврат покупателю"))
     return json_response(data)
 
 
@@ -341,7 +345,57 @@ async def resolve(request: web.Request) -> web.Response:
         audit.record(conn, now_dt, admin, "order.resolve", f"order:{order_id}", body.note or None)
         return _admin_order(conn, order_id)
 
-    return json_response(await c.db.tx(run))
+    data = await c.db.tx(run)
+    c.spawn(_notify_seller_closed(c, order_id, "спор решён в вашу пользу"))
+    return json_response(data)
+
+
+async def _notify_seller_closed(c: Context, order_id: str, what: str) -> None:
+    def load(conn: sqlite3.Connection) -> tuple[int, str]:
+        row = conn.execute("SELECT s.user_id, a.title FROM orders o JOIN sellers s ON s.id = o.seller_id "
+                           "JOIN apps a ON a.id = o.app_id WHERE o.id = ?", (order_id,)).fetchone()
+        return row["user_id"], row["title"]
+
+    user_id, title = await c.db.tx(load)
+    await c.telegram.notify(user_id, f"Заказ закрыт: «{title}», {what}. Аккаунт снова свободен.")
+
+
+@routes.get("/admin/sellers/{id}/accounts")
+async def seller_accounts(request: web.Request) -> web.Response:
+    require_admin(request)
+    c = ctx(request)
+    seller_id = path_id(request)
+
+    def load(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+        if repo.get_seller(conn, seller_id) is None:
+            raise not_found("Продавец не найден")
+        rows = conn.execute("SELECT * FROM apple_accounts WHERE seller_id = ? AND deleted = 0 ORDER BY created_at",
+                            (seller_id,)).fetchall()
+        return repo.accounts_json(conn, rows)
+
+    return json_response({"items": await c.db.tx(load)})
+
+
+async def _refund_payment(c: Context, order: sqlite3.Row) -> None:
+    if order["payment_provider"] == "stars":
+        charge_id = order["telegram_payment_charge_id"]
+        if c.cfg.dev and charge_id.startswith("dev_"):
+            return
+        try:
+            await c.telegram.refund_star_payment(order["buyer_id"], charge_id)
+        except TelegramError as exc:
+            if "CHARGE_ALREADY_REFUNDED" not in exc.description.upper():
+                log.warning("stars refund failed for %s: %s", order["id"], exc.description)
+                raise ApiError(502, "refund_failed", "Не получилось вернуть оплату. Попробуйте позже") from None
+        return
+    payment_id = order["payment_id"]
+    if c.cfg.dev and payment_id.startswith("dev_"):
+        return
+    try:
+        await c.yookassa.refund(payment_id=payment_id, amount=order["price"], idempotence_key=f"refund-{order['id']}")
+    except YooKassaError as exc:
+        log.warning("yookassa refund failed for %s: %s", order["id"], exc)
+        raise ApiError(502, "refund_failed", "Не получилось вернуть оплату. Попробуйте позже") from None
 
 
 # ── пользователи ────────────────────────────────────────────────────────────
@@ -351,7 +405,7 @@ def admin_users_json(conn: sqlite3.Connection, c: Context, rows: list[sqlite3.Ro
     ph = repo.placeholders(repo.PAID_STATUSES)
     for r in rows:
         agg = conn.execute(
-            f"SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN status IN ({ph}) THEN price_stars ELSE 0 END), 0) AS spent "
+            f"SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN status IN ({ph}) THEN price ELSE 0 END), 0) AS spent "
             "FROM orders WHERE buyer_id = ? AND paid_at IS NOT NULL",
             (*repo.PAID_STATUSES, r["id"]),
         ).fetchone()
@@ -360,7 +414,7 @@ def admin_users_json(conn: sqlite3.Connection, c: Context, rows: list[sqlite3.Ro
             "roles": repo.roles_for(r["id"], repo.get_seller_by_user(conn, r["id"]), c.cfg.admin_ids),
             "banned": bool(r["banned"]),
             "orders": agg["n"],
-            "spent_stars": agg["spent"],
+            "spent": agg["spent"],
             "created_at": r["created_at"],
         })
     return out
@@ -405,7 +459,7 @@ async def user_action(request: web.Request) -> web.Response:
         if target is None:
             raise not_found("Пользователь не найден")
         if action == "ban" and (user_id in c.cfg.admin_ids or user_id == admin["id"]):
-            raise conflict("Нельзя заблокировать администратора", "forbidden_target")
+            raise conflict("Администратора заблокировать нельзя", "forbidden_target")
         conn.execute("UPDATE users SET banned = ?, ban_note = ? WHERE id = ?",
                      (1 if action == "ban" else 0, body.note or None, user_id))
         audit.record(conn, now_dt, admin, f"user.{action}", f"user:{user_id}", body.note or None)

@@ -1,48 +1,59 @@
-"""Вебхук Telegram: pre_checkout_query, successful_payment, /start."""
+"""Вебхуки: Telegram (бот, Stars) и ЮKassa."""
 
 from __future__ import annotations
 
 import hmac
 import json
 import logging
+import re
 from typing import Any
 
 from aiohttp import web
 
-from .. import payments
+from .. import bot, payments
 from ..context import Context, ctx, json_response, no_idempotency, public
-from ..errors import bad_request, unauthorized
-from ..telegram_api import TelegramError
+from ..errors import ApiError, bad_request, unauthorized
+from ..security import client_ip
+from ..yookassa import YooKassaError, ip_allowed
 
 log = logging.getLogger(__name__)
 
 routes = web.RouteTableDef()
 
+PAYMENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+async def _read_object(request: web.Request) -> dict[str, Any]:
+    try:
+        data = json.loads(await request.read())
+    except (ValueError, UnicodeDecodeError):
+        raise bad_request("Не получилось прочитать запрос") from None
+    if not isinstance(data, dict):
+        raise bad_request("Не получилось прочитать запрос")
+    return data
+
 
 @routes.post("/tg/webhook")
 @public
 @no_idempotency
-async def webhook(request: web.Request) -> web.Response:
+async def telegram_webhook(request: web.Request) -> web.Response:
     c = ctx(request)
     secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
     expected = c.cfg.webhook_secret
     if not expected or not hmac.compare_digest(secret.encode(), expected.encode()):
-        raise unauthorized("Неверный секрет вебхука")
-    try:
-        update = json.loads(await request.read())
-    except (ValueError, UnicodeDecodeError):
-        raise bad_request("Некорректный JSON") from None
-    if not isinstance(update, dict):
-        raise bad_request("Ожидается объект Update")
+        raise unauthorized("Нет доступа")
+    update = await _read_object(request)
 
     if isinstance(update.get("pre_checkout_query"), dict):
         await handle_pre_checkout(c, update["pre_checkout_query"])
+    elif isinstance(update.get("callback_query"), dict):
+        await bot.handle_callback(c, update["callback_query"])
     elif isinstance(update.get("message"), dict):
         message = update["message"]
         if isinstance(message.get("successful_payment"), dict):
             await handle_successful_payment(c, message)
-        elif isinstance(message.get("text"), str) and message["text"].startswith("/start"):
-            await handle_start(c, message)
+        else:
+            await bot.handle_message(c, message)
     return json_response({"ok": True})
 
 
@@ -54,14 +65,13 @@ async def handle_pre_checkout(c: Context, query: dict[str, Any]) -> None:
     query_id = str(query.get("id", ""))[:128]
     payer = _int((query.get("from") or {}).get("id"))
     amount = _int(query.get("total_amount"))
-    currency = str(query.get("currency", ""))
-    payload = str(query.get("invoice_payload", ""))[:128]
     if not query_id:
         return
     if payer is None or amount is None:
-        error: str | None = "Некорректный платёж"
+        error: str | None = "Не получилось проверить заказ"
     else:
-        error = await c.db.tx(payments.check_pre_checkout, payload, payer, amount, currency, c.clock.now())
+        error = await c.db.tx(payments.check_pre_checkout, str(query.get("invoice_payload", ""))[:128], payer,
+                              amount, str(query.get("currency", "")), c.clock.now())
     await c.telegram.answer_pre_checkout_query(query_id, ok=error is None, error_message=error)
 
 
@@ -74,33 +84,42 @@ async def handle_successful_payment(c: Context, message: dict[str, Any]) -> None
         log.warning("malformed successful_payment ignored")
         return
     outcome = await c.db.tx(
-        payments.apply_payment, c.cfg,
-        payload=str(sp.get("invoice_payload", ""))[:128], payer_id=payer, amount=amount,
-        currency=str(sp.get("currency", "")), charge_id=charge_id,
-        provider_charge_id=(str(sp["provider_payment_charge_id"])[:256] if sp.get("provider_payment_charge_id")
-                            else None),
-        now=c.clock.now(),
+        payments.apply_payment, c.cfg, provider="stars", order_id=str(sp.get("invoice_payload", ""))[:128],
+        payment_ref=charge_id, amount=amount, currency=str(sp.get("currency", "")), now=c.clock.now(),
+        payer_id=payer,
+        provider_charge_id=str(sp["provider_payment_charge_id"])[:256] if sp.get("provider_payment_charge_id")
+        else None,
     )
-    if outcome.kind == "paid":
-        c.spawn(c.telegram.notify(payer, "Оплата получена. Откройте заказ — данные Apple ID доступны 24 часа.",
-                                  "Открыть заказ"))
-        if outcome.seller_user_id:
-            c.spawn(c.telegram.notify(outcome.seller_user_id, f"Новая продажа: «{outcome.app_title}». "
-                                      "Будьте на связи — покупатель может запросить код 2FA.",
-                                      "Открыть панель продавца"))
-    elif outcome.kind == "orphan":
-        log.warning("orphan payment (%s), refunding", outcome.reason)
-        try:
-            await c.telegram.refund_star_payment(payer, charge_id)
-            await c.db.tx(payments.mark_orphan_refunded, charge_id)
-            c.spawn(c.telegram.notify(payer, "Платёж не удалось сопоставить с заказом — звёзды возвращены."))
-        except TelegramError as exc:
-            log.error("orphan refund failed: %s", exc.description)
+    await payments.after_payment(c, outcome, "stars", charge_id, amount)
 
 
-async def handle_start(c: Context, message: dict[str, Any]) -> None:
-    chat_id = _int((message.get("chat") or {}).get("id"))
-    if chat_id is None or (message.get("chat") or {}).get("type") != "private":
-        return
-    c.spawn(c.telegram.notify(chat_id, "Signum Market — установка приложений из App Store через Apple ID "
-                                       "проверенных продавцов. Оплата звёздами Telegram.", "Открыть Маркет"))
+@routes.post("/pay/yookassa/webhook")
+@public
+@no_idempotency
+async def yookassa_webhook(request: web.Request) -> web.Response:
+    """Тело уведомления не используется как доказательство оплаты: платёж запрашивается у ЮKassa."""
+    c = ctx(request)
+    if c.cfg.payments != "yookassa":
+        raise ApiError(404, "not_found", "Не найдено")
+    ip = client_ip(request, c.cfg.trust_proxy)
+    if c.cfg.yookassa_ip_check and not ip_allowed(ip):
+        log.warning("yookassa webhook from unexpected address")
+        raise ApiError(403, "forbidden", "Нет доступа")
+    note = await _read_object(request)
+    obj = note.get("object") if isinstance(note.get("object"), dict) else {}
+    payment_id = str(obj.get("id", ""))
+    if not PAYMENT_ID_RE.match(payment_id):
+        raise bad_request("Не получилось прочитать запрос")
+    if str(note.get("event", "")) != "payment.succeeded":
+        return json_response({"ok": True})
+    try:
+        payment = await c.yookassa.get_payment(payment_id)
+    except YooKassaError as exc:
+        log.warning("yookassa fetch failed: %s", exc)
+        # 5xx — ЮKassa повторит уведомление позже.
+        raise ApiError(503, "unavailable", "Повторите позже") from None
+    if payment.id != payment_id:
+        return json_response({"ok": True})
+    await payments.settle_yookassa(c, payment)
+    return json_response({"ok": True})
+

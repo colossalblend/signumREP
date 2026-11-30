@@ -24,8 +24,8 @@ from .auth import TelegramUser
 from .crypto import Cipher
 from .timeutil import iso
 
-# Статусы, в которых заказ занимает слот предложения.
-SLOT_STATUSES = ("pending_payment", "paid", "delivered", "completed", "disputed")
+# Пока по аккаунту есть заказ в этих статусах, аккаунт занят и скрыт из каталога.
+LOCK_STATUSES = ("pending_payment", "paid", "delivered", "disputed")
 # Оплаченные и не возвращённые.
 PAID_STATUSES = ("paid", "delivered", "completed", "disputed")
 OPEN_PAID_STATUSES = ("paid", "delivered", "disputed")
@@ -164,39 +164,38 @@ def get_app(conn: sqlite3.Connection, app_id: str) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM apps WHERE id = ?", (app_id,)).fetchone()
 
 
-def used_slots(conn: sqlite3.Connection, offer_ids: Iterable[str] | None = None) -> dict[str, int]:
-    sql = f"SELECT offer_id, COUNT(*) AS n FROM orders WHERE status IN ({placeholders(SLOT_STATUSES)})"
-    params: list[Any] = list(SLOT_STATUSES)
-    if offer_ids is not None:
-        ids = list(dict.fromkeys(offer_ids))
-        if not ids:
-            return {}
-        sql += f" AND offer_id IN ({placeholders(ids)})"
-        params += ids
-    sql += " GROUP BY offer_id"
-    return {r["offer_id"]: r["n"] for r in conn.execute(sql, params)}
+_LOCK_SQL = f"""SELECT 1 FROM orders lo WHERE lo.account_id = a.id
+                AND lo.status IN ({",".join(repr(s) for s in LOCK_STATUSES)})"""
+
+AVAILABLE_OFFERS_SQL = f"""
+    SELECT aa.id AS id, aa.app_id AS app_id, aa.price AS price, a.storefront AS storefront,
+           a.id AS account_id, a.seller_id AS seller_id
+    FROM account_apps aa
+    JOIN apple_accounts a ON a.id = aa.account_id
+    JOIN sellers s ON s.id = a.seller_id
+    JOIN users u ON u.id = s.user_id
+    JOIN apps ap ON ap.id = aa.app_id
+    WHERE aa.selling = 1 AND aa.price IS NOT NULL AND aa.present = 1
+      AND a.deleted = 0 AND a.enabled = 1 AND a.login_state = 'ok'
+      AND s.status = 'approved' AND u.banned = 0 AND ap.hidden = 0
+      AND NOT EXISTS ({_LOCK_SQL})
+"""
 
 
-def slots_left(offer: sqlite3.Row, used: dict[str, int]) -> int:
-    return max(0, offer["slots"] - used.get(offer["id"], 0))
-
-
-def visible_offers(conn: sqlite3.Connection, app_ids: Iterable[str] | None = None) -> list[sqlite3.Row]:
-    """Предложения, которые видит покупатель: активные, не удалённые, продавец одобрен."""
-    sql = """
-        SELECT o.* FROM offers o
-        JOIN sellers s ON s.id = o.seller_id
-        JOIN users u ON u.id = s.user_id
-        WHERE o.active = 1 AND o.deleted = 0 AND s.status = 'approved' AND u.banned = 0
-    """
-    params: list[Any] = []
-    if app_ids is not None:
-        ids = list(app_ids)
-        if not ids:
-            return []
-        sql += f" AND o.app_id IN ({placeholders(ids)})"
-        params = ids
-    return conn.execute(sql + " ORDER BY o.price_stars, o.created_at", params).fetchall()
+def available_offers(conn: sqlite3.Connection, *, app_id: str | None = None, seller_id: str | None = None,
+                     offer_id: str | None = None) -> list[sqlite3.Row]:
+    """Предложения, которые видит покупатель: свободные аккаунты одобренных продавцов."""
+    sql, params = AVAILABLE_OFFERS_SQL, []
+    if app_id is not None:
+        sql += " AND aa.app_id = ?"
+        params.append(app_id)
+    if seller_id is not None:
+        sql += " AND a.seller_id = ?"
+        params.append(seller_id)
+    if offer_id is not None:
+        sql += " AND aa.id = ?"
+        params.append(offer_id)
+    return conn.execute(sql + " ORDER BY aa.price, aa.id", params).fetchall()
 
 
 def app_sales(conn: sqlite3.Connection) -> dict[str, int]:
@@ -204,39 +203,62 @@ def app_sales(conn: sqlite3.Connection) -> dict[str, int]:
     return {r["app_id"]: r["n"] for r in rows}
 
 
-def catalog_items(conn: sqlite3.Connection, include_hidden: bool) -> list[dict[str, Any]]:
-    """Все приложения каталога в форме CatalogApp (+ служебные поля с префиксом _)."""
+def approved_sellers(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
+    return {r["id"]: r for r in conn.execute("SELECT * FROM sellers WHERE status = 'approved'")}
+
+
+def catalog_items(conn: sqlite3.Connection, include_hidden: bool, seller_id: str | None = None
+                  ) -> list[dict[str, Any]]:
+    """Приложения каталога в форме CatalogApp. С seller_id — только приложения этого продавца."""
     apps = conn.execute(
         "SELECT * FROM apps" + ("" if include_hidden else " WHERE hidden = 0") + " ORDER BY created_at, id"
     ).fetchall()
-    offers = visible_offers(conn)
-    used = used_slots(conn, [o["id"] for o in offers])
-    sellers = {r["id"]: r for r in conn.execute("SELECT * FROM sellers WHERE status = 'approved'")}
+    offers = available_offers(conn, seller_id=seller_id)
+    sellers = approved_sellers(conn)
     stats = seller_stats(conn, sellers.keys())
     sales = app_sales(conn)
-
     by_app: dict[str, list[tuple[int, float]]] = {}
     for offer in offers:
-        if slots_left(offer, used) <= 0:
-            continue
         seller = sellers.get(offer["seller_id"])
         if seller is None:
             continue
         rating = seller_public(seller, stats)["rating"]
-        by_app.setdefault(offer["app_id"], []).append((offer["price_stars"], rating))
-
+        by_app.setdefault(offer["app_id"], []).append((offer["price"], rating))
     items = []
     for app in apps:
         entries = by_app.get(app["id"], [])
+        if seller_id is not None and not entries:
+            continue
         item = app_json(app, include_hidden)
         item.update(
             offers_count=len(entries),
-            min_price_stars=min((p for p, _ in entries), default=None),
+            min_price=min((p for p, _ in entries), default=None),
             best_rating=max((r for _, r in entries), default=None),
             total_sales=sales.get(app["id"], 0),
         )
         items.append(item)
     return items
+
+
+def seller_summaries(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Лента продавцов: только у кого сейчас есть свободные предложения."""
+    offers = available_offers(conn)
+    sellers = approved_sellers(conn)
+    stats = seller_stats(conn, sellers.keys())
+    apps: dict[str, set[str]] = {}
+    prices: dict[str, int] = {}
+    for offer in offers:
+        apps.setdefault(offer["seller_id"], set()).add(offer["app_id"])
+        prices[offer["seller_id"]] = min(prices.get(offer["seller_id"], offer["price"]), offer["price"])
+    out = []
+    for sid, app_ids in apps.items():
+        if sid not in sellers:
+            continue
+        item = seller_public(sellers[sid], stats)
+        item.update(apps=len(app_ids), min_price=prices.get(sid))
+        out.append(item)
+    out.sort(key=lambda s: (-s["sales"], -s["rating"], s["display_name"]))
+    return out
 
 
 def app_json(row: sqlite3.Row, include_hidden: bool = False) -> dict[str, Any]:
@@ -262,7 +284,6 @@ def app_pick(row: sqlite3.Row, fields: tuple[str, ...]) -> dict[str, Any]:
 
 
 ORDER_APP_FIELDS = ("id", "title", "app_store_id", "bundle_id", "color", "icon_url", "developer")
-OFFER_APP_FIELDS = ("id", "title", "color", "icon_url", "developer")
 
 
 def mask_apple_id(apple_id: str) -> str:
@@ -271,7 +292,106 @@ def mask_apple_id(apple_id: str) -> str:
     return f"{visible}***@{domain}"
 
 
-# ── заказы ──────────────────────────────────────────────────────────────────
+def version_tuple(value: str) -> tuple[int, ...]:
+    parts = [int(p) for p in value.split(".") if p.isdigit()]
+    return tuple((parts + [0, 0, 0])[:3])
+
+
+# ── аккаунты Apple ID ───────────────────────────────────────────────────────
+
+def account_locks(conn: sqlite3.Connection, account_ids: Iterable[str] | None = None) -> dict[str, sqlite3.Row]:
+    """account_id → активный заказ (занятость)."""
+    sql = (f"SELECT account_id, status, pay_until, access_until FROM orders "
+           f"WHERE status IN ({placeholders(LOCK_STATUSES)})")
+    params: list[Any] = list(LOCK_STATUSES)
+    if account_ids is not None:
+        ids = list(account_ids)
+        if not ids:
+            return {}
+        sql += f" AND account_id IN ({placeholders(ids)})"
+        params += ids
+    return {r["account_id"]: r for r in conn.execute(sql, params)}
+
+
+def account_status(row: sqlite3.Row, lock: sqlite3.Row | None) -> str:
+    if row["login_state"] == "needs_code":
+        return "needs_code"
+    if row["login_state"] == "failed":
+        return "login_failed"
+    if lock is not None:
+        return "busy"
+    if not row["enabled"]:
+        return "disabled"
+    return "active"
+
+
+def accounts_json(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    ids = [r["id"] for r in rows]
+    ph = placeholders(ids)
+    locks = account_locks(conn, ids)
+    totals = {r["account_id"]: (r["total"], r["selling"]) for r in conn.execute(
+        f"SELECT account_id, COUNT(*) AS total, SUM(CASE WHEN selling = 1 THEN 1 ELSE 0 END) AS selling "
+        f"FROM account_apps WHERE present = 1 AND account_id IN ({ph}) GROUP BY account_id", ids)}
+    sales = {r["account_id"]: r["n"] for r in conn.execute(
+        f"SELECT account_id, COUNT(*) AS n FROM orders WHERE status = 'completed' AND account_id IN ({ph}) "
+        f"GROUP BY account_id", ids)}
+    out = []
+    for r in rows:
+        lock = locks.get(r["id"])
+        total, selling = totals.get(r["id"], (0, 0))
+        item: dict[str, Any] = {
+            "id": r["id"],
+            "apple_id_masked": r["apple_id_masked"],
+            "storefront": r["storefront"],
+            "status": account_status(r, lock),
+            "apps_total": total or 0,
+            "apps_selling": selling or 0,
+            "sales": sales.get(r["id"], 0),
+            "created_at": r["created_at"],
+        }
+        if r["name"]:
+            item["name"] = r["name"]
+        if lock is not None:
+            until = lock["pay_until"] if lock["status"] == "pending_payment" else lock["access_until"]
+            if until and lock["status"] != "disputed":
+                item["busy_until"] = until
+        if r["last_sync_at"]:
+            item["last_sync_at"] = r["last_sync_at"]
+        if r["login_state"] == "failed" and r["error"]:
+            item["error"] = r["error"]
+        out.append(item)
+    return out
+
+
+def account_apps_json(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    ids = [r["id"] for r in rows]
+    sales = {r["offer_id"]: r["n"] for r in conn.execute(
+        f"SELECT offer_id, COUNT(*) AS n FROM orders WHERE status = 'completed' AND offer_id IN "
+        f"({placeholders(ids)}) GROUP BY offer_id", ids)}
+    out = []
+    for r in rows:
+        item: dict[str, Any] = {
+            "app_store_id": r["app_store_id"],
+            "bundle_id": r["bundle_id"],
+            "title": r["title"],
+            "developer": r["developer"],
+            "selling": bool(r["selling"]),
+            "price": r["price"],
+            "sales": sales.get(r["id"], 0),
+        }
+        if r["icon_url"]:
+            item["icon_url"] = r["icon_url"]
+        if r["version"]:
+            item["version"] = r["version"]
+        if r["app_id"]:
+            item["catalog_app_id"] = r["app_id"]
+        out.append(item)
+    return out
+
 
 def twofa_counts(conn: sqlite3.Connection, order_ids: list[str]) -> dict[str, int]:
     if not order_ids:
@@ -299,12 +419,16 @@ def orders_json(conn: sqlite3.Connection, rows: list[sqlite3.Row], max_twofa: in
             "status": row["status"],
             "app": app_pick(apps[row["app_id"]], ORDER_APP_FIELDS),
             "seller": seller_public(sellers[row["seller_id"]], stats),
-            "price_stars": row["price_stars"],
+            "price": row["price"],
+            "currency": row["currency"],
             "storefront": row["storefront"],
+            "device": {"model": row["device_model"], "ios": row["device_ios"]},
             "created_at": row["created_at"],
             "revealed": bool(row["revealed"]),
             "twofa_requests_left": max(0, max_twofa - counts.get(row["id"], 0)),
         }
+        if row["status"] == "pending_payment":
+            item["pay_until"] = row["pay_until"]
         if row["paid_at"]:
             item["paid_at"] = row["paid_at"]
         if row["access_until"]:
@@ -330,8 +454,8 @@ def net_amount(price: int, commission_percent: int) -> int:
 
 # ── 2FA ─────────────────────────────────────────────────────────────────────
 
-def twofa_json(row: sqlite3.Row, now: datetime, *, code: str | None = None,
-               app_title: str | None = None, buyer: str | None = None) -> dict[str, Any]:
+def twofa_json(row: sqlite3.Row, now: datetime, *, code: str | None = None, app_title: str | None = None,
+               buyer: str | None = None, account_masked: str | None = None) -> dict[str, Any]:
     status = row["status"]
     if status != "expired" and iso(now) >= row["expires_at"]:
         status = "expired"
@@ -348,6 +472,8 @@ def twofa_json(row: sqlite3.Row, now: datetime, *, code: str | None = None,
         out["code"] = code
     if app_title is not None:
         out["app_title"] = app_title
+    if account_masked is not None:
+        out["account_masked"] = account_masked
     if buyer is not None:
         out["buyer_label"] = buyer
     return out
@@ -355,11 +481,11 @@ def twofa_json(row: sqlite3.Row, now: datetime, *, code: str | None = None,
 
 # ── данные Apple ID ─────────────────────────────────────────────────────────
 
-def encrypt_credentials(cipher: Cipher, offer_id: str, apple_id: str, password: str) -> bytes:
+def encrypt_credentials(cipher: Cipher, account_id: str, apple_id: str, password: str) -> bytes:
     payload = json.dumps({"apple_id": apple_id, "password": password}, ensure_ascii=False)
-    return cipher.encrypt(payload, associated_data=offer_id)
+    return cipher.encrypt(payload, associated_data=account_id)
 
 
-def decrypt_credentials(cipher: Cipher, offer_id: str, blob: bytes) -> tuple[str, str]:
-    data = json.loads(cipher.decrypt(blob, associated_data=offer_id))
+def decrypt_credentials(cipher: Cipher, account_id: str, blob: bytes) -> tuple[str, str]:
+    data = json.loads(cipher.decrypt(blob, associated_data=account_id))
     return data["apple_id"], data["password"]

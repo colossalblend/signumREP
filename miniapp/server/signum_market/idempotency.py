@@ -34,7 +34,7 @@ async def idempotency_middleware(request: web.Request, handler: Handler) -> web.
             or handler_attr(request, "sm_no_idempotency", False)):
         return await handler(request)
     if not KEY_RE.match(key):
-        raise bad_request("Некорректный X-Idempotency-Key")
+        raise bad_request("Не получилось выполнить запрос. Попробуйте ещё раз")
 
     c = ctx(request)
     route = f"{request.method} {request.path}"
@@ -52,11 +52,11 @@ async def idempotency_middleware(request: web.Request, handler: Handler) -> web.
     stored = await c.db.tx(lookup)
     if stored is not None:
         if stored["body_hash"] != body_hash:
-            raise ApiError(409, "idempotency_mismatch", "Ключ идемпотентности уже использован с другими данными")
+            raise ApiError(409, "idempotency_mismatch", "Этот запрос уже был с другими данными. Повторите действие")
         return web.Response(text=stored["response"], status=stored["status"], content_type="application/json",
                             headers={"Idempotent-Replayed": "true"})
     if ident in c.inflight:
-        raise ApiError(409, "idempotency_in_progress", "Запрос уже выполняется, подождите")
+        raise ApiError(409, "idempotency_in_progress", "Уже выполняется, подождите")
 
     c.inflight.add(ident)
     try:

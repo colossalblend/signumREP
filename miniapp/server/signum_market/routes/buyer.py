@@ -10,12 +10,12 @@ from typing import Any
 from aiohttp import web
 
 from .. import audit, repo
-from ..config import Config
 from ..context import Context, ctx, current_user, json_response, no_idempotency, path_id, rate_bucket, read_json
 from ..crypto import DecryptError
-from ..errors import ApiError, conflict, not_found, rate_limited, upstream
+from .. import payments
+from ..errors import ApiError, conflict, not_found, rate_limited
 from ..schemas import CreateOrderBody, DisputeBody
-from ..telegram_api import TelegramError
+from ..yookassa import YooKassaError
 from ..timeutil import iso, parse
 
 log = logging.getLogger(__name__)
@@ -30,66 +30,103 @@ def owned_order(conn: sqlite3.Connection, order_id: str, buyer_id: int) -> sqlit
     return row
 
 
-def require_access(order: sqlite3.Row, now_iso: str, action: str) -> None:
+def require_access(order: sqlite3.Row, now_iso: str) -> None:
     if order["status"] == "pending_payment":
-        raise conflict(f"{action}: заказ ещё не оплачен", "not_paid")
+        raise conflict("Заказ ещё не оплачен", "not_paid")
     if order["status"] not in ("paid", "delivered"):
-        raise conflict(f"{action}: недоступно для заказа в этом статусе", "not_available")
+        raise conflict("Для этого заказа уже недоступно", "not_available")
     if not order["access_until"] or now_iso >= order["access_until"]:
-        raise conflict(f"{action}: срок доступа к заказу истёк", "access_expired")
+        raise conflict("Доступ к заказу закончился", "access_expired")
 
 
-# ── создание заказа ─────────────────────────────────────────────────────────
+# ── создание заказа и оплата ────────────────────────────────────────────────
 
-def _create_order(conn: sqlite3.Connection, user: sqlite3.Row, offer_id: str, cfg: Config, now_dt: Any
-                  ) -> tuple[sqlite3.Row, sqlite3.Row, sqlite3.Row, bool]:
+def _create_order(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, body: CreateOrderBody
+                  ) -> tuple[sqlite3.Row, str, str, bool]:
+    now_dt = c.clock.now()
     now = iso(now_dt)
-    offer = conn.execute("SELECT * FROM offers WHERE id = ? AND deleted = 0", (offer_id,)).fetchone()
-    if offer is None:
+    cfg = c.cfg
+    offer = conn.execute(
+        "SELECT aa.*, a.seller_id, a.storefront, a.deleted AS account_deleted FROM account_apps aa "
+        "JOIN apple_accounts a ON a.id = aa.account_id WHERE aa.id = ?", (body.offer_id,)
+    ).fetchone()
+    if offer is None or offer["account_deleted"] or offer["app_id"] is None:
         raise not_found("Предложение не найдено")
     app = repo.get_app(conn, offer["app_id"])
+    seller = repo.get_seller(conn, offer["seller_id"])
     if app is None or app["hidden"]:
         raise not_found("Предложение не найдено")
-    seller = repo.get_seller(conn, offer["seller_id"])
-    seller_user = repo.get_user(conn, seller["user_id"])
     if seller["user_id"] == user["id"]:
-        raise conflict("Нельзя купить собственное предложение", "own_offer")
-    if seller["status"] != "approved" or seller_user is None or seller_user["banned"]:
-        raise conflict("Продавец сейчас не принимает заказы", "seller_unavailable")
-    if not offer["active"]:
-        raise conflict("Предложение снято с продажи", "offer_inactive")
+        raise conflict("Нельзя купить у самого себя", "own_offer")
+    if repo.version_tuple(body.device.ios) < repo.version_tuple(app["min_ios"]):
+        raise ApiError(422, "ios_too_old",
+                       f"Для «{app['title']}» нужна iOS {app['min_ios']} или новее. Обновите iPhone или выберите другой.")
 
-    existing = conn.execute(
-        "SELECT * FROM orders WHERE buyer_id = ? AND offer_id = ? AND status = 'pending_payment' AND expires_at > ?"
-        " ORDER BY created_at DESC LIMIT 1",
-        (user["id"], offer_id, now),
+    # Просроченная неоплата освобождает аккаунт сразу, не дожидаясь фоновой задачи.
+    conn.execute("UPDATE orders SET status = 'expired', updated_at = ? WHERE account_id = ? "
+                 "AND status = 'pending_payment' AND pay_until <= ?", (now, offer["account_id"], now))
+    lock = conn.execute(
+        f"SELECT * FROM orders WHERE account_id = ? AND status IN ({repo.placeholders(repo.LOCK_STATUSES)})",
+        (offer["account_id"], *repo.LOCK_STATUSES),
     ).fetchone()
-    if existing is not None:
-        return existing, app, seller, True
+    if lock is not None:
+        if (lock["buyer_id"] == user["id"] and lock["offer_id"] == body.offer_id
+                and lock["status"] == "pending_payment" and lock["pay_until"] > now):
+            return lock, app["title"], seller["display_name"], True
+        raise conflict("Аккаунт сейчас занят — освободится после текущего заказа. Выберите другого продавца.",
+                       "account_busy")
+    if not repo.available_offers(conn, offer_id=body.offer_id):
+        raise conflict("Это предложение сейчас недоступно", "offer_unavailable")
 
-    pending = conn.execute(
-        "SELECT COUNT(*) FROM orders WHERE buyer_id = ? AND status = 'pending_payment'", (user["id"],)
-    ).fetchone()[0]
+    pending = conn.execute("SELECT COUNT(*) FROM orders WHERE buyer_id = ? AND status = 'pending_payment'",
+                           (user["id"],)).fetchone()[0]
     if pending >= cfg.max_pending_orders_per_buyer:
-        raise conflict("Слишком много неоплаченных заказов. Оплатите или дождитесь их отмены", "too_many_pending")
-
-    if repo.slots_left(offer, repo.used_slots(conn, [offer_id])) <= 0:
-        raise conflict("Свободных слотов у этого предложения не осталось", "sold_out")
+        raise conflict("Сначала оплатите или отмените неоплаченные заказы", "too_many_pending")
 
     order_id = repo.new_id("ord")
-    expires = iso(now_dt + timedelta(seconds=cfg.order_payment_ttl))
-    conn.execute(
-        """
-        INSERT INTO orders (id, buyer_id, offer_id, seller_id, app_id, price_stars, commission_percent, storefront,
-                            status, created_at, expires_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', ?, ?, ?)
-        """,
-        (order_id, user["id"], offer_id, seller["id"], app["id"], offer["price_stars"], cfg.commission_percent,
-         offer["storefront"], now, expires, now),
-    )
+    try:
+        conn.execute(
+            """
+            INSERT INTO orders (id, buyer_id, offer_id, account_id, seller_id, app_id, price, currency,
+                                commission_percent, storefront, device_model, device_ios, status, payment_provider,
+                                created_at, pay_until, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', ?, ?, ?, ?)
+            """,
+            (order_id, user["id"], body.offer_id, offer["account_id"], seller["id"], app["id"], offer["price"],
+             cfg.currency, cfg.commission_percent, offer["storefront"], body.device.model, body.device.ios,
+             cfg.payments, now, iso(now_dt + timedelta(seconds=cfg.order_payment_ttl)), now),
+        )
+    except sqlite3.IntegrityError:
+        # Уникальный индекс orders_account_lock: аккаунт занят параллельным заказом.
+        raise conflict("Аккаунт сейчас занят — освободится после текущего заказа. Выберите другого продавца.",
+                       "account_busy") from None
     audit.record(conn, now_dt, user, "order.create", f"order:{order_id}",
-                 f"offer:{offer_id}, {offer['price_stars']} XTR")
-    return conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone(), app, seller, False
+                 f"account:{offer['account_id']}, {offer['price']} {cfg.currency}")
+    order = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    return order, app["title"], seller["display_name"], False
+
+
+async def _payment_response(c: Context, order: sqlite3.Row, app_title: str, seller_name: str,
+                            reuse: bool) -> dict[str, Any]:
+    kind = "stars_invoice" if order["payment_provider"] == "stars" else "redirect"
+    url = order["payment_url"] if reuse else None
+    if not url:
+        try:
+            kind, url = await payments.start_payment(c, order, app_title, seller_name)
+        except ApiError:
+            if not reuse:
+                def cancel(conn: sqlite3.Connection) -> None:
+                    conn.execute("UPDATE orders SET status = 'expired', updated_at = ? WHERE id = ? "
+                                 "AND status = 'pending_payment'", (iso(c.clock.now()), order["id"]))
+
+                await c.db.tx(cancel)
+            raise
+
+    def load(conn: sqlite3.Connection) -> dict[str, Any]:
+        row = conn.execute("SELECT * FROM orders WHERE id = ?", (order["id"],)).fetchone()
+        return repo.order_json(conn, row, c.cfg.twofa_max_per_order)
+
+    return {"order": await c.db.tx(load), "payment_kind": kind, "payment_url": url}
 
 
 @routes.post("/orders")
@@ -98,37 +135,64 @@ async def create_order(request: web.Request) -> web.Response:
     c = ctx(request)
     user = current_user(request)
     body = await read_json(request, CreateOrderBody)
-    order, app, seller, reused = await c.db.tx(_create_order, user, body.offer_id, c.cfg, c.clock.now())
 
-    link = order["invoice_link"] if reused else None
-    if not link:
+    def save_device(conn: sqlite3.Connection) -> None:
+        # Устройство запоминаем, даже если заказ не получится.
+        conn.execute("UPDATE users SET device_model = ?, device_ios = ? WHERE id = ?",
+                     (body.device.model, body.device.ios, user["id"]))
+
+    await c.db.tx(save_device)
+    order, title, seller_name, reused = await c.db.tx(_create_order, c, user, body)
+    return json_response(await _payment_response(c, order, title, seller_name, reused))
+
+
+@routes.post("/orders/{id}/pay")
+@rate_bucket("orders")
+async def pay_order(request: web.Request) -> web.Response:
+    """Ссылка на оплату ещё раз. Если прежний платёж ЮKassa отменён — создаётся новый."""
+    c = ctx(request)
+    user = current_user(request)
+    order_id = path_id(request)
+
+    def load(conn: sqlite3.Connection) -> tuple[sqlite3.Row, str, str]:
+        order = owned_order(conn, order_id, user["id"])
+        if order["status"] != "pending_payment" or iso(c.clock.now()) >= order["pay_until"]:
+            raise conflict("Заказ уже не ждёт оплаты", "invalid_status")
+        app = repo.get_app(conn, order["app_id"])
+        seller = repo.get_seller(conn, order["seller_id"])
+        return order, app["title"], seller["display_name"]
+
+    order, title, seller_name = await c.db.tx(load)
+    reuse = bool(order["payment_url"])
+    if reuse and order["payment_provider"] == "yookassa" and order["payment_id"] and not c.yookassa.is_stub:
         try:
-            link = await c.telegram.create_invoice_link(
-                order_id=order["id"],
-                title=app["title"],
-                description=(f"Установка «{app['title']}» с Apple ID продавца {seller['display_name']} "
-                             f"(регион {order['storefront']}). Данные для входа и код 2FA — в мини-приложении."),
-                label="Установка",
-                amount=order["price_stars"],
-            )
-        except TelegramError as exc:
-            log.warning("createInvoiceLink failed for %s: %s", order["id"], exc.description)
+            payment = await c.yookassa.get_payment(order["payment_id"])
+            if payment.status == "succeeded":
+                await payments.settle_yookassa(c, payment)
+            elif payment.status == "canceled":
+                reuse = False
+        except YooKassaError:
+            pass
+    return json_response(await _payment_response(c, order, title, seller_name, reuse))
 
-            def cancel(conn: sqlite3.Connection) -> None:
-                conn.execute("UPDATE orders SET status = 'expired', updated_at = ? WHERE id = ? "
-                             "AND status = 'pending_payment'", (iso(c.clock.now()), order["id"]))
 
-            await c.db.tx(cancel)
-            raise upstream("Не удалось создать счёт в Telegram, попробуйте ещё раз") from None
+@routes.post("/orders/{id}/cancel")
+async def cancel_order(request: web.Request) -> web.Response:
+    c = ctx(request)
+    user = current_user(request)
+    order_id = path_id(request)
 
-        def save(conn: sqlite3.Connection) -> sqlite3.Row:
-            conn.execute("UPDATE orders SET invoice_link = ? WHERE id = ?", (link, order["id"]))
-            return conn.execute("SELECT * FROM orders WHERE id = ?", (order["id"],)).fetchone()
+    def run(conn: sqlite3.Connection) -> dict[str, Any]:
+        now_dt = c.clock.now()
+        order = owned_order(conn, order_id, user["id"])
+        if order["status"] != "pending_payment":
+            raise conflict("Отменить можно только неоплаченный заказ", "invalid_status")
+        conn.execute("UPDATE orders SET status = 'expired', updated_at = ? WHERE id = ?", (iso(now_dt), order_id))
+        audit.record(conn, now_dt, user, "order.cancel", f"order:{order_id}")
+        row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        return repo.order_json(conn, row, c.cfg.twofa_max_per_order)
 
-        order = await c.db.tx(save)
-
-    data = await c.db.tx(repo.order_json, order, c.cfg.twofa_max_per_order)
-    return json_response({"order": data, "invoice_link": link})
+    return json_response(await c.db.tx(run))
 
 
 # ── чтение ──────────────────────────────────────────────────────────────────
@@ -165,15 +229,16 @@ def _reveal(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, order_id: s
     now_dt = c.clock.now()
     now = iso(now_dt)
     order = owned_order(conn, order_id, user["id"])
-    require_access(order, now, "Данные Apple ID")
-    offer = conn.execute("SELECT id, credentials_enc FROM offers WHERE id = ?", (order["offer_id"],)).fetchone()
-    if offer is None or offer["credentials_enc"] is None:
-        raise conflict("Данные продавца недоступны, обратитесь в поддержку", "credentials_unavailable")
+    require_access(order, now)
+    account = conn.execute("SELECT id, credentials_enc FROM apple_accounts WHERE id = ?",
+                           (order["account_id"],)).fetchone()
+    if account is None or account["credentials_enc"] is None:
+        raise conflict("Данные продавца недоступны. Напишите в поддержку", "credentials_unavailable")
     try:
-        apple_id, password = repo.decrypt_credentials(c.cipher, offer["id"], offer["credentials_enc"])
+        apple_id, password = repo.decrypt_credentials(c.cipher, account["id"], account["credentials_enc"])
     except (DecryptError, ValueError, KeyError):
-        log.error("credentials decrypt failed for offer %s", offer["id"])
-        raise ApiError(500, "internal", "Не удалось расшифровать данные, обратитесь в поддержку") from None
+        log.error("credentials decrypt failed for account %s", account["id"])
+        raise ApiError(500, "internal", "Не получилось показать данные. Напишите в поддержку") from None
     conn.execute(
         "UPDATE orders SET revealed = 1, revealed_at = COALESCE(revealed_at, ?), "
         "status = CASE WHEN status = 'paid' THEN 'delivered' ELSE status END, updated_at = ? WHERE id = ?",
@@ -206,12 +271,12 @@ def _request_2fa(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, order_
     now_dt = c.clock.now()
     now = iso(now_dt)
     order = owned_order(conn, order_id, user["id"])
-    require_access(order, now, "Код 2FA")
+    require_access(order, now)
     rows = conn.execute(
         "SELECT * FROM twofa_requests WHERE order_id = ? ORDER BY created_at DESC, rowid DESC", (order_id,)
     ).fetchall()
     if len(rows) >= c.cfg.twofa_max_per_order:
-        raise conflict(f"Лимит запросов кода исчерпан ({c.cfg.twofa_max_per_order} на заказ)", "twofa_limit")
+        raise conflict(f"Код можно запросить не больше {c.cfg.twofa_max_per_order} раз за заказ", "twofa_limit")
     if rows:
         elapsed = (now_dt - parse(rows[0]["created_at"])).total_seconds()
         if elapsed < c.cfg.twofa_min_interval:
@@ -244,9 +309,8 @@ async def request_2fa(request: web.Request) -> web.Response:
     minutes = c.cfg.twofa_wait_ttl // 60
     c.spawn(c.telegram.notify(
         seller_user_id,
-        f"Покупатель запросил код подтверждения Apple ID для «{app_title}».\n"
-        f"Откройте панель продавца и введите 6-значный код в течение {minutes} минут.",
-        "Открыть панель продавца",
+        f"Покупатель просит код для «{app_title}». Введите 6 цифр в кабинете в течение {minutes} минут.",
+        "Ввести код", "#/seller/2fa",
     ))
     return json_response(repo.twofa_json(row, c.clock.now()))
 
@@ -287,7 +351,7 @@ def _finish(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, order_id: s
     if order["status"] not in ("paid", "delivered"):
         if order["status"] == "pending_payment":
             raise conflict("Заказ ещё не оплачен", "not_paid")
-        raise conflict("Действие недоступно для заказа в этом статусе", "invalid_status")
+        raise conflict("Заказ уже закрыт", "invalid_status")
     if reason is None:
         conn.execute("UPDATE orders SET status = 'completed', completed_at = ?, updated_at = ? WHERE id = ?",
                      (now, now, order_id))
@@ -311,7 +375,7 @@ async def confirm(request: web.Request) -> web.Response:
     c = ctx(request)
     user = current_user(request)
     data, seller_user_id, title = await c.db.tx(_finish, c, user, path_id(request), None)
-    c.spawn(c.telegram.notify(seller_user_id, f"Покупатель подтвердил установку «{title}». Продажа завершена."))
+    c.spawn(c.telegram.notify(seller_user_id, f"Заказ закрыт: покупатель установил «{title}». Аккаунт снова свободен."))
     return json_response(data)
 
 
@@ -322,8 +386,8 @@ async def dispute(request: web.Request) -> web.Response:
     order_id = path_id(request)
     body = await read_json(request, DisputeBody)
     data, seller_user_id, title = await c.db.tx(_finish, c, user, order_id, body.reason)
-    c.spawn(c.telegram.notify(seller_user_id, f"Покупатель открыл спор по заказу «{title}». "
-                                              "Администратор рассмотрит его и свяжется при необходимости."))
+    c.spawn(c.telegram.notify(seller_user_id, f"Покупатель сообщил о проблеме с «{title}». "
+                                              "Администратор разберётся и напишет, если понадобится."))
     for admin_id in c.cfg.admin_ids:
-        c.spawn(c.telegram.notify(admin_id, f"Новый спор по заказу {order_id} («{title}»).", "Открыть админку"))
+        c.spawn(c.telegram.notify(admin_id, f"Спор по заказу {order_id} («{title}»).", "Открыть админку", "#/admin"))
     return json_response(data)

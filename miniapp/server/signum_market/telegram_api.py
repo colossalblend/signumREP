@@ -87,20 +87,42 @@ class TelegramAPI:
             "telegram_payment_charge_id": telegram_payment_charge_id,
         })
 
-    async def send_message(self, chat_id: int, text: str, button_text: str | None = None,
-                           path: str = "") -> None:
-        payload: dict[str, Any] = {"chat_id": chat_id, "text": text[:4096], "disable_web_page_preview": True}
-        if button_text and self.public_url.startswith("https://"):
-            payload["reply_markup"] = {
-                "inline_keyboard": [[{"text": button_text, "web_app": {"url": self.public_url + path}}]],
-            }
+    def web_app_button(self, text: str, path: str = "") -> dict[str, Any] | None:
+        """Кнопка, открывающая мини-приложение (только если задан https-адрес)."""
+        if not self.public_url.startswith("https://"):
+            return None
+        return {"text": text, "web_app": {"url": self.public_url + "/" + path.lstrip("/") if path else
+                                          self.public_url + "/"}}
+
+    async def send_message(self, chat_id: int, text: str, rows: list[list[dict[str, Any]]] | None = None) -> None:
+        payload: dict[str, Any] = {"chat_id": chat_id, "text": text[:4096],
+                                   "link_preview_options": {"is_disabled": True}}
+        rows = [[b for b in row if b] for row in (rows or [])]
+        rows = [row for row in rows if row]
+        if rows:
+            payload["reply_markup"] = {"inline_keyboard": rows}
         await self.call("sendMessage", payload)
 
-    async def notify(self, chat_id: int, text: str, button_text: str | None = None, path: str = "") -> bool:
+    async def answer_callback_query(self, callback_id: str, text: str | None = None) -> None:
+        payload: dict[str, Any] = {"callback_query_id": callback_id}
+        if text:
+            payload["text"] = text[:200]
+        await self.call("answerCallbackQuery", payload)
+
+    async def get_me(self) -> dict[str, Any] | None:
+        if self.is_stub:
+            return None
+        result = await self.call("getMe", {})
+        return result if isinstance(result, dict) else None
+
+    async def notify(self, chat_id: int, text: str, button_text: str | None = None, path: str = "",
+                     rows: list[list[dict[str, Any]]] | None = None) -> bool:
         """sendMessage, ошибки которого не мешают основному действию."""
+        if rows is None:
+            rows = [[self.web_app_button(button_text, path)]] if button_text else []
         try:
-            await self.send_message(chat_id, text, button_text, path)
+            await self.send_message(chat_id, text, rows)
             return True
         except TelegramError as exc:
-            log.warning("notify %s failed: %s", chat_id, exc.description)
+            log.warning("notify failed: %s", exc.description)
             return False

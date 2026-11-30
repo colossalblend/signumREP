@@ -19,7 +19,9 @@ from .db import Database
 from .errors import ApiError, bad_request, forbidden, not_found, validation
 from .ratelimit import SlidingWindowLimiter
 from .telegram_api import TelegramAPI
+from .ipatool import AccountDriver
 from .timeutil import Clock
+from .yookassa import YooKassa
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +34,9 @@ class Context:
     clock: Clock
     telegram: TelegramAPI
     limiter: SlidingWindowLimiter
+    yookassa: YooKassa
+    driver: AccountDriver
+    bot_username: str = ""
     inflight: set[tuple[int, str, str]] = field(default_factory=set)
     locks: set[str] = field(default_factory=set)
     tasks: set[asyncio.Task] = field(default_factory=set)
@@ -136,26 +141,27 @@ M = TypeVar("M", bound=BaseModel)
 
 FIELD_LABELS = {
     "offer_id": "предложение",
-    "reason": "причина",
-    "display_name": "имя продавца",
+    "device": "iPhone",
+    "model": "модель iPhone",
+    "ios": "версия iOS",
+    "reason": "причина (от 10 до 500 символов)",
+    "display_name": "имя (от 2 до 40 символов)",
     "about": "о себе",
     "contact": "контакт",
-    "app_id": "приложение",
-    "price_stars": "цена (1–100000 ★)",
-    "storefront": "регион (две заглавные латинские буквы)",
-    "apple_id": "Apple ID (e-mail)",
-    "apple_password": "пароль (1–128 символов)",
-    "slots": "количество слотов (1–1000)",
-    "active": "активность",
-    "code": "код (ровно 6 цифр)",
+    "apple_id": "Apple ID (почта)",
+    "password": "пароль",
+    "enabled": "включение",
+    "selling": "продажа",
+    "price": "цена",
+    "code": "код из 6 цифр",
     "note": "комментарий",
     "title": "название",
-    "bundle_id": "bundle id",
-    "app_store_id": "App Store ID",
+    "bundle_id": "идентификатор приложения",
+    "app_store_id": "номер в App Store",
     "developer": "разработчик",
     "category": "категория",
-    "color": "цвет (#RRGGBB)",
-    "icon_url": "ссылка на иконку (https)",
+    "color": "цвет",
+    "icon_url": "ссылка на иконку",
     "description": "описание",
     "min_ios": "минимальная iOS",
     "hidden": "скрытие",
@@ -168,13 +174,13 @@ async def read_json(request: web.Request, model: type[M], *, allow_empty: bool =
         if allow_empty:
             raw = b"{}"
         else:
-            raise bad_request("Пустое тело запроса")
+            raise bad_request("Не хватает данных")
     try:
         data = json.loads(raw)
     except (ValueError, UnicodeDecodeError) as exc:
-        raise bad_request("Некорректный JSON") from exc
+        raise bad_request("Не получилось прочитать запрос") from exc
     if not isinstance(data, dict):
-        raise bad_request("Ожидается JSON-объект")
+        raise bad_request("Не получилось прочитать запрос")
     try:
         return model.model_validate(data)
     except ValidationError as exc:
@@ -187,7 +193,7 @@ def _validation_message(exc: ValidationError) -> str:
         loc = err.get("loc") or ()
         field_name = str(loc[0]) if loc else ""
         if err.get("type") == "extra_forbidden":
-            label = f"лишнее поле «{field_name}»"
+            label = f"лишнее поле {field_name}"
         elif field_name:
             label = FIELD_LABELS.get(field_name, field_name)
         else:
@@ -196,7 +202,7 @@ def _validation_message(exc: ValidationError) -> str:
                 label = label[len("Value error, "):]
         if label not in names:
             names.append(label)
-    return "Проверьте поля: " + ", ".join(names) if names else "Некорректные данные"
+    return "Проверьте: " + ", ".join(names) if names else "Проверьте введённые данные"
 
 
 def json_response(data: Any, status: int = 200) -> web.Response:

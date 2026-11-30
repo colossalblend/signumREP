@@ -46,6 +46,10 @@ class Cipher:
         except InvalidTag as exc:
             raise DecryptError("authentication failed") from exc
 
+    @property
+    def label_key(self) -> bytes:
+        return self._label_key
+
     def pseudonym(self, namespace: str, value: int | str, length: int = 4) -> str:
         digest = hmac.new(self._label_key, f"{namespace}:{value}".encode(), hashlib.sha256).hexdigest()
         return digest[:length]

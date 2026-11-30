@@ -37,7 +37,7 @@ class RateLimits:
     orders: RateLimit = RateLimit(10, 60)
     reveal: RateLimit = RateLimit(10, 60)
     twofa: RateLimit = RateLimit(10, 60)
-    offers: RateLimit = RateLimit(20, 60)
+    accounts: RateLimit = RateLimit(20, 60)
     auth_fail: RateLimit = RateLimit(30, 60)
 
 
@@ -60,18 +60,31 @@ class Config:
     run_background_tasks: bool = True
     seed_demo: bool = False
     rate_limits: RateLimits = field(default_factory=RateLimits)
+    payments: str = "yookassa"                 # "yookassa" (RUB) | "stars" (XTR)
+    bot_username: str = ""
+    yookassa_shop_id: str = ""
+    yookassa_secret_key: str = ""
+    yookassa_ip_check: bool = True
+    ipatool_driver: str = "real"               # "real" | "fake"
+    ipatool_bin: str = "ipatool"
+    ipatool_home: str = ""                     # каталог сессий (0700), вне веб-корня
+    auto_publish: bool = False
 
     # Бизнес-константы (не из окружения, но в одном месте)
-    order_payment_ttl: int = 30 * 60          # ожидание оплаты
+    order_payment_ttl: int = 15 * 60          # ожидание оплаты (pay_until)
     access_window: int = 24 * 3600            # окно доступа к данным после оплаты
-    autocomplete_after: int = 24 * 3600       # автозавершение после окончания окна доступа
     twofa_wait_ttl: int = 10 * 60             # сколько продавец может ответить на запрос
     twofa_code_ttl: int = 5 * 60              # сколько покупатель видит код
     twofa_min_interval: int = 60              # не чаще 1 запроса в 60 с
     twofa_max_per_order: int = 5
-    max_pending_orders_per_buyer: int = 5
-    max_offers_per_seller: int = 50
+    max_pending_orders_per_buyer: int = 3
+    max_accounts_per_seller: int = 20
+    login_attempts_per_hour: int = 5
     idempotency_ttl: int = 24 * 3600
+
+    @property
+    def currency(self) -> str:
+        return "XTR" if self.payments == "stars" else "RUB"
 
     @property
     def auth_bot_token(self) -> str:
@@ -122,6 +135,20 @@ class Config:
         static_dir = env.get("MINIAPP_STATIC_DIR", "").strip()
         static_dir = str(Path(static_dir).resolve()) if static_dir else str(_DEFAULT_STATIC)
 
+        payments = env.get("MINIAPP_PAYMENTS", "yookassa").strip().lower() or "yookassa"
+        if payments not in ("yookassa", "stars"):
+            raise ConfigError("MINIAPP_PAYMENTS: yookassa или stars")
+        shop_id = env.get("MINIAPP_YOOKASSA_SHOP_ID", "").strip()
+        secret_key = env.get("MINIAPP_YOOKASSA_SECRET_KEY", "").strip()
+        if payments == "yookassa" and not dev and not (shop_id and secret_key):
+            raise ConfigError("Для MINIAPP_PAYMENTS=yookassa нужны MINIAPP_YOOKASSA_SHOP_ID и MINIAPP_YOOKASSA_SECRET_KEY")
+        driver = env.get("MINIAPP_IPATOOL_DRIVER", "").strip().lower() or ("fake" if dev else "real")
+        if driver not in ("real", "fake"):
+            raise ConfigError("MINIAPP_IPATOOL_DRIVER: real или fake")
+        if driver == "fake" and not dev:
+            raise ConfigError("MINIAPP_IPATOOL_DRIVER=fake допустим только при MINIAPP_DEV=1")
+        ipatool_home = env.get("MINIAPP_IPATOOL_HOME", "").strip() or str(Path(db_path).resolve().parent / "accounts")
+
         return Config(
             bot_token=bot_token,
             data_key=data_key,
@@ -138,6 +165,15 @@ class Config:
             port=_int(env, "MINIAPP_PORT", 8080),
             trust_proxy=_bool(env.get("MINIAPP_TRUST_PROXY", "0")),
             seed_demo=dev and _bool(env.get("MINIAPP_SEED_DEMO", "1")),
+            payments=payments,
+            bot_username=env.get("MINIAPP_BOT_USERNAME", "").strip().lstrip("@"),
+            yookassa_shop_id=shop_id,
+            yookassa_secret_key=secret_key,
+            yookassa_ip_check=_bool(env.get("MINIAPP_YOOKASSA_IP_CHECK", "1")),
+            ipatool_driver=driver,
+            ipatool_bin=env.get("MINIAPP_IPATOOL_BIN", "").strip() or "ipatool",
+            ipatool_home=ipatool_home,
+            auto_publish=_bool(env.get("MINIAPP_AUTO_PUBLISH", "0")),
         )
 
 

@@ -18,7 +18,6 @@ ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 Category = Literal["social", "messenger", "finance", "media", "utilities", "games"]
 Price = Annotated[StrictInt, Field(ge=1, le=100000)]
-Slots = Annotated[StrictInt, Field(ge=1, le=1000)]
 
 
 def clean_text(value: str, *, multiline: bool = False) -> str:
@@ -47,8 +46,30 @@ def _check_id(v: str) -> str:
     return v
 
 
+class DeviceBody(Strict):
+    model: str
+    ios: str
+
+    @field_validator("model")
+    @classmethod
+    def v_model(cls, v: str) -> str:
+        v = clean_text(v)
+        if not 2 <= len(v) <= 40:
+            raise ValueError("модель")
+        return v
+
+    @field_validator("ios")
+    @classmethod
+    def v_ios(cls, v: str) -> str:
+        v = v.strip()
+        if not MIN_IOS_RE.match(v):
+            raise ValueError("версия iOS")
+        return v
+
+
 class CreateOrderBody(Strict):
     offer_id: str
+    device: DeviceBody
 
     v_offer = field_validator("offer_id")(classmethod(lambda cls, v: _check_id(v)))
 
@@ -70,7 +91,7 @@ class SellerApplyBody(Strict):
 def _apple_id(value: str) -> str:
     value = value.strip()
     if len(value) > 254 or not EMAIL_RE.match(value):
-        raise ValueError("Apple ID должен быть e-mail")
+        raise ValueError("Apple ID должен быть почтой")
     return value
 
 
@@ -80,43 +101,32 @@ def _password(value: str) -> str:
     return value
 
 
-def _storefront(value: str) -> str:
-    if not STOREFRONT_RE.match(value):
-        raise ValueError("регион — две заглавные буквы")
-    return value
-
-
-class CreateOfferBody(Strict):
-    app_id: str
-    price_stars: Price
-    storefront: str
+class AccountLoginBody(Strict):
     apple_id: str
-    apple_password: str
-    slots: Slots
+    password: str
 
-    v_app = field_validator("app_id")(classmethod(lambda cls, v: _check_id(v)))  # type: ignore[arg-type]
-    v_sf = field_validator("storefront")(classmethod(lambda cls, v: _storefront(v)))
     v_aid = field_validator("apple_id")(classmethod(lambda cls, v: _apple_id(v)))
-    v_pw = field_validator("apple_password")(classmethod(lambda cls, v: _password(v)))
+    v_pw = field_validator("password")(classmethod(lambda cls, v: _password(v)))
 
 
-class PatchOfferBody(Strict):
-    price_stars: Price | None = None
-    slots: Slots | None = None
-    active: StrictBool | None = None
-    apple_id: str | None = None
-    apple_password: str | None = None
+class AccountPasswordBody(Strict):
+    password: str
 
-    v_aid = field_validator("apple_id")(classmethod(lambda cls, v: v if v is None else _apple_id(v)))
-    v_pw = field_validator("apple_password")(classmethod(lambda cls, v: v if v is None else _password(v)))
+    v_pw = field_validator("password")(classmethod(lambda cls, v: _password(v)))
+
+
+class AccountPatchBody(Strict):
+    enabled: StrictBool
+
+
+class AccountAppUpdateBody(Strict):
+    selling: StrictBool
+    price: Price | None = None
 
     @model_validator(mode="after")
-    def _not_empty(self) -> "PatchOfferBody":
-        if not self.model_fields_set:
-            raise ValueError("нет полей для изменения")
-        for name in self.model_fields_set:
-            if getattr(self, name) is None:
-                raise ValueError(f"поле {name} не может быть null")
+    def _price_required(self) -> "AccountAppUpdateBody":
+        if self.selling and self.price is None:
+            raise ValueError("укажите цену")
         return self
 
 

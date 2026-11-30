@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from . import repo
 from .crypto import Cipher
+from .ipatool import PurchasedApp
 from .timeutil import iso
 
 log = logging.getLogger(__name__)
@@ -34,17 +35,32 @@ CATALOG: list[tuple[str, str, str, str, str, str, str, str]] = [
      "Музыкальный сервис VK: треки, подкасты и рекомендации."),
 ]
 
+# Приложение, которого нет в каталоге: на нём проверяется автодобавление при синхронизации.
+EXTRA_PURCHASE = ("6448311069", "com.openai.chat", "ChatGPT", "OpenAI")
+
+
+def fake_purchases() -> list[PurchasedApp]:
+    """Покупки тестового аккаунта (драйвер fake): весь тестовый каталог + одно новое приложение."""
+    apps = [PurchasedApp(app_store_id=store_id, bundle_id=bundle, title=title, developer=developer,
+                         version="1.0")
+            for _id, title, bundle, store_id, developer, *_ in CATALOG]
+    store_id, bundle, title, developer = EXTRA_PURCHASE
+    apps.append(PurchasedApp(app_store_id=store_id, bundle_id=bundle, title=title, developer=developer,
+                             version="1.0"))
+    return apps
+
+
 # key, user_id, display_name, storefront, about
 DEMO_SELLERS = [
-    ("appbank", 9_000_000_001, "AppBank", "RU", "Устанавливаю банковские и соцсети с 2023 года."),
-    ("istore", 9_000_000_002, "iStore TR", "TR", "Турецкий Apple ID, быстро отвечаю на 2FA."),
+    ("appbank", 9_000_000_001, "AppBank", "RU", "Устанавливаю банки и соцсети с 2023 года."),
+    ("istore", 9_000_000_002, "iStore TR", "TR", "Турецкий Apple ID, быстро присылаю коды."),
     ("fast", 9_000_000_003, "FastInstall", "RU", "Отвечаю на коды за пару минут."),
     ("safe", 9_000_000_004, "SafeInstall", "RU", "Отдельный Apple ID только для установок."),
     ("usa", 9_000_000_005, "US Apps", "US", "Американский регион."),
 ]
 DEMO_BUYER_ID = 9_000_000_100
 
-# app_id → [(seller_key, price_stars, completed_demo_sales)]
+# app_id → [(seller_key, price, completed_demo_sales)]
 DEMO_OFFERS: dict[str, list[tuple[str, int, int]]] = {
     "vk": [("appbank", 149, 14), ("istore", 129, 6), ("fast", 199, 2)],
     "vk-video": [("appbank", 149, 4)],
@@ -72,8 +88,9 @@ def seed_catalog(conn: sqlite3.Connection, now: datetime) -> int:
     return len(CATALOG)
 
 
-def seed_demo(conn: sqlite3.Connection, cipher: Cipher, now: datetime, commission: int) -> bool:
-    """Демо-продавцы, предложения и история продаж. Только для MINIAPP_DEV=1."""
+def seed_demo(conn: sqlite3.Connection, cipher: Cipher, now: datetime, commission: int, currency: str,
+              provider: str) -> bool:
+    """Демо-продавцы, их аккаунты Apple ID, приложения на продаже и история продаж. Только MINIAPP_DEV=1."""
     if conn.execute("SELECT COUNT(*) FROM sellers").fetchone()[0]:
         return False
     ts = iso(now - timedelta(days=60))
@@ -81,46 +98,60 @@ def seed_demo(conn: sqlite3.Connection, cipher: Cipher, now: datetime, commissio
         "INSERT OR IGNORE INTO users (id, first_name, username, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
         (DEMO_BUYER_ID, "Демо-покупатель", "demo_buyer", ts, ts),
     )
-    seller_ids: dict[str, str] = {}
-    for key, user_id, name, _storefront, about in DEMO_SELLERS:
+    accounts: dict[str, tuple[str, str]] = {}
+    for key, user_id, name, storefront, about in DEMO_SELLERS:
         conn.execute(
             "INSERT OR IGNORE INTO users (id, first_name, username, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
             (user_id, name, f"demo_{key}", ts, ts),
         )
         seller_id = f"sel_demo_{key}"
-        seller_ids[key] = seller_id
         conn.execute(
             "INSERT INTO sellers (id, user_id, status, display_name, about, contact, submitted_at, approved_at,"
             " updated_at) VALUES (?, ?, 'approved', ?, ?, ?, ?, ?, ?)",
             (seller_id, user_id, name, about, f"@demo_{key}", ts, ts, ts),
         )
+        account_id = f"acc_demo_{key}"
+        apple_id = f"demo.{key}@icloud.com"
+        conn.execute(
+            "INSERT INTO apple_accounts (id, seller_id, apple_id_hash, apple_id_masked, credentials_enc, "
+            "session_key_enc, name, storefront, login_state, last_sync_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)",
+            (account_id, seller_id, f"demo-{key}", repo.mask_apple_id(apple_id),
+             repo.encrypt_credentials(cipher, account_id, apple_id, f"Demo-{key}-2026"),
+             cipher.encrypt(f"demo-session-{key}", associated_data=account_id + ":session"),
+             name, storefront, ts, ts, ts),
+        )
+        accounts[key] = (seller_id, account_id)
+        for app_id, title, bundle, store_id, developer, *_ in CATALOG:
+            conn.execute(
+                "INSERT INTO account_apps (id, account_id, app_store_id, bundle_id, title, developer, version, app_id,"
+                " present, selling, price, updated_at) VALUES (?, ?, ?, ?, ?, ?, '1.0', ?, 1, 0, NULL, ?)",
+                (f"off_demo_{key}_{app_id}".replace("-", "_"), account_id, store_id, bundle, title, developer,
+                 app_id, ts),
+            )
     storefronts = {key: sf for key, _, _, sf, _ in DEMO_SELLERS}
     counter = 0
     for app_id, offers in DEMO_OFFERS.items():
         for key, price, sales in offers:
-            offer_id = f"off_demo_{app_id}_{key}".replace("-", "_")
-            blob = repo.encrypt_credentials(cipher, offer_id, f"demo.{key}@icloud.com", f"Demo-{key}-2026")
-            conn.execute(
-                "INSERT INTO offers (id, seller_id, app_id, price_stars, storefront, credentials_enc, apple_id_masked,"
-                " slots, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                (offer_id, seller_ids[key], app_id, price, storefronts[key], blob,
-                 repo.mask_apple_id(f"demo.{key}@icloud.com"), sales + 50, ts, ts),
-            )
+            seller_id, account_id = accounts[key]
+            offer_id = f"off_demo_{key}_{app_id}".replace("-", "_")
+            conn.execute("UPDATE account_apps SET selling = 1, price = ? WHERE id = ?", (price, offer_id))
             for n in range(sales):
                 counter += 1
                 paid = now - timedelta(days=counter % 7, hours=n % 12, minutes=counter % 60)
                 paid_iso = iso(paid)
                 conn.execute(
-                    "INSERT INTO orders (id, buyer_id, offer_id, seller_id, app_id, price_stars, commission_percent,"
-                    " storefront, status, created_at, expires_at, paid_at, access_until, revealed, completed_at,"
-                    " telegram_payment_charge_id, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, 1, ?, ?, ?)",
-                    (f"ord_demo_{counter:04d}", DEMO_BUYER_ID, offer_id, seller_ids[key], app_id, price, commission,
-                     storefronts[key], paid_iso, paid_iso, paid_iso, iso(paid + timedelta(days=1)), paid_iso,
-                     f"dev_demo_{counter:04d}", paid_iso),
+                    "INSERT INTO orders (id, buyer_id, offer_id, account_id, seller_id, app_id, price, currency,"
+                    " commission_percent, storefront, device_model, device_ios, status, payment_provider,"
+                    " created_at, pay_until, paid_at, access_until, revealed, completed_at, payment_id, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'iPhone 15', '18.1', 'completed', ?, ?, ?, ?, ?, 1, ?,"
+                    " ?, ?)",
+                    (f"ord_demo_{counter:04d}", DEMO_BUYER_ID, offer_id, account_id, seller_id, app_id, price,
+                     currency, commission, storefronts[key], provider, paid_iso, paid_iso, paid_iso,
+                     iso(paid + timedelta(days=1)), paid_iso, f"dev_demo_{counter:04d}", paid_iso),
                 )
-    # Один спор, чтобы рейтинги отличались и в админке было что разобрать.
-    conn.execute("UPDATE orders SET status = 'disputed', dispute_reason = ? WHERE id = 'ord_demo_0016'",
-                 ("Пароль не подошёл, продавец не ответил на код.",))
-    log.info("seeded demo sellers/offers/orders (%d orders)", counter)
+    # Один возврат, чтобы рейтинги отличались.
+    conn.execute("UPDATE orders SET status = 'refunded', dispute_reason = ? WHERE id = 'ord_demo_0016'",
+                 ("Пароль не подошёл, продавец не прислал код.",))
+    log.info("seeded demo sellers/accounts/orders (%d orders)", counter)
     return True

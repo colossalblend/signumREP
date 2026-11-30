@@ -20,13 +20,16 @@ from .ratelimit import SlidingWindowLimiter
 from .routes import setup_routes
 from .security import (HTML_CSP, MAX_BODY, auth_middleware, error_middleware, guard_middleware, is_api,
                        security_middleware)
-from .telegram_api import TelegramAPI
+from .ipatool import AccountDriver, create_driver
+from .telegram_api import TelegramAPI, TelegramError
+from .yookassa import YooKassa
 from .timeutil import Clock
 
 log = logging.getLogger(__name__)
 
 
-def create_app(cfg: Config, *, telegram: TelegramAPI | None = None, clock: Clock | None = None) -> web.Application:
+def create_app(cfg: Config, *, telegram: TelegramAPI | None = None, clock: Clock | None = None,
+               yookassa: YooKassa | None = None, driver: AccountDriver | None = None) -> web.Application:
     app = web.Application(
         client_max_size=MAX_BODY,
         middlewares=[security_middleware, error_middleware, guard_middleware, auth_middleware,
@@ -39,6 +42,9 @@ def create_app(cfg: Config, *, telegram: TelegramAPI | None = None, clock: Clock
         clock=clock or Clock(),
         telegram=telegram or TelegramAPI(cfg.bot_token, cfg.public_url),
         limiter=SlidingWindowLimiter(),
+        yookassa=yookassa or YooKassa(cfg.yookassa_shop_id, cfg.yookassa_secret_key),
+        driver=driver or create_driver(cfg.ipatool_driver, cfg.ipatool_bin, cfg.ipatool_home),
+        bot_username=cfg.bot_username,
     )
     app[CTX] = context
     setup_routes(app, cfg)
@@ -53,7 +59,17 @@ async def _lifecycle(app: web.Application) -> AsyncIterator[None]:
     now = c.clock.now()
     await c.db.tx(seed.seed_catalog, now)
     if c.cfg.seed_demo:
-        await c.db.tx(seed.seed_demo, c.cipher, now, c.cfg.commission_percent)
+        await c.db.tx(seed.seed_demo, c.cipher, now, c.cfg.commission_percent, c.cfg.currency, c.cfg.payments)
+    if not c.bot_username:
+        try:
+            me = await c.telegram.get_me()
+            c.bot_username = str((me or {}).get("username") or "")
+        except TelegramError as exc:
+            log.warning("getMe failed: %s", exc.description)
+        if not c.bot_username and c.cfg.dev:
+            c.bot_username = "signum_market_dev_bot"
+    if c.cfg.payments == "yookassa" and c.yookassa.is_stub:
+        log.warning("ЮKassa без ключей магазина: ссылки на оплату — заглушки dev://pay/...")
     if c.cfg.dev:
         log.warning("MINIAPP_DEV=1: включены dev-маршруты%s",
                     "; BOT_TOKEN не задан — Telegram API в режиме заглушки" if c.telegram.is_stub else "")
@@ -67,6 +83,7 @@ async def _lifecycle(app: web.Application) -> AsyncIterator[None]:
                 await loop_task
         await c.drain()
         await c.telegram.close()
+        await c.yookassa.close()
         await c.db.close()
 
 

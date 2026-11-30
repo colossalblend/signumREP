@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 MIGRATIONS: list[str] = [
-    # 1 — исходная схема
+    # 1 — исходная схема (ревизия 2 контракта: аккаунты Apple ID, ЮKassa, устройство покупателя)
     """
     CREATE TABLE users (
         id            INTEGER PRIMARY KEY,           -- Telegram user id
@@ -30,6 +30,8 @@ MIGRATIONS: list[str] = [
         username      TEXT,
         photo_url     TEXT,
         language_code TEXT,
+        device_model  TEXT,
+        device_ios    TEXT,
         banned        INTEGER NOT NULL DEFAULT 0,
         ban_note      TEXT,
         created_at    TEXT NOT NULL,
@@ -55,7 +57,7 @@ MIGRATIONS: list[str] = [
         id            TEXT PRIMARY KEY,
         title         TEXT NOT NULL,
         bundle_id     TEXT NOT NULL UNIQUE,
-        app_store_id  TEXT NOT NULL,
+        app_store_id  TEXT NOT NULL UNIQUE,
         developer     TEXT NOT NULL,
         category      TEXT NOT NULL,
         color         TEXT NOT NULL,
@@ -67,37 +69,72 @@ MIGRATIONS: list[str] = [
         updated_at    TEXT NOT NULL
     );
 
-    CREATE TABLE offers (
-        id                  TEXT PRIMARY KEY,
-        seller_id           TEXT NOT NULL REFERENCES sellers(id),
-        app_id              TEXT NOT NULL REFERENCES apps(id),
-        price_stars         INTEGER NOT NULL CHECK (price_stars BETWEEN 1 AND 100000),
-        storefront          TEXT NOT NULL,
-        credentials_enc     BLOB,                   -- AES-GCM({"apple_id","password"}), aad = offer id
-        apple_id_masked     TEXT NOT NULL,
-        slots               INTEGER NOT NULL CHECK (slots BETWEEN 1 AND 1000),
-        active              INTEGER NOT NULL DEFAULT 1,
-        deleted             INTEGER NOT NULL DEFAULT 0,
-        created_at          TEXT NOT NULL,
-        updated_at          TEXT NOT NULL
+    -- Аккаунт Apple ID продавца. Логин и пароль — AES-GCM({"apple_id","password"}), aad = id.
+    CREATE TABLE apple_accounts (
+        id                TEXT PRIMARY KEY,
+        seller_id         TEXT NOT NULL REFERENCES sellers(id),
+        apple_id_hash     TEXT NOT NULL,              -- HMAC от e-mail: защита от повторного добавления
+        apple_id_masked   TEXT NOT NULL,
+        credentials_enc   BLOB,
+        session_key_enc   BLOB,                       -- пароль связки ключей ipatool, aad = id + ':session'
+        name              TEXT,
+        storefront        TEXT NOT NULL DEFAULT 'US',
+        login_state       TEXT NOT NULL CHECK (login_state IN ('ok','needs_code','failed')),
+        error             TEXT,
+        enabled           INTEGER NOT NULL DEFAULT 1,
+        deleted           INTEGER NOT NULL DEFAULT 0,
+        last_sync_at      TEXT,
+        created_at        TEXT NOT NULL,
+        updated_at        TEXT NOT NULL
     );
-    CREATE INDEX offers_app ON offers(app_id);
-    CREATE INDEX offers_seller ON offers(seller_id);
+    CREATE INDEX apple_accounts_seller ON apple_accounts(seller_id);
+    CREATE UNIQUE INDEX apple_accounts_unique ON apple_accounts(apple_id_hash) WHERE deleted = 0;
+
+    -- Приложение из покупок аккаунта. id — это id предложения (Offer.id).
+    CREATE TABLE account_apps (
+        id            TEXT PRIMARY KEY,
+        account_id    TEXT NOT NULL REFERENCES apple_accounts(id),
+        app_store_id  TEXT NOT NULL,
+        bundle_id     TEXT NOT NULL,
+        title         TEXT NOT NULL,
+        developer     TEXT NOT NULL DEFAULT '',
+        icon_url      TEXT,
+        version       TEXT,
+        app_id        TEXT REFERENCES apps(id),
+        present       INTEGER NOT NULL DEFAULT 1,      -- есть в последней синхронизации
+        selling       INTEGER NOT NULL DEFAULT 0,
+        price         INTEGER CHECK (price IS NULL OR price BETWEEN 1 AND 1000000),
+        updated_at    TEXT NOT NULL,
+        UNIQUE (account_id, app_store_id)
+    );
+    CREATE INDEX account_apps_app ON account_apps(app_id);
+
+    CREATE TABLE login_attempts (
+        seller_id     TEXT NOT NULL,
+        at            TEXT NOT NULL
+    );
+    CREATE INDEX login_attempts_seller ON login_attempts(seller_id, at);
 
     CREATE TABLE orders (
         id                          TEXT PRIMARY KEY,
         buyer_id                    INTEGER NOT NULL REFERENCES users(id),
-        offer_id                    TEXT NOT NULL REFERENCES offers(id),
+        offer_id                    TEXT NOT NULL REFERENCES account_apps(id),
+        account_id                  TEXT NOT NULL REFERENCES apple_accounts(id),
         seller_id                   TEXT NOT NULL REFERENCES sellers(id),
         app_id                      TEXT NOT NULL REFERENCES apps(id),
-        price_stars                 INTEGER NOT NULL,
+        price                       INTEGER NOT NULL,
+        currency                    TEXT NOT NULL,
         commission_percent          INTEGER NOT NULL,
         storefront                  TEXT NOT NULL,
+        device_model                TEXT NOT NULL,
+        device_ios                  TEXT NOT NULL,
         status                      TEXT NOT NULL CHECK (status IN
             ('pending_payment','paid','delivered','completed','disputed','refunded','expired')),
-        invoice_link                TEXT,
+        payment_provider            TEXT NOT NULL CHECK (payment_provider IN ('yookassa','stars')),
+        payment_id                  TEXT UNIQUE,     -- id платежа ЮKassa
+        payment_url                 TEXT,
         created_at                  TEXT NOT NULL,
-        expires_at                  TEXT NOT NULL,
+        pay_until                   TEXT NOT NULL,
         paid_at                     TEXT,
         access_until                TEXT,
         revealed                    INTEGER NOT NULL DEFAULT 0,
@@ -112,19 +149,23 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX orders_buyer ON orders(buyer_id, created_at);
     CREATE INDEX orders_seller ON orders(seller_id, created_at);
-    CREATE INDEX orders_offer_status ON orders(offer_id, status);
     CREATE INDEX orders_status ON orders(status);
+    -- Занятость аккаунта: не больше одного активного заказа на аккаунт — гарантия на уровне БД.
+    CREATE UNIQUE INDEX orders_account_lock ON orders(account_id)
+        WHERE status IN ('pending_payment', 'paid', 'delivered', 'disputed');
 
-    -- Платежи, которые не удалось привязать к заказу (для разбора/возврата).
+    -- Платежи, которые не удалось привязать к заказу (возвращаются автоматически).
     CREATE TABLE orphan_payments (
-        telegram_payment_charge_id  TEXT PRIMARY KEY,
-        user_id                     INTEGER NOT NULL,
-        payload                     TEXT,
-        total_amount                INTEGER,
-        currency                    TEXT,
-        reason                      TEXT NOT NULL,
-        refunded                    INTEGER NOT NULL DEFAULT 0,
-        created_at                  TEXT NOT NULL
+        provider      TEXT NOT NULL,
+        payment_ref   TEXT NOT NULL,
+        user_id       INTEGER,
+        order_id      TEXT,
+        amount        INTEGER,
+        currency      TEXT,
+        reason        TEXT NOT NULL,
+        refunded      INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT NOT NULL,
+        PRIMARY KEY (provider, payment_ref)
     );
 
     CREATE TABLE twofa_requests (

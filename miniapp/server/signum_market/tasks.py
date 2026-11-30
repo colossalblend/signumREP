@@ -1,5 +1,5 @@
 """Фоновые задачи: истечение неоплаченных заказов и запросов 2FA, стирание кодов,
-автозавершение заказов, очистка ключей идемпотентности и данных удалённых предложений."""
+автозавершение заказов, очистка ключей идемпотентности."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import logging
 import sqlite3
 from datetime import timedelta
 
-from . import audit, repo
+from . import audit
 from .context import Context
 from .timeutil import iso
 
@@ -17,14 +17,14 @@ log = logging.getLogger(__name__)
 INTERVAL = 15.0
 
 
-def run_maintenance(conn: sqlite3.Connection, c: Context) -> dict[str, int]:
+def run_maintenance(conn: sqlite3.Connection, c: Context, closed: list[tuple[int, str]]) -> dict[str, int]:
     now_dt = c.clock.now()
     now = iso(now_dt)
     result: dict[str, int] = {}
 
-    # 1. Неоплаченные заказы старше 30 минут → expired (слот освобождается автоматически).
+    # 1. Неоплаченные заказы после pay_until → expired (аккаунт освобождается).
     result["orders_expired"] = conn.execute(
-        "UPDATE orders SET status = 'expired', updated_at = ? WHERE status = 'pending_payment' AND expires_at <= ?",
+        "UPDATE orders SET status = 'expired', updated_at = ? WHERE status = 'pending_payment' AND pay_until <= ?",
         (now, now),
     ).rowcount
 
@@ -36,36 +36,33 @@ def run_maintenance(conn: sqlite3.Connection, c: Context) -> dict[str, int]:
     ).rowcount
     conn.execute("UPDATE twofa_requests SET code_enc = NULL WHERE status = 'expired' AND code_enc IS NOT NULL")
 
-    # 3. Оплаченные заказы без подтверждения и спора: автозавершение через сутки после окна доступа.
-    cutoff = iso(now_dt - timedelta(seconds=c.cfg.autocomplete_after))
+    # 3. Оплаченные заказы без спора: по окончании access_until (24 ч) → completed.
     rows = conn.execute(
-        "SELECT id FROM orders WHERE status IN ('paid', 'delivered') AND access_until IS NOT NULL "
-        "AND access_until <= ?", (cutoff,),
+        "SELECT o.id, s.user_id, a.title FROM orders o JOIN sellers s ON s.id = o.seller_id "
+        "JOIN apps a ON a.id = o.app_id WHERE o.status IN ('paid', 'delivered') "
+        "AND o.access_until IS NOT NULL AND o.access_until <= ?", (now,),
     ).fetchall()
     for row in rows:
         conn.execute("UPDATE orders SET status = 'completed', completed_at = ?, updated_at = ? WHERE id = ?",
                      (now, now, row["id"]))
         audit.record(conn, now_dt, None, "order.autocomplete", f"order:{row['id']}")
+        closed.append((row["user_id"], row["title"]))
     result["orders_autocompleted"] = len(rows)
 
-    # 4. Ключи идемпотентности старше 24 ч.
+    # 4. Ключи идемпотентности старше 24 ч, старые попытки входа.
     result["idempotency_purged"] = conn.execute(
         "DELETE FROM idempotency WHERE created_at <= ?",
         (iso(now_dt - timedelta(seconds=c.cfg.idempotency_ttl)),),
     ).rowcount
-
-    # 5. Данные Apple ID удалённых предложений, по которым больше нет открытых заказов.
-    open_statuses = ("pending_payment",) + repo.OPEN_PAID_STATUSES
-    result["credentials_wiped"] = conn.execute(
-        f"UPDATE offers SET credentials_enc = NULL WHERE deleted = 1 AND credentials_enc IS NOT NULL AND id NOT IN "
-        f"(SELECT offer_id FROM orders WHERE status IN ({repo.placeholders(open_statuses)}))",
-        open_statuses,
-    ).rowcount
+    conn.execute("DELETE FROM login_attempts WHERE at <= ?", (iso(now_dt - timedelta(hours=1)),))
     return result
 
 
 async def run_once(c: Context) -> dict[str, int]:
-    result = await c.db.tx(run_maintenance, c)
+    closed: list[tuple[int, str]] = []
+    result = await c.db.tx(run_maintenance, c, closed)
+    for user_id, title in closed:
+        c.spawn(c.telegram.notify(user_id, f"Заказ закрыт: «{title}». Аккаунт снова свободен."))
     c.limiter.purge()
     if any(result.values()):
         log.info("maintenance: %s", result)

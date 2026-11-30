@@ -57,33 +57,33 @@ def compute_hash(fields: dict[str, str], bot_token: str) -> str:
 
 def validate_init_data(init_data: str, bot_token: str, ttl: int, now: datetime) -> InitData:
     if not init_data or len(init_data) > MAX_INIT_DATA_LEN:
-        raise InitDataError("Нет данных авторизации Telegram")
+        raise InitDataError("Откройте Маркет из Telegram")
     try:
         pairs = parse_qsl(init_data, keep_blank_values=True, strict_parsing=True)
     except ValueError as exc:
-        raise InitDataError("Некорректные данные авторизации Telegram") from exc
+        raise InitDataError("Не получилось войти. Откройте Маркет заново") from exc
     fields: dict[str, str] = {}
     for key, value in pairs:
         if key in fields:  # дубли ключей — признак подделки
-            raise InitDataError("Некорректные данные авторизации Telegram")
+            raise InitDataError("Не получилось войти. Откройте Маркет заново")
         fields[key] = value
 
     received = fields.get("hash", "")
     if len(received) != 64:
-        raise InitDataError("Подпись данных Telegram недействительна")
+        raise InitDataError("Не получилось войти. Откройте Маркет заново")
     expected = compute_hash(fields, bot_token)
     if not hmac.compare_digest(expected, received.lower()):
-        raise InitDataError("Подпись данных Telegram недействительна")
+        raise InitDataError("Не получилось войти. Откройте Маркет заново")
 
     try:
         auth_date = int(fields.get("auth_date", ""))
     except ValueError as exc:
-        raise InitDataError("Некорректные данные авторизации Telegram") from exc
+        raise InitDataError("Не получилось войти. Откройте Маркет заново") from exc
     ts = int(now.timestamp())
     if auth_date > ts + FUTURE_SKEW:
-        raise InitDataError("Время авторизации из будущего — проверьте часы устройства")
+        raise InitDataError("Проверьте время на телефоне и откройте Маркет заново")
     if ts - auth_date > ttl:
-        raise InitDataError("Сессия устарела, перезапустите мини-приложение")
+        raise InitDataError("Сессия устарела. Откройте Маркет заново")
 
     user = _parse_user(fields.get("user"))
     return InitData(user=user, auth_date=auth_date, query_id=fields.get("query_id"), raw=fields)
@@ -91,16 +91,16 @@ def validate_init_data(init_data: str, bot_token: str, ttl: int, now: datetime) 
 
 def _parse_user(raw: str | None) -> TelegramUser:
     if not raw:
-        raise InitDataError("В данных Telegram нет пользователя")
+        raise InitDataError("Не получилось войти. Откройте Маркет заново")
     try:
         data = json.loads(raw)
     except ValueError as exc:
-        raise InitDataError("Некорректные данные пользователя Telegram") from exc
+        raise InitDataError("Не получилось войти. Откройте Маркет заново") from exc
     if not isinstance(data, dict):
-        raise InitDataError("Некорректные данные пользователя Telegram")
+        raise InitDataError("Не получилось войти. Откройте Маркет заново")
     uid = data.get("id")
     if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0 or uid >= 2**53:
-        raise InitDataError("Некорректные данные пользователя Telegram")
+        raise InitDataError("Не получилось войти. Откройте Маркет заново")
 
     def text(name: str, limit: int) -> str | None:
         value = data.get(name)
