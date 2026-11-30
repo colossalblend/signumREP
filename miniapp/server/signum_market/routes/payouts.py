@@ -313,12 +313,8 @@ async def admin_details(request: web.Request) -> web.Response:
     return response
 
 
-@routes.post("/admin/payouts/{id}/take")
-async def admin_take(request: web.Request) -> web.Response:
-    admin = require_admin(request)
-    c = ctx(request)
-    payout_id = path_id(request)
-    await read_json(request, _Empty, allow_empty=True)
+async def apply_payout_take(c: Context, admin: sqlite3.Row, payout_id: str) -> dict[str, Any]:
+    """Общая логика «взять в работу» — для HTTP-ручки и для кнопки админа в боте."""
 
     def run(conn: sqlite3.Connection) -> dict[str, Any]:
         now_dt = c.clock.now()
@@ -332,33 +328,17 @@ async def admin_take(request: web.Request) -> web.Response:
 
     data = await c.db.tx(run)
     notifications.payout_event(c, payout_id, "processing", actor_id=admin["id"])
-    return json_response(data)
+    return data
 
 
-@routes.post("/admin/payouts/{id}/paid")
-async def admin_paid(request: web.Request) -> web.Response:
+@routes.post("/admin/payouts/{id}/take")
+async def admin_take(request: web.Request) -> web.Response:
     admin = require_admin(request)
     c = ctx(request)
     payout_id = path_id(request)
-    body = await read_json(request, PayoutPaidBody, allow_empty=True)
-
-    def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], int]:
-        now_dt = c.clock.now()
-        now = iso(now_dt)
-        row = _get_payout(conn, payout_id)
-        if row["status"] not in payouts.OPEN_STATUSES:
-            raise conflict("Эта заявка уже закрыта", "invalid_transition")
-        conn.execute("UPDATE payouts SET status = 'paid', processed_at = ?, processed_by = ?, tx_ref = ?, "
-                     "note = ?, updated_at = ? WHERE id = ?",
-                     (now, admin["id"], body.tx_ref, body.note, now, payout_id))
-        audit.record(conn, now_dt, admin, "payout.paid", f"payout:{payout_id}",
-                     payouts.money_text(row["amount"], row["currency"]))
-        seller = repo.get_seller(conn, row["seller_id"])
-        return _admin_one(conn, payout_id), seller["user_id"]
-
-    item, _seller_user = await c.db.tx(run)
-    notifications.payout_event(c, payout_id, "paid", actor_id=admin["id"])
-    return json_response(item)
+    await read_json(request, _Empty, allow_empty=True)
+    data = await apply_payout_take(c, admin, payout_id)
+    return json_response(data)
 
 
 @routes.post("/admin/payouts/{id}/reject")

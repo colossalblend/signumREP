@@ -125,18 +125,14 @@ SELLER_TRANSITIONS = {
 }
 
 
-@routes.post("/admin/sellers/{id}/{action}")
-async def seller_action(request: web.Request) -> web.Response:
-    admin = require_admin(request)
-    c = ctx(request)
-    seller_id = path_id(request)
-    action = request.match_info["action"]
+async def apply_seller_action(c: Context, admin: sqlite3.Row, seller_id: str, action: str,
+                              note: str | None) -> dict[str, Any]:
+    """Общая логика approve/reject/suspend/restore — для HTTP-ручки и для кнопок админа в боте."""
     if action not in SELLER_TRANSITIONS:
         raise not_found()
-    body = await read_json(request, NoteBody, allow_empty=True)
     allowed_from, target, _message = SELLER_TRANSITIONS[action]
 
-    def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], int]:
+    def run(conn: sqlite3.Connection) -> dict[str, Any]:
         now_dt = c.clock.now()
         now = iso(now_dt)
         seller = repo.get_seller(conn, seller_id)
@@ -147,13 +143,26 @@ async def seller_action(request: web.Request) -> web.Response:
         conn.execute(
             "UPDATE sellers SET status = ?, note = ?, updated_at = ?, "
             "approved_at = CASE WHEN ? = 'approved' THEN COALESCE(approved_at, ?) ELSE approved_at END WHERE id = ?",
-            (target, body.note or None, now, target, now, seller_id),
+            (target, note or None, now, target, now, seller_id),
         )
-        audit.record(conn, now_dt, admin, f"seller.{action}", f"seller:{seller_id}", body.note or None)
-        return admin_sellers_json(conn, [repo.get_seller(conn, seller_id)])[0], seller["user_id"]
+        audit.record(conn, now_dt, admin, f"seller.{action}", f"seller:{seller_id}", note or None)
+        return admin_sellers_json(conn, [repo.get_seller(conn, seller_id)])[0]
 
-    data, _user_id = await c.db.tx(run)
-    notifications.seller_event(c, seller_id, action, actor_id=admin["id"], note=body.note or None)
+    data = await c.db.tx(run)
+    notifications.seller_event(c, seller_id, action, actor_id=admin["id"], note=note or None)
+    return data
+
+
+@routes.post("/admin/sellers/{id}/{action}")
+async def seller_action(request: web.Request) -> web.Response:
+    admin = require_admin(request)
+    c = ctx(request)
+    seller_id = path_id(request)
+    action = request.match_info["action"]
+    if action not in SELLER_TRANSITIONS:
+        raise not_found()
+    body = await read_json(request, NoteBody, allow_empty=True)
+    data = await apply_seller_action(c, admin, seller_id, action, body.note)
     return json_response(data)
 
 
