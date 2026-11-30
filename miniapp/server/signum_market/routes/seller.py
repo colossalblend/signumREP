@@ -13,7 +13,7 @@ from typing import Any
 
 from aiohttp import web
 
-from .. import audit, repo
+from .. import audit, payouts, repo
 from ..context import Context, ctx, current_user, json_response, path_id, rate_bucket, read_json
 from ..crypto import DecryptError
 from ..errors import ApiError, conflict, forbidden, not_found, rate_limited, validation
@@ -95,16 +95,7 @@ async def dashboard(request: web.Request) -> web.Response:
         now_dt = c.clock.now()
         sid = seller["id"]
         stats = repo.seller_stats(conn, [sid])
-        balance = pending = 0
-        for row in conn.execute(
-            "SELECT status, price, commission_percent FROM orders WHERE seller_id = ? "
-            "AND status IN ('completed', 'paid', 'delivered', 'disputed')", (sid,)
-        ):
-            net = repo.net_amount(row["price"], row["commission_percent"])
-            if row["status"] == "completed":
-                balance += net
-            else:
-                pending += net
+        money = payouts.balance(conn, sid)
         start = day_start(now_dt) - timedelta(days=6)
         days = [0] * 7
         for row in conn.execute(
@@ -129,8 +120,10 @@ async def dashboard(request: web.Request) -> web.Response:
         return {
             "seller": repo.seller_public(seller, stats),
             "currency": c.cfg.currency,
-            "balance": balance,
-            "pending_balance": pending,
+            "balance": money.available,
+            "pending_balance": money.pending,
+            "payout_reserved": money.reserved,
+            "withdrawn_total": money.withdrawn,
             "commission_percent": c.cfg.commission_percent,
             "sales_today": days[6],
             "sales_7d": days,

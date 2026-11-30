@@ -205,6 +205,46 @@ MIGRATIONS: list[str] = [
         details       TEXT
     );
     """,
+    # 2 — вывод средств продавцов: заявки и сохранённые реквизиты
+    """
+    -- Реквизиты сохраняются только зашифрованными: AES-GCM(JSON), aad = id записи.
+    CREATE TABLE payout_destinations (
+        id            TEXT PRIMARY KEY,
+        seller_id     TEXT NOT NULL REFERENCES sellers(id),
+        method        TEXT NOT NULL CHECK (method IN ('card','sbp','crypto')),
+        dest_hash     TEXT NOT NULL,              -- HMAC нормализованных реквизитов (подключ ключа данных)
+        details_enc   BLOB NOT NULL,
+        label         TEXT NOT NULL,
+        created_at    TEXT NOT NULL,
+        last_used_at  TEXT NOT NULL,
+        deleted       INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX payout_destinations_seller ON payout_destinations(seller_id, deleted, last_used_at);
+    CREATE UNIQUE INDEX payout_destinations_unique ON payout_destinations(seller_id, dest_hash) WHERE deleted = 0;
+
+    CREATE TABLE payouts (
+        id                    TEXT PRIMARY KEY,
+        seller_id             TEXT NOT NULL REFERENCES sellers(id),
+        method                TEXT NOT NULL CHECK (method IN ('card','sbp','crypto')),
+        amount                INTEGER NOT NULL CHECK (amount > 0),
+        currency              TEXT NOT NULL,
+        status                TEXT NOT NULL CHECK (status IN ('pending','processing','paid','rejected','cancelled')),
+        details_enc           BLOB NOT NULL,
+        destination_label     TEXT NOT NULL,
+        bank_id               TEXT,
+        bank_name             TEXT,
+        network               TEXT,
+        saved_destination_id  TEXT REFERENCES payout_destinations(id),
+        created_at            TEXT NOT NULL,
+        updated_at            TEXT NOT NULL,
+        processed_at          TEXT,
+        processed_by          INTEGER,
+        note                  TEXT,
+        tx_ref                TEXT
+    );
+    CREATE INDEX payouts_seller ON payouts(seller_id, created_at);
+    CREATE INDEX payouts_status ON payouts(status, created_at);
+    """,
 ]
 
 

@@ -44,6 +44,9 @@ async def stats(request: web.Request) -> web.Response:
             index = days_between(start, parse(row["paid_at"]))
             if 0 <= index < 7:
                 revenue_7d[index] += row["price"]
+        open_payouts = conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total FROM payouts "
+            "WHERE status IN ('pending', 'processing')").fetchone()
         return {
             "currency": c.cfg.currency,
             "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
@@ -58,6 +61,8 @@ async def stats(request: web.Request) -> web.Response:
             "revenue": conn.execute(
                 f"SELECT COALESCE(SUM(price), 0) FROM orders WHERE status IN ({ph})", paid).fetchone()[0],
             "revenue_7d": revenue_7d,
+            "payouts_pending": open_payouts["n"],
+            "payouts_pending_sum": open_payouts["total"],
         }
 
     return json_response(await c.db.tx(load))

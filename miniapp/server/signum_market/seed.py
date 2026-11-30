@@ -155,3 +155,45 @@ def seed_demo(conn: sqlite3.Connection, cipher: Cipher, now: datetime, commissio
                  ("Пароль не подошёл, продавец не прислал код.",))
     log.info("seeded demo sellers/accounts/orders (%d orders)", counter)
     return True
+
+
+# seller_key, method, amount, status, days_ago, destination, note, tx_ref
+DEMO_PAYOUTS: list[tuple[str, int, str, int, dict[str, str], str | None, str | None]] = [
+    ("appbank", 1000, "paid", 5, {"method": "card", "number": "4242424242424242", "holder": "IVAN PETROV"},
+     None, "SBP-20261125-0042"),
+    ("appbank", 800, "pending", 0, {"method": "sbp", "phone": "+79161234567", "bank_id": "100000000111",
+                                    "recipient": "Иван Петров"}, None, None),
+    ("fast", 500, "processing", 1, {"method": "crypto", "network": "USDT_TRC20",
+                                    "address": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"}, None, None),
+    ("istore", 600, "rejected", 3, {"method": "crypto", "network": "TON",
+                                    "address": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N"},
+     "Кошелёк не принимает перевод, укажите другой адрес", None),
+]
+
+
+def seed_payouts(conn: sqlite3.Connection, cipher: Cipher, now: datetime, currency: str) -> int:
+    """Демо-заявки на вывод в разных статусах (MINIAPP_DEV=1). Только если заявок ещё нет."""
+    from . import payouts, sbp_banks
+    from .payout_validation import label_for
+
+    if conn.execute("SELECT COUNT(*) FROM payouts").fetchone()[0]:
+        return 0
+    if not conn.execute("SELECT 1 FROM sellers WHERE id = 'sel_demo_appbank'").fetchone():
+        return 0
+    for index, (key, amount, status, days_ago, dest, note, tx_ref) in enumerate(DEMO_PAYOUTS):
+        dest = dict(dest)
+        if dest["method"] == "sbp":
+            dest["bank_name"] = (sbp_banks.get(dest["bank_id"]) or {"name": "Банк"})["name"]
+        payout_id = f"pay_demo_{index + 1:02d}"
+        created = now - timedelta(days=days_ago, hours=index)
+        processed = iso(created + timedelta(hours=2)) if status in ("paid", "rejected") else None
+        conn.execute(
+            "INSERT INTO payouts (id, seller_id, method, amount, currency, status, details_enc, destination_label,"
+            " bank_id, bank_name, network, created_at, updated_at, processed_at, note, tx_ref)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (payout_id, f"sel_demo_{key}", dest["method"], amount, currency, status,
+             payouts.encrypt_destination(cipher, payout_id, dest), label_for(dest), dest.get("bank_id"),
+             dest.get("bank_name"), dest.get("network"), iso(created), iso(created), processed, note, tx_ref),
+        )
+    log.info("seeded demo payouts: %d", len(DEMO_PAYOUTS))
+    return len(DEMO_PAYOUTS)

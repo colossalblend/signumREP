@@ -65,6 +65,7 @@ class RateLimits:
     twofa: RateLimit = RateLimit(10, 60)
     accounts: RateLimit = RateLimit(20, 60)
     auth_fail: RateLimit = RateLimit(30, 60)
+    payout_details: RateLimit = RateLimit(60, 3600)   # раскрытие реквизитов выплат админом
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,8 @@ class Config:
     ipatool_bin: str = "ipatool"
     ipatool_home: str = ""                     # каталог сессий (0700), вне веб-корня
     auto_publish: bool = False
+    payout_min: int = 500                     # минимальная сумма заявки на вывод
+    payout_max_pending: int = 3               # заявок pending/processing одновременно на продавца
 
     # Бизнес-константы (не из окружения, но в одном месте)
     order_payment_ttl: int = 15 * 60          # ожидание оплаты (pay_until)
@@ -107,6 +110,8 @@ class Config:
     max_pending_orders_per_buyer: int = 3
     max_accounts_per_seller: int = 20
     login_attempts_per_hour: int = 5
+    payouts_per_hour: int = 5                 # новых заявок на вывод в час на продавца
+    max_payout_destinations: int = 20         # сохранённых реквизитов на продавца
     idempotency_ttl: int = 24 * 3600
 
     @property
@@ -186,6 +191,13 @@ class Config:
             if Path(value).resolve().is_relative_to(static_root):
                 raise ConfigError(f"{name} не может лежать внутри каталога статики ({static_root})")
 
+        payout_min = _int(env, "MINIAPP_PAYOUT_MIN", 500)
+        if not 1 <= payout_min <= 10_000_000:
+            raise ConfigError("MINIAPP_PAYOUT_MIN должен быть от 1 до 10000000")
+        payout_max_pending = _int(env, "MINIAPP_PAYOUT_MAX_PENDING", 3)
+        if not 1 <= payout_max_pending <= 100:
+            raise ConfigError("MINIAPP_PAYOUT_MAX_PENDING должен быть от 1 до 100")
+
         if dev:
             _check_dev_mode(env, bot_token, secret_key)
 
@@ -215,6 +227,8 @@ class Config:
             ipatool_bin=env.get("MINIAPP_IPATOOL_BIN", "").strip() or "ipatool",
             ipatool_home=ipatool_home,
             auto_publish=_bool(env.get("MINIAPP_AUTO_PUBLISH", "0")),
+            payout_min=payout_min,
+            payout_max_pending=payout_max_pending,
         )
 
 

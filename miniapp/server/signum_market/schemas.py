@@ -232,3 +232,54 @@ class PatchAppBody(_AppFields):
             if name != "icon_url" and getattr(self, name) is None:
                 raise ValueError(f"поле {name} не может быть null")
         return self
+
+
+# ── вывод средств ───────────────────────────────────────────────────────────
+# Поля реквизитов здесь только по типу: содержательная проверка (Луна, контрольные суммы адресов,
+# справочник банков) — в payout_validation, с понятными текстами ошибок.
+
+class PayoutCardIn(Strict):
+    number: str = Field(max_length=40)
+    holder: str | None = Field(default=None, max_length=100)
+
+
+class PayoutSbpIn(Strict):
+    phone: str = Field(max_length=32)
+    bank_id: str = Field(max_length=32)
+    recipient: str = Field(max_length=120)
+
+
+class PayoutCryptoIn(Strict):
+    network: str = Field(max_length=16)
+    address: str = Field(max_length=120)
+    memo: str | None = Field(default=None, max_length=200)
+
+
+class CreatePayoutBody(Strict):
+    method: Literal["card", "sbp", "crypto"]
+    amount: StrictInt
+    saved_destination_id: str | None = None
+    card: PayoutCardIn | None = None
+    sbp: PayoutSbpIn | None = None
+    crypto: PayoutCryptoIn | None = None
+    save: StrictBool | None = None
+
+    @field_validator("saved_destination_id")
+    @classmethod
+    def v_saved(cls, v: str | None) -> str | None:
+        return None if v is None else _check_id(v)
+
+
+class PayoutPaidBody(Strict):
+    tx_ref: str | None = None
+    note: str | None = None
+
+    v_tx_ref = field_validator("tx_ref")(classmethod(
+        lambda cls, v: None if v is None or not v.strip() else _text(1, 200)(cls, v)))
+    v_note = field_validator("note")(classmethod(
+        lambda cls, v: None if v is None or not v.strip() else _text(1, 300, multiline=True)(cls, v)))
+
+
+class PayoutRejectBody(Strict):
+    note: str
+    v_note = field_validator("note")(classmethod(_text(3, 300, multiline=True)))

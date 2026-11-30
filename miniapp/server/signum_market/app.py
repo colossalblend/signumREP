@@ -60,6 +60,7 @@ async def _lifecycle(app: web.Application) -> AsyncIterator[None]:
     await c.db.tx(seed.seed_catalog, now)
     if c.cfg.seed_demo:
         await c.db.tx(seed.seed_demo, c.cipher, now, c.cfg.commission_percent, c.cfg.currency, c.cfg.payments)
+        await c.db.tx(seed.seed_payouts, c.cipher, now, c.cfg.currency)
     if not c.bot_username:
         try:
             me = await c.telegram.get_me()

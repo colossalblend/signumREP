@@ -10,6 +10,8 @@
   * данные Apple ID (credentials_enc, aad = id аккаунта) и пароль связки ключей ipatool
     (session_key_enc, aad = id + ":session") перешифровываются новым ключом;
   * apple_id_hash пересчитывается (HMAC на подключе нового ключа);
+  * реквизиты выплат (payouts.details_enc, aad = id заявки; payout_destinations.details_enc,
+    aad = id реквизитов) перешифровываются, dest_hash пересчитывается;
   * коды 2FA не переносятся — стираются (живут минуты);
   * сессии ipatool на диске не трогаются (их пароль связки ключей не меняется).
 Псевдонимы покупателей («Покупатель #ab12») после смены ключа станут другими — это ожидаемо.
@@ -24,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from signum_market import repo  # noqa: E402
+from signum_market import payouts, repo  # noqa: E402
 from signum_market.config import ConfigError, parse_data_key  # noqa: E402
 from signum_market.crypto import Cipher  # noqa: E402
 
@@ -38,7 +40,7 @@ def apple_id_hash(cipher: Cipher, apple_id: str) -> str:
 
 def rotate(conn: sqlite3.Connection, old: Cipher, new: Cipher) -> dict[str, int]:
     """Перешифровать всё внутри уже открытой транзакции. Исключение — если старый ключ не подходит."""
-    stats = {"accounts": 0, "twofa_wiped": 0}
+    stats = {"accounts": 0, "twofa_wiped": 0, "payouts": 0}
     rows = conn.execute("SELECT id, credentials_enc, session_key_enc FROM apple_accounts "
                         "WHERE credentials_enc IS NOT NULL").fetchall()
     for row in rows:
@@ -51,6 +53,16 @@ def rotate(conn: sqlite3.Connection, old: Cipher, new: Cipher) -> dict[str, int]
              new.encrypt(session, associated_data=account_id + ":session") if session is not None else None,
              apple_id_hash(new, apple_id), account_id))
         stats["accounts"] += 1
+    for pid, blob in conn.execute("SELECT id, details_enc FROM payouts").fetchall():
+        dest = payouts.decrypt_destination(old, pid, blob)
+        conn.execute("UPDATE payouts SET details_enc = ? WHERE id = ?",
+                     (payouts.encrypt_destination(new, pid, dest), pid))
+        stats["payouts"] += 1
+    for did, blob in conn.execute("SELECT id, details_enc FROM payout_destinations WHERE deleted = 0").fetchall():
+        dest = payouts.decrypt_destination(old, did, blob)
+        conn.execute("UPDATE payout_destinations SET details_enc = ?, dest_hash = ? WHERE id = ?",
+                     (payouts.encrypt_destination(new, did, dest), payouts.destination_hash(new, dest), did))
+        stats["payouts"] += 1
     stats["twofa_wiped"] = conn.execute(
         "UPDATE twofa_requests SET status = 'expired', code_enc = NULL WHERE code_enc IS NOT NULL").rowcount
     return stats
@@ -80,7 +92,8 @@ def main() -> int:
         return 1
     conn.execute("COMMIT")
     conn.close()
-    print(f"Готово: аккаунтов перешифровано {stats['accounts']}, кодов 2FA стёрто {stats['twofa_wiped']}. "
+    print(f"Готово: аккаунтов перешифровано {stats['accounts']}, кодов 2FA стёрто {stats['twofa_wiped']}, "
+          f"реквизитов выплат перешифровано {stats['payouts']}. "
           "Запустите сервис с новым MINIAPP_DATA_KEY и уничтожьте старый ключ.")
     return 0
 
