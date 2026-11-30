@@ -104,7 +104,8 @@
     0 10px 22px -10px color-mix(in srgb, var(--tangerine) 80%, transparent);
 }
 
-/* Глянец: верхняя полуэллиптическая «линза». */
+/* Глянец: верхняя полуэллиптическая «линза». Градиент без резкого второго стопа —
+   чтобы нижний край линзы не читался как жёсткий шов на кнопке. */
 .btn--primary::before {
   content: "";
   position: absolute;
@@ -114,22 +115,23 @@
   top: 2px;
   height: 46%;
   border-radius: var(--r-pill) var(--r-pill) 40% 40% / var(--r-pill) var(--r-pill) 100% 100%;
-  background: linear-gradient(180deg, rgb(255 250 240 / 0.62), rgb(255 250 240 / 0.04));
+  background: linear-gradient(180deg, rgb(255 250 240 / 0.55) 0%, rgb(255 250 240 / 0.16) 65%, rgb(255 250 240 / 0) 100%);
   pointer-events: none;
 }
 
-/* Капли сока справа — маленькая характерная деталь. */
+/* Капли сока справа — маленькая характерная деталь, но тише, чтобы не читалась как пятно. */
 .btn--primary::after {
   content: "";
   position: absolute;
   z-index: -1;
   right: 14%;
   bottom: 22%;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
-  background: rgb(255 248 236 / 0.5);
-  box-shadow: 9px -6px 0 -1.5px rgb(255 248 236 / 0.32);
+  background: rgb(255 248 236 / 0.38);
+  box-shadow: 9px -6px 0 -1.5px rgb(255 248 236 / 0.22);
+  filter: blur(0.3px);
   pointer-events: none;
 }
 
