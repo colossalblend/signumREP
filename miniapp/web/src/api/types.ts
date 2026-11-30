@@ -225,8 +225,10 @@ export interface SellerOrder {
 export interface SellerDashboard {
   seller: SellerPublic;
   currency: Currency;
-  balance: number;              // завершённые продажи минус комиссия
+  balance: number;              // доступно к выводу: завершённые продажи минус комиссия, минус выведенное и зарезервированное заявками
   pending_balance: number;      // оплачено, но не завершено
+  payout_reserved: number;      // в заявках на вывод (pending/processing)
+  withdrawn_total: number;      // уже выплачено
   commission_percent: number;
   sales_today: number;
   sales_7d: number[];           // 7 значений, от старого к новому
@@ -250,6 +252,8 @@ export interface AdminStats {
   disputes_open: number;
   revenue: number;
   revenue_7d: number[];
+  payouts_pending: number;      // заявок на вывод ждут обработки (pending + processing)
+  payouts_pending_sum: number;
 }
 
 export interface AdminSeller {
@@ -317,4 +321,85 @@ export interface CatalogResponse {
 export interface DeviceCatalog {
   models: string[];        // от новых к старым
   ios_versions: string[];  // от новых к старым
+}
+
+// ───────────── Вывод средств продавца ─────────────
+
+export type PayoutMethod = "card" | "sbp" | "crypto";
+export type CryptoNetwork = "USDT_TRC20" | "USDT_TON" | "TON" | "BTC";
+export type PayoutStatus = "pending" | "processing" | "paid" | "rejected" | "cancelled";
+
+/** Банк — участник СБП (справочник НСПК). id — 12 цифр, идентификатор участника СБП. */
+export interface SbpBank {
+  id: string;
+  name: string;
+  aliases?: string[];   // прежние названия — для поиска
+}
+
+/** Сохранённые реквизиты (полные хранятся зашифрованно, наружу — только маска). */
+export interface SavedPayoutDestination {
+  id: string;
+  method: PayoutMethod;
+  label: string;        // «Карта •••• 4242», «СБП · Сбербанк · +7 ••• ••-12-34», «USDT TRC-20 · TQ3h…x9F2»
+  last_used_at: ISODate;
+}
+
+export interface PayoutOptions {
+  currency: Currency;
+  available: number;            // = SellerDashboard.balance
+  min_amount: number;
+  max_pending: number;          // сколько заявок может одновременно ждать
+  sbp_banks: SbpBank[];
+  sbp_banks_updated_at: ISODate;
+  crypto_networks: { id: CryptoNetwork; label: string; hint: string }[];
+  saved: SavedPayoutDestination[];
+}
+
+export interface CreatePayoutRequest {
+  method: PayoutMethod;
+  amount: number;
+  /** Либо сохранённые реквизиты… */
+  saved_destination_id?: string;
+  /** …либо новые (ровно одно поле под выбранный метод). */
+  card?: { number: string; holder?: string };
+  sbp?: { phone: string; bank_id: string; recipient: string };
+  crypto?: { network: CryptoNetwork; address: string; memo?: string };
+  /** Запомнить новые реквизиты (по умолчанию true). */
+  save?: boolean;
+}
+
+export interface PayoutRequest {
+  id: string;
+  method: PayoutMethod;
+  amount: number;
+  currency: Currency;
+  status: PayoutStatus;
+  destination_label: string;    // маска, как в SavedPayoutDestination.label
+  bank_name?: string;           // для СБП
+  network?: CryptoNetwork;      // для крипты
+  created_at: ISODate;
+  processed_at?: ISODate;
+  note?: string;                // комментарий админа (причина отказа и т.п.)
+  tx_ref?: string;              // номер операции / хеш транзакции после выплаты
+}
+
+export interface AdminPayout extends PayoutRequest {
+  seller: { id: string; display_name: string };
+  user: User;
+  seller_available: number;     // сколько ещё доступно у продавца — для контекста
+}
+
+/** Полные реквизиты — только админу, по отдельному запросу, с записью в журнал. */
+export interface PayoutDetails {
+  payout_id: string;
+  method: PayoutMethod;
+  card_number?: string;
+  card_holder?: string;
+  sbp_phone?: string;           // +7XXXXXXXXXX
+  sbp_bank_id?: string;
+  sbp_bank_name?: string;
+  sbp_recipient?: string;
+  crypto_network?: CryptoNetwork;
+  crypto_address?: string;
+  crypto_memo?: string;
 }

@@ -149,6 +149,44 @@ pending_payment ─(оплата)→ paid ─(показал данные)→ de
 | POST | `/admin/users/{id}/{ban\|unban}` | `{note?}` | `AdminUser` |
 | GET | `/admin/audit?limit=100` | — | `{items: AuditEntry[]}` |
 
+### Вывод средств (продавец → админ)
+
+Продавец выводит доступный баланс на **карту**, по **СБП** (телефон + банк из справочника —
+**выбор банка обязателен**) или в **крипту** (USDT TRC-20, USDT TON, TON, BTC).
+
+| Метод | Путь | Тело | Ответ |
+|---|---|---|---|
+| GET | `/seller/payouts/options` | — | `PayoutOptions` |
+| GET | `/seller/payouts` | — | `{items: PayoutRequest[]}` |
+| POST | `/seller/payouts` | `CreatePayoutRequest` | `PayoutRequest` |
+| POST | `/seller/payouts/{id}/cancel` | — | `PayoutRequest` (только `pending`) |
+| DELETE | `/seller/payouts/saved/{id}` | — | `{ok: true}` |
+| GET | `/admin/payouts?status=` | — | `{items: AdminPayout[]}` |
+| POST | `/admin/payouts/{id}/details` | — | `PayoutDetails` (полные реквизиты, `no-store`, запись в журнал) |
+| POST | `/admin/payouts/{id}/take` | — | `AdminPayout` (`pending → processing`) |
+| POST | `/admin/payouts/{id}/paid` | `{tx_ref?, note?}` | `AdminPayout` (`→ paid`) |
+| POST | `/admin/payouts/{id}/reject` | `{note}` (3–300) | `AdminPayout` (`→ rejected`, деньги возвращаются в доступный баланс) |
+
+Правила:
+* `available = (завершённые продажи − комиссия) − выплачено − зарезервировано заявками pending/processing`.
+  Создание заявки атомарно (транзакция `BEGIN IMMEDIATE`) проверяет `amount ≤ available` и резервирует
+  сумму; две параллельные заявки не могут потратить одни и те же деньги (`409 insufficient_balance`).
+* `amount` — целое, `min_amount ≤ amount ≤ available` (`MINIAPP_PAYOUT_MIN`, по умолчанию 500),
+  не больше `max_pending` (по умолчанию 3) ожидающих заявок на продавца.
+* Остановленный продавец и заблокированный пользователь заявки создавать не могут.
+* Карта: 16–19 цифр, проверка Луна; пробелы/дефисы допускаются на входе. Владелец — необязательно, до 60 символов.
+* СБП: телефон РФ → нормализуется в `+7XXXXXXXXXX`; `bank_id` обязан быть из справочника
+  `server/signum_market/sbp_banks.json` (участники СБП по справочнику НСПК); получатель (ФИО) 2–80 символов.
+* Крипта: адрес проверяется по сети с контрольной суммой — TRC-20: base58check, начинается с `T`, 34 символа;
+  TON / USDT TON: user-friendly адрес 48 символов base64url с CRC16 (или raw `0:<64 hex>`), `memo` до 120 символов;
+  BTC: bech32/bech32m `bc1…` или base58check `1…`/`3…`.
+* Реквизиты шифруются AES-GCM (AAD = id заявки / id сохранённых реквизитов). Продавцу и в списках админа —
+  только маска. Полные — только `POST /admin/payouts/{id}/details`, каждое открытие в журнал.
+  В журнал, логи и сообщения бота реквизиты не попадают.
+* Бот: админам — «Новая заявка на вывод: <сумма>, <метод>» с кнопкой в админку `#/admin/payouts`;
+  продавцу — «Выплата отправлена» / «Заявка на вывод отклонена: <причина>».
+* Справочник банков обновляется скриптом `server/tools/update_sbp_banks.py`.
+
 ### Бот и платежи
 | Метод | Путь | Назначение |
 |---|---|---|
