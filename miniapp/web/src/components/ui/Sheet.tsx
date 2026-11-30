@@ -36,12 +36,17 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, dismis
 
   useBackButton(open && dismissible ? onClose : null);
 
+  // Последний onClose в ref: эффект фокуса не перезапускается при каждом
+  // рендере родителя (иначе фокус уходил с полей внутри шторки).
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
     restoreRef.current = document.activeElement as HTMLElement | null;
     const t = window.setTimeout(() => panelRef.current?.focus({ preventScroll: true }), 60);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && dismissible) onClose();
+      if (e.key === "Escape" && dismissible) onCloseRef.current();
     };
     document.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
@@ -52,7 +57,7 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, dismis
       document.body.style.overflow = prevOverflow;
       restoreRef.current?.focus?.({ preventScroll: true });
     };
-  }, [open, dismissible, onClose]);
+  }, [open, dismissible]);
 
   return createPortal(
     <AnimatePresence>
