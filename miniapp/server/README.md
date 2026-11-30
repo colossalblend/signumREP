@@ -41,7 +41,8 @@ curl -H "Authorization: tma $INIT" -H 'Content-Type: application/json' \
 * драйвер ipatool по умолчанию `fake`: код всегда `123456`, пароль `wrong` — неверный, покупки — тестовый
   каталог плюс одно приложение, которого нет в каталоге (проверка автодобавления);
 * при пустой базе создаются демо-продавцы (AppBank, iStore TR, FastInstall, SafeInstall, US Apps) — у каждого
-  по одному аккаунту Apple ID с приложениями на продаже и историей продаж (`MINIAPP_SEED_DEMO=0` — отключить);
+  по одному аккаунту Apple ID с приложениями на продаже и историей продаж, плюс заявки на вывод в разных
+  статусах (`pending`, `processing`, `paid`, `rejected`) (`MINIAPP_SEED_DEMO=0` — отключить);
 * без `MINIAPP_DATA_KEY` используется фиксированный небезопасный ключ (предупреждение в логе).
 
 Каталог (ВКонтакте, VK Видео, Т-Банк, СберБанк Онлайн, Альфа-Банк, ВТБ Онлайн, Happ, MAX, VK Музыка —
@@ -67,6 +68,8 @@ curl -H "Authorization: tma $INIT" -H 'Content-Type: application/json' \
 | `MINIAPP_IPATOOL_HOME` | `<каталог БД>/accounts` | Каталог сессий: по подкаталогу 0700 на аккаунт. Вне веб-корня. |
 | `MINIAPP_AUTO_PUBLISH` | `0` | `1` — новые приложения из покупок продавцов сразу видны в каталоге. |
 | `MINIAPP_COMMISSION_PERCENT` | `10` | Комиссия площадки (0–100). Фиксируется в заказе при создании. |
+| `MINIAPP_PAYOUT_MIN` | `500` | Минимальная сумма заявки на вывод (в валюте магазина). |
+| `MINIAPP_PAYOUT_MAX_PENDING` | `3` | Сколько заявок на вывод (`pending` + `processing`) может одновременно ждать у продавца. |
 | `MINIAPP_DEV` | `0` | Режим разработки (см. выше). В проде — только `0`. |
 | `MINIAPP_SEED_DEMO` | `1` | При `MINIAPP_DEV=1`: создавать демо-продавцов. |
 | `MINIAPP_ALLOWED_ORIGIN` | пусто | Единственный origin для CORS. Если web и API на одном домене — не нужен. |
@@ -173,9 +176,51 @@ curl -s "https://api.telegram.org/bot$BOT_TOKEN/getWebhookInfo"
 | Рейтинг | `(5·completed + 1·(disputed+refunded) + 4.0·5) / (completed + disputed + refunded + 5)`, одна цифра после запятой. Новый продавец — 4.0. |
 | `verified` | Продавец одобрен, ≥ 10 завершённых продаж и рейтинг ≥ 4.5. |
 | `sales` | Число завершённых заказов. |
-| Баланс | `balance` — по `completed`, `pending_balance` — по `paid`/`delivered`/`disputed`; за вычетом комиссии `floor(price·commission/100)`. |
+| Баланс | `balance` = доступно к выводу: завершённые продажи (`completed`) за вычетом комиссии `floor(price·commission/100)`, минус выплаченное (`withdrawn_total`) и зарезервированное заявками `pending`/`processing` (`payout_reserved`). `pending_balance` — по `paid`/`delivered`/`disputed`. |
 | `sales_7d`, `revenue_7d` | По дате оплаты (UTC), 7 значений от старого к новому, без возвращённых. `revenue` — оборот оплаченных невозвращённых заказов. |
 | Приостановленный продавец | Видит кабинет, отвечает на коды, может выключить аккаунт и снять приложения; не добавляет аккаунты и не включает продажу. Его предложения скрыты. |
+
+## Вывод средств
+
+Продавец создаёт заявку `POST /seller/payouts` на карту, по СБП (телефон + банк из справочника) или в
+крипту (USDT TRC-20, USDT TON, TON, BTC); админ выплачивает вручную и отмечает результат.
+
+| Шаг | Кто | Маршрут | Статус |
+|---|---|---|---|
+| Создать | продавец | `POST /seller/payouts` | → `pending` (сумма зарезервирована) |
+| Отменить | продавец | `POST /seller/payouts/{id}/cancel` | `pending` → `cancelled` |
+| Посмотреть реквизиты | админ | `POST /admin/payouts/{id}/details` | без изменения; запись `payout.view_details` |
+| Взять в работу | админ | `POST /admin/payouts/{id}/take` | `pending` → `processing` |
+| Выплачено | админ | `POST /admin/payouts/{id}/paid` `{tx_ref?, note?}` | `pending`/`processing` → `paid` |
+| Отклонить | админ | `POST /admin/payouts/{id}/reject` `{note}` (3–300) | → `rejected`, сумма снова доступна |
+
+* Создание — одна транзакция `BEGIN IMMEDIATE`: `min_amount ≤ amount ≤ available`, не больше
+  `MINIAPP_PAYOUT_MAX_PENDING` ожидающих заявок, не больше 5 новых заявок в час. Ошибки:
+  `409 insufficient_balance`, `409 too_many_payouts`, `422 validation` (сумма, реквизиты), `429`.
+* Реквизиты проверяются в `signum_market/payout_validation.py` (Луна, телефон РФ → `+7XXXXXXXXXX`,
+  банк из справочника, контрольные суммы адресов: base58check TRC-20, CRC16 TON, bech32/bech32m и
+  base58check BTC) и хранятся зашифрованными (aad = id заявки / id сохранённых реквизитов).
+  Наружу — только маска; полные — только админу через `/details` (`no-store`, журнал, 60 в час).
+* Новые реквизиты запоминаются (`save` ≠ `false`), повторы не дублируются (HMAC на подключе ключа
+  данных); `DELETE /seller/payouts/saved/{id}` — мягкое удаление со стиранием шифротекста.
+* Бот: админам — «Новая заявка на вывод: <сумма>, <способ>» с кнопкой `#/admin/payouts`; продавцу —
+  «Выплата отправлена» / «Заявка на вывод отклонена: <причина>». Реквизитов в сообщениях нет.
+* Только одобренный и не приостановленный продавец; заблокированный пользователь — `403 banned`.
+
+### Справочник банков СБП
+
+`signum_market/sbp_banks.json` — участники СБП из каталога НСПК (`id` — 12-значный идентификатор
+участника, `aliases` — прежние названия для поиска). Отдаётся в `GET /seller/payouts/options`
+вместе с `sbp_banks_updated_at`. Обновление (затем перезапуск сервиса):
+
+```bash
+.venv/bin/python tools/update_sbp_banks.py                  # скачать https://qr.nspk.ru/proxyapp/c2bmembers.json
+.venv/bin/python tools/update_sbp_banks.py --from c2bmembers.json   # из локального файла
+.venv/bin/python tools/update_sbp_banks.py --dry-run        # показать, не записывая
+```
+
+Скрипт берёт только 12-значные id, обрезает названия до 80 символов, вырезает управляющие символы,
+сохраняет порядок источника и уже известные синонимы; если разобрано меньше 50 банков — файл не меняется.
 
 ## Безопасность
 
@@ -187,7 +232,8 @@ curl -s "https://api.telegram.org/bot$BOT_TOKEN/getWebhookInfo"
 * Пароль Apple ID отдаётся только покупателю через `POST /orders/{id}/reveal`; продавцу и админу — только
   `apple_id_masked`. Ответ раскрытия не сохраняется для идемпотентности.
 * Лимиты (скользящее окно): IP 300/мин, пользователь 120/мин; `POST /orders` и `/pay` 10/мин, `/reveal` 10/мин,
-  коды 10/мин, `/seller/accounts*` 20/мин; неверный initData 30/мин с IP; вход в Apple ID 5/час на продавца.
+  коды 10/мин, `/seller/accounts*` 20/мин; неверный initData 30/мин с IP; вход в Apple ID 5/час на продавца;
+  заявки на вывод 5/час на продавца, раскрытие реквизитов выплат 60/час на админа.
 * `X-Idempotency-Key` (8–128 символов `A-Za-z0-9_-`, необязателен): успешный ответ хранится 24 ч на пару
   «пользователь + метод и путь»; повтор с тем же телом — тот же ответ (`Idempotent-Replayed: true`),
   с другим — `409 idempotency_mismatch`.
@@ -202,7 +248,8 @@ curl -s "https://api.telegram.org/bot$BOT_TOKEN/getWebhookInfo"
 `ios_too_old` (422), `account_busy`, `offer_unavailable`, `own_offer`, `too_many_pending`, `not_paid`,
 `not_available`, `access_expired`, `twofa_limit`, `twofa_closed`, `invalid_status`, `invalid_transition`,
 `already_seller`, `account_exists`, `too_many_accounts`, `code_not_expected`, `relogin_required`,
-`in_progress`, `duplicate_app`, `idempotency_mismatch`, `idempotency_in_progress` (все 409),
+`in_progress`, `duplicate_app`, `insufficient_balance`, `too_many_payouts`, `destination_unavailable`,
+`idempotency_mismatch`, `idempotency_in_progress` (все 409),
 `login_failed`, `code_invalid` (422), `payload_too_large` (413), `unsupported_media_type` (415),
 `telegram_unavailable` (503, не удалось создать платёж), `refund_failed`, `apple_unavailable` (502).
 Тексты — короткие, по-русски, без технических слов.
@@ -309,10 +356,15 @@ signum_market/
   bot.py           /start, возврат после оплаты, «Проверить ещё раз»
   ipatool.py       драйверы входа в Apple ID: real и fake
   devices.py       список iPhone и версий iOS (данные — devices.json, его же читает демо-режим)
-  routes/          public, buyer, seller, admin, webhook (бот и ЮKassa), dev
+  payouts.py       вывод средств: баланс, шифрование реквизитов, формы ответа
+  payout_validation.py  проверка реквизитов: Луна, телефон РФ, адреса TRC-20/TON/BTC с контрольными суммами
+  sbp_banks.py     справочник банков СБП (данные — sbp_banks.json)
+  routes/          public, buyer, seller, payouts, admin, webhook (бот и ЮKassa), dev
   tasks.py         фоновые задачи (каждые 15 с)
   seed.py          каталог и демо-данные
   app.py           create_app + раздача web/dist
 tests/             pytest + pytest-aiohttp (ЮKassa, Telegram и ipatool — фейки)
 tools/make_initdata.py
+tools/rotate_key.py        смена MINIAPP_DATA_KEY (перешифровка базы)
+tools/update_sbp_banks.py  обновление справочника банков СБП
 ```
