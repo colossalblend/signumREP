@@ -200,6 +200,13 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
                   <ShieldCheck aria-hidden="true" />
                   <span>Сразу после оплаты откроются данные для входа и кнопка установки. На всё — 24 часа.</span>
                 </p>
+                <p className="checkout__terms">
+                  Нажимая «Оплатить», вы соглашаетесь с{" "}
+                  <a href="/terms.html" target="_blank" rel="noopener noreferrer">
+                    правилами покупки
+                  </a>
+                  . Если приложение установится успешно, услуга считается оказанной и деньги не возвращаются.
+                </p>
                 <GlassButton size="lg" block loading={busy} onClick={pay}>
                   Оплатить {formatMoney(offer.price, currency)}
                 </GlassButton>
