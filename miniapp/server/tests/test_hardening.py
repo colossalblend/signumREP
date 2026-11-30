@@ -421,3 +421,83 @@ async def test_init_data_never_logged(env, caplog):
     await env.req("GET", "/me", None, headers={"Authorization": f"tma {init}"})
     await env.req("GET", "/me", None, headers={"Authorization": f"tma {init}x"})
     assert init not in caplog.text and BOT_TOKEN not in caplog.text
+
+
+# ── ipatool и CSP ───────────────────────────────────────────────────────────
+
+def test_ipatool_session_dirs_are_private(tmp_path):
+    import os
+    import stat
+
+    from signum_market.ipatool import RealDriver
+
+    driver = RealDriver("/nonexistent/ipatool", str(tmp_path / "accounts"))
+    home = driver._home("acc_0123")
+    for path in (tmp_path / "accounts", home):
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o700
+    for bad in ("../x", "a/b", "", ".hidden"):
+        with pytest.raises(ValueError):
+            driver._home(bad)
+
+
+async def test_missing_ipatool_binary_fails_without_leaking(tmp_path, caplog):
+    from signum_market.ipatool import AccountRef, DriverError, RealDriver
+
+    caplog.set_level(logging.DEBUG, logger="signum_market")
+    driver = RealDriver(str(tmp_path / "no-ipatool"), str(tmp_path / "accounts"))
+    with pytest.raises(DriverError) as info:
+        await driver.login(AccountRef(id="acc_1", apple_id="x@icloud.com", password=PASSWORD, session_key="k" * 40))
+    assert PASSWORD not in str(info.value) and PASSWORD not in caplog.text and "k" * 40 not in caplog.text
+
+
+def test_csp_header_matches_index_html_meta():
+    """Мета-CSP в web/index.html и заголовок сервера действуют одновременно — расхождение ломает
+    страницу или ослабляет защиту. Заголовок = мета + frame-ancestors (в мета-теге он не работает)."""
+    import re
+    from pathlib import Path
+
+    from signum_market.security import HTML_CSP
+
+    html = (Path(__file__).resolve().parents[2] / "web" / "index.html").read_text(encoding="utf-8")
+    meta = re.search(r'http-equiv="Content-Security-Policy"\s+content="([^"]+)"', html).group(1)
+
+    def directives(csp: str) -> dict[str, str]:
+        return {d.split()[0]: " ".join(d.split()[1:]) for d in csp.split(";") if d.strip()}
+
+    header = directives(HTML_CSP)
+    assert header.pop("frame-ancestors") == "https://web.telegram.org https://*.telegram.org"
+    assert header == directives(meta)
+
+
+async def test_key_rotation_tool(market):
+    import os
+    import sqlite3
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import rotate_key
+
+    from signum_market.crypto import Cipher, DecryptError
+
+    offer, order = await market.paid_order()
+    old = market.ctx.cipher
+    new = Cipher(os.urandom(32))
+    conn = sqlite3.connect(market.ctx.cfg.db_path, isolation_level=None)
+    conn.execute("BEGIN")
+    with pytest.raises(DecryptError):  # чужой «старый» ключ — ошибка, ничего не меняем
+        rotate_key.rotate(conn, Cipher(os.urandom(32)), new)
+    conn.execute("ROLLBACK")
+    conn.execute("BEGIN")
+    stats = rotate_key.rotate(conn, old, new)
+    conn.execute("COMMIT")
+    blob, digest = conn.execute("SELECT credentials_enc, apple_id_hash FROM apple_accounts WHERE id = ?",
+                                (offer["account_id"],)).fetchone()
+    conn.close()
+    assert stats["accounts"] == 1
+    from signum_market import repo
+
+    assert repo.decrypt_credentials(new, offer["account_id"], blob) == ("seller.mail@icloud.com", PASSWORD)
+    with pytest.raises(DecryptError):
+        repo.decrypt_credentials(old, offer["account_id"], blob)
+    assert digest == rotate_key.apple_id_hash(new, "seller.mail@icloud.com")

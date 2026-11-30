@@ -72,7 +72,8 @@ curl -H "Authorization: tma $INIT" -H 'Content-Type: application/json' \
 | `MINIAPP_ALLOWED_ORIGIN` | пусто | Единственный origin для CORS. Если web и API на одном домене — не нужен. |
 | `MINIAPP_STATIC_DIR` | `../web/dist` | Собранное web-приложение (SPA: неизвестные пути → `index.html`). |
 | `MINIAPP_HOST` / `MINIAPP_PORT` | `127.0.0.1` / `8080` | Адрес сервера (Vite dev-прокси web смотрит на `127.0.0.1:8080`). |
-| `MINIAPP_TRUST_PROXY` | `0` | `1` — IP клиента из `X-Real-IP`/`X-Forwarded-For` (только за своим nginx). Нужен для проверки IP ЮKassa за прокси. |
+| `MINIAPP_TRUSTED_PROXIES` | — | CIDR прокси через запятую (например `127.0.0.1,::1`). Только для соединений от них читается `X-Forwarded-For` (самый правый адрес не из списка); `X-Real-IP` игнорируется. Нужен для проверки IP ЮKassa и лимитов по IP за nginx. |
+| `MINIAPP_TRUST_PROXY` | `0` | Устарело: `1` = `MINIAPP_TRUSTED_PROXIES=127.0.0.1,::1`. |
 
 Пример — `.env.example`.
 
@@ -280,7 +281,7 @@ server {
 }
 ```
 
-С nginx включите `MINIAPP_TRUST_PROXY=1` (иначе проверка IP ЮKassa увидит 127.0.0.1) и оставьте
+С nginx задайте `MINIAPP_TRUSTED_PROXIES=127.0.0.1,::1` (иначе проверка IP ЮKassa увидит 127.0.0.1) и оставьте
 `MINIAPP_HOST=127.0.0.1`. Заголовки безопасности ставит сам сервер.
 
 ### Резервное копирование

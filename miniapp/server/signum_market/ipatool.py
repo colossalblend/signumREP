@@ -135,6 +135,11 @@ class RealDriver:
         home = self._home(account.id)
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE")}
         env.update(HOME=str(home), USERPROFILE=str(home))
+        # ВНИМАНИЕ: ipatool принимает пароль Apple ID (-p) и пароль связки ключей только аргументами:
+        # переменных окружения у него нет, а чтение из stdin возможно лишь в интерактивном режиме с
+        # TTY (term.MakeRaw). Аргументы видны в /proc/<pid>/cmdline, поэтому сервис запускается
+        # отдельным пользователем на машине без других пользователей, /proc смонтирован с hidepid=2
+        # (см. miniapp/SECURITY.md, «Остаточные риски»).
         command = [self.binary, "--non-interactive", "--format", "json",
                    "--keychain-passphrase", account.session_key, *args]
         lock = self._locks.setdefault(account.id, asyncio.Lock())
