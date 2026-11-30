@@ -1078,12 +1078,72 @@
 
 .sp-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 
-.sp-actions > * {
+.sp-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
+  padding: 12px 4px 10px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.sp-tile__icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 13px;
+  background: var(--surface-2);
+}
+
+.sp-tile__icon svg {
+  width: 19px;
+  height: 19px;
+}
+
+.sp-tile.is-loading .sp-tile__icon svg {
+  animation: sp-spin 0.9s linear infinite;
+  color: var(--accent-ink);
+}
+
+@keyframes sp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sp-tile__label {
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.sp-tile--danger {
+  color: var(--danger-ink);
+}
+
+.sp-tile--danger .sp-tile__icon {
+  background: color-mix(in srgb, var(--grapefruit) 16%, transparent);
+}
+
+.sp-tile:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.sp-tile.is-loading:disabled {
+  opacity: 1;
 }
 
 .sp-actions__note {
@@ -1190,7 +1250,101 @@
 }
 
 .sp-app__price-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
   padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.sp-app__price-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-weight: 800;
+  font-size: 14px;
+}
+
+.sp-app__price-state {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.sp-app__price-state.is-error {
+  color: var(--danger-ink);
+  font-weight: 700;
+}
+
+.sp-stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 46px;
+  padding: 4px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+
+.sp-stepper:focus-within {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tangerine) 75%, transparent), 0 0 0 4px color-mix(in srgb, var(--tangerine) 14%, transparent);
+}
+
+.sp-stepper.is-invalid {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--grapefruit) 80%, transparent);
+}
+
+.sp-stepper button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.sp-stepper button:disabled {
+  opacity: 0.35;
+}
+
+.sp-stepper button svg {
+  width: 17px;
+  height: 17px;
+  stroke-width: 2.5;
+}
+
+.sp-stepper__value {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 3px;
+  min-width: 76px;
+  padding: 0 4px;
+  cursor: text;
+}
+
+.sp-stepper__value input {
+  min-width: 2.6ch;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  text-align: right;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  padding: 0;
+}
+
+.sp-stepper__cur {
+  font-weight: 800;
+  font-size: 15px;
+  color: var(--accent-ink);
 }
 
 /* ───────── Коды ───────── */

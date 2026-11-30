@@ -6,7 +6,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { EyeOff, KeyRound, Power, RefreshCw, Sparkles, Trash2, TriangleAlert } from "lucide-react";
 import { api, errorMessage, type AccountApp, type AppleAccount } from "../../api";
-import { AppIcon, EmptyState, Glass, GlassButton, NumberField, PageHeader, SegmentedControl, Skeleton, SkeletonRow, StarGlyph, toast, useCurrency } from "../../components/ui";
+import { AppIcon, EmptyState, Glass, GlassButton, PageHeader, SegmentedControl, Skeleton, SkeletonRow, toast, useCurrency } from "../../components/ui";
 import { useAsync } from "../../lib/useAsync";
 import { countLabel, formatMoney, formatRelative, plural } from "../../lib/format";
 import { springs } from "../../lib/motion";
@@ -18,6 +18,7 @@ import { ErrorBlock } from "./components/ErrorBlock";
 import { SearchField } from "./components/SearchField";
 import { StorefrontBadge } from "./components/StorefrontBadge";
 import { Toggle } from "./components/Toggle";
+import { PriceStepper } from "./components/PriceStepper";
 import { useAction } from "./components/useAction";
 import { colorFor } from "./components/colors";
 import "./components/seller.css";
@@ -158,18 +159,16 @@ export default function SellerAccountPage() {
               </p>
             )}
             <div className="sp-actions">
-              <GlassButton variant="glass" icon={<RefreshCw />} loading={busy === "sync"} disabled={!!busy && busy !== "sync"} onClick={sync}>
-                Обновить покупки
-              </GlassButton>
-              <GlassButton variant="glass" icon={<KeyRound />} disabled={isBusy || !!busy} onClick={() => setSheet("password")}>
-                Сменить пароль
-              </GlassButton>
-              <GlassButton variant="glass" icon={<Power />} loading={busy === "enable"} disabled={isBusy || (!!busy && busy !== "enable") || account.status === "needs_code" || account.status === "login_failed"} onClick={toggleEnabled}>
-                {account.status === "disabled" ? "Включить" : "Выключить"}
-              </GlassButton>
-              <GlassButton variant="ghost" className="sp-danger-ghost" icon={<Trash2 />} disabled={isBusy || !!busy} onClick={() => setConfirmDelete(true)}>
-                Удалить
-              </GlassButton>
+              <ActionTile icon={<RefreshCw />} label="Обновить покупки" loading={busy === "sync"} disabled={!!busy && busy !== "sync"} onClick={sync} />
+              <ActionTile icon={<KeyRound />} label="Сменить пароль" disabled={isBusy || !!busy} onClick={() => setSheet("password")} />
+              <ActionTile
+                icon={<Power />}
+                label={account.status === "disabled" ? "Включить" : "Выключить"}
+                loading={busy === "enable"}
+                disabled={isBusy || (!!busy && busy !== "enable") || account.status === "needs_code" || account.status === "login_failed"}
+                onClick={toggleEnabled}
+              />
+              <ActionTile icon={<Trash2 />} label="Удалить" tone="danger" disabled={isBusy || !!busy} onClick={() => setConfirmDelete(true)} />
             </div>
             <AnimatePresence>
               {busy === "sync" && (
@@ -232,7 +231,7 @@ export default function SellerAccountPage() {
               <EmptyState art="search" compact title={filter === "selling" && !query ? "Ничего не продаётся" : "Ничего не нашлось"} text={filter === "selling" && !query ? "Включите «Продаю» у нужных приложений." : "Попробуйте другое название."} />
             ) : (
               <motion.div layout className="sp-apps">
-                <AnimatePresence initial={false} mode="popLayout">
+                <AnimatePresence initial={false}>
                   {shown.map((app, i) => (
                     <AppRow key={app.app_store_id} app={app} index={i} accountId={accountId} suggest={suggest} onSaved={onSaved} />
                   ))}
@@ -259,6 +258,26 @@ export default function SellerAccountPage() {
         onConfirm={remove}
       />
     </div>
+  );
+}
+
+function ActionTile({ icon, label, onClick, disabled, loading, tone }: { icon: React.ReactNode; label: string; onClick: () => void; disabled?: boolean; loading?: boolean; tone?: "danger" }) {
+  return (
+    <motion.button
+      type="button"
+      className={`sp-tile ${tone === "danger" ? "sp-tile--danger" : ""} ${loading ? "is-loading" : ""}`}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      whileTap={{ scale: 0.94 }}
+      transition={springs.press}
+      onClick={() => {
+        haptic.tap();
+        onClick();
+      }}
+    >
+      <span className="sp-tile__icon">{icon}</span>
+      <span className="sp-tile__label">{label}</span>
+    </motion.button>
   );
 }
 
@@ -350,7 +369,7 @@ function AppRow({ app, index, accountId, suggest, onSaved }: { app: AccountApp; 
               ) : (
                 <span>Ещё не продавалось</span>
               )}
-              {!app.catalog_app_id && <span className="sp-app__new">новое в каталоге</span>}
+              {!app.catalog_app_id && <span className="sp-app__new">добавится в каталог</span>}
             </span>
           </div>
           <div className="sp-app__switch">
@@ -362,17 +381,15 @@ function AppRow({ app, index, accountId, suggest, onSaved }: { app: AccountApp; 
           {selling && (
             <motion.div className="sp-app__price" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={springs.gentle}>
               <div className="sp-app__price-inner">
-                <NumberField
-                  label="Цена"
-                  value={price}
-                  onChange={setPrice}
-                  min={1}
-                  max={100_000}
-                  step={10}
-                  suffix={currency === "XTR" ? <StarGlyph size={16} /> : "₽"}
-                  error={priceError}
-                  hint={state === "saving" ? "Сохраняем…" : state === "saved" ? "Сохранено" : "Сохраняется само"}
-                />
+                <span className="sp-app__price-label">
+                  Цена
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.span key={priceError ?? state} className={`sp-app__price-state ${priceError ? "is-error" : ""}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}>
+                      {priceError ?? (state === "saving" ? "сохраняем…" : state === "saved" ? "сохранено" : "сохраняется само")}
+                    </motion.span>
+                  </AnimatePresence>
+                </span>
+                <PriceStepper value={price} onChange={setPrice} currency={currency} invalid={!!priceError} label={`Цена ${app.title}`} />
               </div>
             </motion.div>
           )}

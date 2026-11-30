@@ -79,7 +79,7 @@ export default function SellerTwoFaPage() {
         </motion.div>
       ) : (
         <motion.div className="stack section" layout>
-          <AnimatePresence initial={true} mode="popLayout">
+          <AnimatePresence initial={true}>
             {list.map((r, i) => (
               <RequestCard key={r.id} req={r} index={i} now={now} done={!!answered[r.id]} onAnswered={onAnswered} />
             ))}
@@ -137,13 +137,13 @@ function RequestCard({ req, index, now, done, onAnswered }: { req: TwoFaRequest;
               {req.account_masked} · {req.buyer_label ?? "Покупатель"} · {formatRelative(req.created_at, now)}
             </span>
           </div>
-          <div className={`sp-timer ${urgent ? "is-urgent" : ""}`} aria-label={`Осталось ${formatCountdown(left)}`}>
+          {!done && <div className={`sp-timer ${urgent ? "is-urgent" : ""}`} aria-label={`Осталось ${formatCountdown(left)}`}>
             <svg viewBox="0 0 44 44" aria-hidden="true">
               <circle cx="22" cy="22" r="19" className="sp-timer__track" />
               <circle cx="22" cy="22" r="19" className="sp-timer__arc" style={{ strokeDasharray: 119.4, strokeDashoffset: 119.4 * (1 - frac) }} />
             </svg>
             <span className="t-num">{formatCountdown(left)}</span>
-          </div>
+          </div>}
         </div>
         <AnimatePresence mode="wait" initial={false}>
           {done ? (
