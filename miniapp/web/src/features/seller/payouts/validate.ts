@@ -25,22 +25,17 @@ export function luhnOk(digits: string): boolean {
   return sum % 10 === 0;
 }
 
-export type CardBrand = "mir" | "visa" | "mastercard" | "unionpay";
+// Принимаем выводы только на карты «Мир» — другие платёжные системы в выводе не участвуют.
+export type CardBrand = "mir";
 
-export const CARD_BRAND_LABEL: Record<CardBrand, string> = { mir: "Мир", visa: "Visa", mastercard: "Mastercard", unionpay: "UnionPay" };
+export const CARD_BRAND_LABEL: Record<CardBrand, string> = { mir: "Мир" };
 
-/** Платёжная система по первым цифрам (BIN). */
+/** «Мир» по первым цифрам (BIN) — единственная поддерживаемая система для вывода на карту. */
 export function cardBrand(digits: string): CardBrand | null {
   const d = digitsOnly(digits);
-  if (d.length < 1) return null;
+  if (d.length < 4) return null;
   const n4 = Number(d.slice(0, 4).padEnd(4, "0"));
-  const n2 = Number(d.slice(0, 2));
-  if (d.length >= 4 && n4 >= 2200 && n4 <= 2204) return "mir";
-  if (d.length >= 4 && n4 >= 2221 && n4 <= 2720) return "mastercard";
-  if (d.length >= 2 && n2 >= 51 && n2 <= 55) return "mastercard";
-  if (d.length >= 2 && n2 === 62) return "unionpay";
-  if (d[0] === "4") return "visa";
-  return null;
+  return n4 >= 2200 && n4 <= 2204 ? "mir" : null;
 }
 
 export const CARD_MAX_DIGITS = 19;
