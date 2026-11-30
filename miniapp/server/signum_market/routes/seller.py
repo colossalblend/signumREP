@@ -13,7 +13,7 @@ from typing import Any
 
 from aiohttp import web
 
-from .. import audit, payouts, repo
+from .. import audit, notifications, payouts, repo
 from ..context import Context, ctx, current_user, json_response, path_id, rate_bucket, read_json
 from ..crypto import DecryptError
 from ..errors import ApiError, conflict, forbidden, not_found, rate_limited, validation
@@ -71,9 +71,7 @@ async def apply(request: web.Request) -> web.Response:
     user = current_user(request)
     body = await read_json(request, SellerApplyBody)
     seller = await c.db.tx(_apply, c, user, body)
-    for admin_id in c.cfg.admin_ids:
-        c.spawn(c.telegram.notify(admin_id, f"Новая заявка продавца: {seller['display_name']}.",
-                                  "Открыть админку", "#/admin"))
+    notifications.seller_event(c, seller["id"], "applied")
     return json_response(repo.seller_application_json(seller))
 
 
@@ -633,7 +631,6 @@ async def answer_2fa(request: web.Request) -> web.Response:
     seller = require_seller(request, write=True)
     request_id = path_id(request)
     body = await read_json(request, TwoFaAnswerBody)
-    data, buyer_id = await c.db.tx(_answer_2fa, c, current_user(request), seller, request_id, body.code)
-    c.spawn(c.telegram.notify(buyer_id, "Продавец прислал код. Он виден в заказе 5 минут.", "Открыть заказ",
-                              f"#/orders/{data['order_id']}"))
+    data, _buyer_id = await c.db.tx(_answer_2fa, c, current_user(request), seller, request_id, body.code)
+    notifications.order_event(c, data["order_id"], "code_sent")
     return json_response(data)

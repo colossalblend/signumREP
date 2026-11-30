@@ -68,6 +68,9 @@ class RateLimits:
     payout_details: RateLimit = RateLimit(60, 3600)   # раскрытие реквизитов выплат админом
 
 
+ADMIN_NOTIFY_MODES = ("important", "all", "off")
+
+
 @dataclass(frozen=True)
 class Config:
     bot_token: str | None
@@ -99,6 +102,7 @@ class Config:
     auto_publish: bool = False
     payout_min: int = 500                     # минимальная сумма заявки на вывод
     payout_max_pending: int = 3               # заявок pending/processing одновременно на продавца
+    admin_notify: str = "important"           # уведомления админам: important | all | off
 
     # Бизнес-константы (не из окружения, но в одном месте)
     order_payment_ttl: int = 15 * 60          # ожидание оплаты (pay_until)
@@ -198,6 +202,10 @@ class Config:
         if not 1 <= payout_max_pending <= 100:
             raise ConfigError("MINIAPP_PAYOUT_MAX_PENDING должен быть от 1 до 100")
 
+        admin_notify = env.get("MINIAPP_ADMIN_NOTIFY", "").strip().lower() or "important"
+        if admin_notify not in ADMIN_NOTIFY_MODES:
+            raise ConfigError("MINIAPP_ADMIN_NOTIFY: important, all или off")
+
         if dev:
             _check_dev_mode(env, bot_token, secret_key)
 
@@ -229,6 +237,7 @@ class Config:
             auto_publish=_bool(env.get("MINIAPP_AUTO_PUBLISH", "0")),
             payout_min=payout_min,
             payout_max_pending=payout_max_pending,
+            admin_notify=admin_notify,
         )
 
 

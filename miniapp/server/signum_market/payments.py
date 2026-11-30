@@ -202,15 +202,12 @@ async def settle_yookassa(c: Context, payment) -> PaymentOutcome | None:  # noqa
 
 async def after_payment(c: Context, outcome: PaymentOutcome, provider: str, payment_ref: str,
                         amount: int | None) -> None:
-    from . import bot
+    from . import notifications
 
     if outcome.kind == "paid":
-        if outcome.buyer_id is not None:
-            c.spawn(bot.send_continue(c, outcome.buyer_id, outcome.order_id))
-        if outcome.seller_user_id is not None:
-            c.spawn(c.telegram.notify(outcome.seller_user_id,
-                                      f"Новый заказ: «{outcome.app_title}». Покупатель может попросить код — "
-                                      f"будьте на связи.", "Открыть кабинет", "#/seller"))
+        # "paid" бывает только один раз на заказ: повтор того же платежа даёт "duplicate".
+        if outcome.order_id is not None:
+            notifications.order_event(c, outcome.order_id, "paid")
     elif outcome.kind == "orphan":
         log.warning("orphan payment (%s), refunding", outcome.reason)
         await refund_orphan(c, provider, payment_ref, outcome.buyer_id, amount)

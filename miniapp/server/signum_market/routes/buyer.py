@@ -9,7 +9,7 @@ from typing import Any
 
 from aiohttp import web
 
-from .. import audit, repo
+from .. import audit, notifications, repo
 from ..context import Context, ctx, current_user, json_response, no_idempotency, path_id, rate_bucket, read_json
 from ..crypto import DecryptError
 from .. import payments
@@ -41,8 +41,8 @@ def require_access(order: sqlite3.Row, now_iso: str) -> None:
 
 # ── создание заказа и оплата ────────────────────────────────────────────────
 
-def _create_order(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, body: CreateOrderBody
-                  ) -> tuple[sqlite3.Row, str, str, bool]:
+def _create_order(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, body: CreateOrderBody,
+                  expired: list[str]) -> tuple[sqlite3.Row, str, str, bool]:
     now_dt = c.clock.now()
     now = iso(now_dt)
     cfg = c.cfg
@@ -63,8 +63,9 @@ def _create_order(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, body:
                        f"Для «{app['title']}» нужна iOS {app['min_ios']} или новее. Обновите iPhone или выберите другой.")
 
     # Просроченная неоплата освобождает аккаунт сразу, не дожидаясь фоновой задачи.
-    conn.execute("UPDATE orders SET status = 'expired', updated_at = ? WHERE account_id = ? "
-                 "AND status = 'pending_payment' AND pay_until <= ?", (now, offer["account_id"], now))
+    expired.extend(r["id"] for r in conn.execute(
+        "UPDATE orders SET status = 'expired', updated_at = ? WHERE account_id = ? "
+        "AND status = 'pending_payment' AND pay_until <= ? RETURNING id", (now, offer["account_id"], now)))
     lock = conn.execute(
         f"SELECT * FROM orders WHERE account_id = ? AND status IN ({repo.placeholders(repo.LOCK_STATUSES)})",
         (offer["account_id"], *repo.LOCK_STATUSES),
@@ -142,8 +143,16 @@ async def create_order(request: web.Request) -> web.Response:
                      (body.device.model, body.device.ios, user["id"]))
 
     await c.db.tx(save_device)
-    order, title, seller_name, reused = await c.db.tx(_create_order, c, user, body)
-    return json_response(await _payment_response(c, order, title, seller_name, reused))
+    expired: list[str] = []
+    order, title, seller_name, reused = await c.db.tx(_create_order, c, user, body, expired)
+    # Только после фиксации транзакции: при ошибке UPDATE откатывается.
+    for stale_id in expired:
+        notifications.order_event(c, stale_id, "expired")
+    data = await _payment_response(c, order, title, seller_name, reused)
+    if not reused:
+        # Если ссылку на оплату создать не удалось, заказ уже отменён и продавцу ничего не пишем.
+        notifications.order_event(c, order["id"], "created")
+    return json_response(data)
 
 
 @routes.post("/orders/{id}/pay")
@@ -194,7 +203,9 @@ async def cancel_order(request: web.Request) -> web.Response:
         row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
         return repo.order_json(conn, row, c.cfg.twofa_max_per_order)
 
-    return json_response(await c.db.tx(run))
+    data = await c.db.tx(run)
+    notifications.order_event(c, order_id, "expired")
+    return json_response(data)
 
 
 # ── чтение ──────────────────────────────────────────────────────────────────
@@ -227,7 +238,8 @@ async def get_order(request: web.Request) -> web.Response:
 
 # ── раскрытие данных Apple ID ───────────────────────────────────────────────
 
-def _reveal(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, order_id: str) -> dict[str, Any]:
+def _reveal(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, order_id: str
+            ) -> tuple[dict[str, Any], bool]:
     now_dt = c.clock.now()
     now = iso(now_dt)
     order = owned_order(conn, order_id, user["id"])
@@ -253,7 +265,7 @@ def _reveal(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, order_id: s
         "password": password,
         "storefront": order["storefront"],
         "access_until": order["access_until"],
-    }
+    }, order["status"] == "paid"
 
 
 @routes.post("/orders/{id}/reveal")
@@ -263,7 +275,10 @@ async def reveal(request: web.Request) -> web.Response:
     c = ctx(request)
     user = current_user(request)
     order_id = path_id(request)
-    return json_response(await c.db.tx(_reveal, c, user, order_id))
+    data, first = await c.db.tx(_reveal, c, user, order_id)
+    if first:  # paid → delivered: только при первом раскрытии
+        notifications.order_event(c, order_id, "delivered")
+    return json_response(data)
 
 
 # ── 2FA ─────────────────────────────────────────────────────────────────────
@@ -307,13 +322,8 @@ async def request_2fa(request: web.Request) -> web.Response:
     c = ctx(request)
     user = current_user(request)
     order_id = path_id(request)
-    row, seller_user_id, app_title = await c.db.tx(_request_2fa, c, user, order_id)
-    minutes = c.cfg.twofa_wait_ttl // 60
-    c.spawn(c.telegram.notify(
-        seller_user_id,
-        f"Покупатель просит код для «{app_title}». Введите 6 цифр в кабинете в течение {minutes} минут.",
-        "Ввести код", "#/seller/2fa",
-    ))
+    row, _seller_user_id, _app_title = await c.db.tx(_request_2fa, c, user, order_id)
+    notifications.order_event(c, order_id, "twofa_requested")
     return json_response(repo.twofa_json(row, c.clock.now()))
 
 
@@ -379,8 +389,9 @@ def _finish(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, order_id: s
 async def confirm(request: web.Request) -> web.Response:
     c = ctx(request)
     user = current_user(request)
-    data, seller_user_id, title = await c.db.tx(_finish, c, user, path_id(request), None)
-    c.spawn(c.telegram.notify(seller_user_id, f"Заказ закрыт: покупатель установил «{title}». Аккаунт снова свободен."))
+    order_id = path_id(request)
+    data, _seller_user_id, _title = await c.db.tx(_finish, c, user, order_id, None)
+    notifications.order_event(c, order_id, "completed")
     return json_response(data)
 
 
@@ -390,9 +401,6 @@ async def dispute(request: web.Request) -> web.Response:
     user = current_user(request)
     order_id = path_id(request)
     body = await read_json(request, DisputeBody)
-    data, seller_user_id, title = await c.db.tx(_finish, c, user, order_id, body.reason)
-    c.spawn(c.telegram.notify(seller_user_id, f"Покупатель сообщил о проблеме с «{title}». "
-                                              "Администратор разберётся и напишет, если понадобится."))
-    for admin_id in c.cfg.admin_ids:
-        c.spawn(c.telegram.notify(admin_id, f"Спор по заказу {order_id} («{title}»).", "Открыть админку", "#/admin"))
+    data, _seller_user_id, _title = await c.db.tx(_finish, c, user, order_id, body.reason)
+    notifications.order_event(c, order_id, "disputed")
     return json_response(data)

@@ -9,7 +9,7 @@ from typing import Any
 
 from aiohttp import web
 
-from .. import audit, repo
+from .. import audit, notifications, repo
 from ..context import Context, ctx, json_response, path_id, path_int, read_json, require_admin
 from ..errors import ApiError, conflict, not_found, validation
 from ..schemas import CreateAppBody, NoteBody, PatchAppBody
@@ -134,7 +134,7 @@ async def seller_action(request: web.Request) -> web.Response:
     if action not in SELLER_TRANSITIONS:
         raise not_found()
     body = await read_json(request, NoteBody, allow_empty=True)
-    allowed_from, target, message = SELLER_TRANSITIONS[action]
+    allowed_from, target, _message = SELLER_TRANSITIONS[action]
 
     def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], int]:
         now_dt = c.clock.now()
@@ -152,9 +152,8 @@ async def seller_action(request: web.Request) -> web.Response:
         audit.record(conn, now_dt, admin, f"seller.{action}", f"seller:{seller_id}", body.note or None)
         return admin_sellers_json(conn, [repo.get_seller(conn, seller_id)])[0], seller["user_id"]
 
-    data, user_id = await c.db.tx(run)
-    text = message + (f"\nКомментарий: {body.note}" if body.note else "")
-    c.spawn(c.telegram.notify(user_id, text, "Открыть Маркет"))
+    data, _user_id = await c.db.tx(run)
+    notifications.seller_event(c, seller_id, action, actor_id=admin["id"], note=body.note or None)
     return json_response(data)
 
 
@@ -313,6 +312,8 @@ async def refund(request: web.Request) -> web.Response:
         def finish(conn: sqlite3.Connection) -> dict[str, Any]:
             now_dt = c.clock.now()
             now = iso(now_dt)
+            # Деньги уже возвращены — статус ставим в любом случае. Повтор отсекает check (статус refunded)
+            # и замок refund:<id>, поэтому событие одно.
             conn.execute(
                 "UPDATE orders SET status = 'refunded', refunded_at = ?, admin_note = ?, updated_at = ? WHERE id = ?",
                 (now, body.note or None, now, order_id),
@@ -325,8 +326,7 @@ async def refund(request: web.Request) -> web.Response:
         data = await c.db.tx(finish)
     finally:
         c.locks.discard(lock)
-    c.spawn(c.telegram.notify(order["buyer_id"], "По вашему заказу оформлен возврат."))
-    c.spawn(_notify_seller_closed(c, order["id"], "оформлен возврат покупателю"))
+    notifications.order_event(c, order_id, "refunded", actor_id=admin["id"])
     return json_response(data)
 
 
@@ -351,18 +351,8 @@ async def resolve(request: web.Request) -> web.Response:
         return _admin_order(conn, order_id)
 
     data = await c.db.tx(run)
-    c.spawn(_notify_seller_closed(c, order_id, "спор решён в вашу пользу"))
+    notifications.order_event(c, order_id, "resolved", actor_id=admin["id"])
     return json_response(data)
-
-
-async def _notify_seller_closed(c: Context, order_id: str, what: str) -> None:
-    def load(conn: sqlite3.Connection) -> tuple[int, str]:
-        row = conn.execute("SELECT s.user_id, a.title FROM orders o JOIN sellers s ON s.id = o.seller_id "
-                           "JOIN apps a ON a.id = o.app_id WHERE o.id = ?", (order_id,)).fetchone()
-        return row["user_id"], row["title"]
-
-    user_id, title = await c.db.tx(load)
-    await c.telegram.notify(user_id, f"Заказ закрыт: «{title}», {what}. Аккаунт снова свободен.")
 
 
 @routes.get("/admin/sellers/{id}/accounts")

@@ -273,7 +273,7 @@ async def test_yookassa_webhook_verifies_with_api(market):
     assert button["text"] == "Продолжить"
     assert button["web_app"]["url"] == f"https://market.example/#/orders/{order['id']}"
     seller_msg = market.tg.messages_to(SELLER_ID)[-1]["text"]
-    assert seller_msg.startswith("Новый заказ") and "seller.mail" not in seller_msg
+    assert seller_msg.startswith("Заказ оплачен") and "seller.mail" not in seller_msg
 
     # Повторное уведомление идемпотентно.
     assert (await market.yookassa_webhook(pid)).status == 200

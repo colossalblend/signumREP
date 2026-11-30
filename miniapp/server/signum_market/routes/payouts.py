@@ -13,7 +13,7 @@ from typing import Any
 
 from aiohttp import web
 
-from .. import audit, payouts, repo, sbp_banks
+from .. import audit, notifications, payouts, repo, sbp_banks
 from ..context import Context, ctx, current_user, json_response, no_idempotency, path_id, rate_bucket, read_json, require_admin
 from ..crypto import DecryptError
 from ..errors import ApiError, conflict, not_found, rate_limited, validation
@@ -204,10 +204,7 @@ async def create_payout(request: web.Request) -> web.Response:
     body = await read_json(request, CreatePayoutBody)
     dest = _new_destination(body)
     row = await c.db.tx(_create, c, user, seller["id"], body, dest)
-    text = (f"Новая заявка на вывод: {payouts.money_text(row['amount'], row['currency'])}, "
-            f"{method_title(row['method'], row['network'])}.")
-    for admin_id in c.cfg.admin_ids:
-        c.spawn(c.telegram.notify(admin_id, text, "Открыть заявки", "#/admin/payouts"))
+    notifications.payout_event(c, row["id"], "created")
     return json_response(payouts.payout_json(row))
 
 
@@ -232,7 +229,9 @@ async def cancel_payout(request: web.Request) -> web.Response:
         audit.record(conn, now_dt, user, "payout.cancel", f"payout:{payout_id}")
         return payouts.payout_json(conn.execute("SELECT * FROM payouts WHERE id = ?", (payout_id,)).fetchone())
 
-    return json_response(await c.db.tx(run))
+    data = await c.db.tx(run)
+    notifications.payout_event(c, payout_id, "cancelled")
+    return json_response(data)
 
 
 @routes.delete("/seller/payouts/saved/{id}")
@@ -331,7 +330,9 @@ async def admin_take(request: web.Request) -> web.Response:
         audit.record(conn, now_dt, admin, "payout.take", f"payout:{payout_id}")
         return _admin_one(conn, payout_id)
 
-    return json_response(await c.db.tx(run))
+    data = await c.db.tx(run)
+    notifications.payout_event(c, payout_id, "processing", actor_id=admin["id"])
+    return json_response(data)
 
 
 @routes.post("/admin/payouts/{id}/paid")
@@ -355,9 +356,8 @@ async def admin_paid(request: web.Request) -> web.Response:
         seller = repo.get_seller(conn, row["seller_id"])
         return _admin_one(conn, payout_id), seller["user_id"]
 
-    item, seller_user = await c.db.tx(run)
-    c.spawn(c.telegram.notify(seller_user, f"Выплата отправлена: {payouts.money_text(item['amount'], item['currency'])}.",
-                              "Открыть кабинет", "#/seller"))
+    item, _seller_user = await c.db.tx(run)
+    notifications.payout_event(c, payout_id, "paid", actor_id=admin["id"])
     return json_response(item)
 
 
@@ -381,7 +381,6 @@ async def admin_reject(request: web.Request) -> web.Response:
         seller = repo.get_seller(conn, row["seller_id"])
         return _admin_one(conn, payout_id), seller["user_id"]
 
-    item, seller_user = await c.db.tx(run)
-    c.spawn(c.telegram.notify(seller_user, f"Заявка на вывод отклонена: {body.note}",
-                              "Открыть кабинет", "#/seller"))
+    item, _seller_user = await c.db.tx(run)
+    notifications.payout_event(c, payout_id, "rejected", actor_id=admin["id"])
     return json_response(item)

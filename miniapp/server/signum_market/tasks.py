@@ -8,7 +8,7 @@ import logging
 import sqlite3
 from datetime import timedelta
 
-from . import audit
+from . import audit, notifications
 from .context import Context
 from .timeutil import iso
 
@@ -17,16 +17,19 @@ log = logging.getLogger(__name__)
 INTERVAL = 15.0
 
 
-def run_maintenance(conn: sqlite3.Connection, c: Context, closed: list[tuple[int, str]]) -> dict[str, int]:
+def run_maintenance(conn: sqlite3.Connection, c: Context, events: list[tuple[str, str]]) -> dict[str, int]:
     now_dt = c.clock.now()
     now = iso(now_dt)
     result: dict[str, int] = {}
 
     # 1. Неоплаченные заказы после pay_until → expired (аккаунт освобождается).
-    result["orders_expired"] = conn.execute(
-        "UPDATE orders SET status = 'expired', updated_at = ? WHERE status = 'pending_payment' AND pay_until <= ?",
+    expired = conn.execute(
+        "UPDATE orders SET status = 'expired', updated_at = ? WHERE status = 'pending_payment' AND pay_until <= ? "
+        "RETURNING id",
         (now, now),
-    ).rowcount
+    ).fetchall()
+    events.extend((row["id"], "expired") for row in expired)
+    result["orders_expired"] = len(expired)
 
     # 2. Запросы 2FA: истёкшие → expired, коды стираются.
     result["twofa_expired"] = conn.execute(
@@ -42,15 +45,13 @@ def run_maintenance(conn: sqlite3.Connection, c: Context, closed: list[tuple[int
 
     # 3. Оплаченные заказы без спора: по окончании access_until (24 ч) → completed.
     rows = conn.execute(
-        "SELECT o.id, s.user_id, a.title FROM orders o JOIN sellers s ON s.id = o.seller_id "
-        "JOIN apps a ON a.id = o.app_id WHERE o.status IN ('paid', 'delivered') "
-        "AND o.access_until IS NOT NULL AND o.access_until <= ?", (now,),
+        "UPDATE orders SET status = 'completed', completed_at = ?, updated_at = ? "
+        "WHERE status IN ('paid', 'delivered') AND access_until IS NOT NULL AND access_until <= ? RETURNING id",
+        (now, now, now),
     ).fetchall()
     for row in rows:
-        conn.execute("UPDATE orders SET status = 'completed', completed_at = ?, updated_at = ? WHERE id = ?",
-                     (now, now, row["id"]))
         audit.record(conn, now_dt, None, "order.autocomplete", f"order:{row['id']}")
-        closed.append((row["user_id"], row["title"]))
+        events.append((row["id"], "autocompleted"))
     result["orders_autocompleted"] = len(rows)
 
     # 4. Ключи идемпотентности старше 24 ч, старые попытки входа.
@@ -63,10 +64,11 @@ def run_maintenance(conn: sqlite3.Connection, c: Context, closed: list[tuple[int
 
 
 async def run_once(c: Context) -> dict[str, int]:
-    closed: list[tuple[int, str]] = []
-    result = await c.db.tx(run_maintenance, c, closed)
-    for user_id, title in closed:
-        c.spawn(c.telegram.notify(user_id, f"Заказ закрыт: «{title}». Аккаунт снова свободен."))
+    events: list[tuple[str, str]] = []
+    result = await c.db.tx(run_maintenance, c, events)
+    # Только строки, которые UPDATE действительно перевёл: повторный проход ничего не пришлёт.
+    for order_id, event in events:
+        notifications.order_event(c, order_id, event)
     c.limiter.purge()
     if any(result.values()):
         log.info("maintenance: %s", result)

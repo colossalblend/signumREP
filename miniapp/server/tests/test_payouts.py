@@ -269,8 +269,8 @@ async def test_balance_math_and_lifecycle(rich):
 
     # Продавцу пришли уведомления без реквизитов.
     texts = [m["text"] for m in rich.tg.messages_to(SELLER_ID)]
-    assert "Выплата отправлена: 1 500 ₽." in texts
-    assert "Заявка на вывод отклонена: Банк не принял перевод" in texts
+    assert "Выплата отправлена: 1 500 ₽. Номер операции: OP-123." in texts
+    assert "Заявка на вывод 1 000 ₽ отклонена: Банк не принял перевод. Сумма снова доступна для вывода." in texts
     admin_msgs = rich.tg.messages_to(ADMIN_ID)
     new = [m for m in admin_msgs if m["text"].startswith("Новая заявка на вывод")]
     assert [m["text"] for m in new] == ["Новая заявка на вывод: 1 500 ₽, карта.",

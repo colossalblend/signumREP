@@ -52,6 +52,9 @@ class FakeTelegram(TelegramAPI):
         super().__init__("123456789:fake", "https://market.example")
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.fail: set[str] = set()
+        # Без пауз очереди отправки (сама очередь проверяется в test_notifications).
+        self.per_chat_interval = 0.0
+        self.global_interval = 0.0
 
     async def call(self, method: str, payload: dict[str, Any]) -> Any:
         self.calls.append((method, payload))
