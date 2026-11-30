@@ -165,6 +165,10 @@
   text-align: center;
 }
 
+.pw-amount__input:focus-visible {
+  box-shadow: none;
+}
+
 .pw-amount__input::placeholder {
   color: var(--text-4);
 }
@@ -232,8 +236,9 @@
   transition: box-shadow var(--dur-2) var(--ease-out), background-color var(--dur-2) var(--ease-out);
 }
 
-.pw-choice-row .pw-choice {
-  padding-right: 62px;
+.pw-choice__gap {
+  flex: none;
+  width: 40px;
 }
 
 .pw-choice.is-selected {
@@ -272,11 +277,14 @@
 }
 
 .pw-choice__title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-size: 15px;
   font-weight: 800;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 .pw-choice__sub {
@@ -290,7 +298,7 @@
 
 .pw-choice__del {
   position: absolute;
-  right: 36px;
+  right: 46px;
   top: 50%;
   translate: 0 -50%;
   display: grid;
@@ -387,9 +395,14 @@
 }
 
 .pw-networks {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+.pw-networks .chip {
+  justify-content: center;
+  width: 100%;
 }
 
 .pw-net-hint {
@@ -443,6 +456,7 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-height: calc(var(--vh-stable, 100vh) * 0.62);
   padding-bottom: 8px;
 }
 
@@ -756,11 +770,14 @@
 }
 
 .pw-item__dest {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-size: 15px;
   font-weight: 800;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 .pw-item__meta {
@@ -968,9 +985,8 @@
 .pw-admin__dest-title {
   font-size: 14.5px;
   font-weight: 800;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 .pw-admin__dest-sub {
@@ -1098,4 +1114,24 @@
   text-transform: none;
   color: var(--text);
   overflow-wrap: anywhere;
+}
+
+.pw-tabs {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.pw-tabs .segmented {
+  flex: none;
+}
+
+.pw-tabs .segmented__item {
+  flex: none;
+  padding: 0 12px;
+}
+
+/* Счётчики «Выплачено» и «Отклонено» — спокойные, не красные. */
+.pw-tabs .segmented__item:nth-of-type(n + 3) .segmented__badge {
+  background: var(--surface-2);
+  color: var(--text-2);
 }

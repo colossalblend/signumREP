@@ -101,7 +101,9 @@ export default function AdminPayoutsPage() {
         title="Выплаты"
         subtitle={data ? (counts.pending + counts.processing ? `Ждут перевода: ${formatMoney(waitingSum, currency)}` : "Все заявки обработаны") : " "}
       >
-        <SegmentedControl label="Статус заявок" size="sm" options={TABS.map((t) => ({ value: t.value, label: t.label, badge: counts[t.value] || undefined }))} value={current} onChange={setTab} />
+        <div className="h-scroll pw-tabs">
+          <SegmentedControl label="Статус заявок" block={false} options={TABS.map((t) => ({ value: t.value, label: t.label, badge: counts[t.value] || undefined }))} value={current} onChange={setTab} />
+        </div>
       </PageHeader>
 
       {error && !data ? (

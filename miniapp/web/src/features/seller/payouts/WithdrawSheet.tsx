@@ -8,7 +8,7 @@ import { ArrowLeft, Bitcoin, Check, ChevronRight, ClipboardPaste, CreditCard, Pl
 import { api, errorMessage, newIdempotencyKey } from "../../../api";
 import type { CreatePayoutRequest, CryptoNetwork, PayoutMethod, PayoutOptions, PayoutRequest, SavedPayoutDestination, SbpBank } from "../../../api/types";
 import { Chip, EmptyState, Field, Glass, GlassButton, SegmentedControl, Sheet, Skeleton, StarGlyph, SuccessBurst, toast } from "../../../components/ui";
-import { formatMoney, formatRelative } from "../../../lib/format";
+import { formatMoney, formatNumber, formatRelative } from "../../../lib/format";
 import { springs } from "../../../lib/motion";
 import { haptic } from "../../../lib/telegram";
 import { BankPicker } from "./BankPicker";
@@ -62,7 +62,9 @@ interface Draft {
 function useAutoHeight() {
   const [height, setHeight] = useState<number | "auto">("auto");
   const ro = useRef<ResizeObserver | null>(null);
+  const node = useRef<HTMLDivElement | null>(null);
   const ref = useCallback((el: HTMLDivElement | null) => {
+    node.current = el;
     ro.current?.disconnect();
     ro.current = null;
     if (!el || typeof ResizeObserver === "undefined") {
@@ -72,7 +74,7 @@ function useAutoHeight() {
     ro.current = new ResizeObserver(() => setHeight(el.offsetHeight));
     ro.current.observe(el);
   }, []);
-  return [ref, height] as const;
+  return [ref, height, node] as const;
 }
 
 const EMPTY: Draft = { cardNumber: "", cardHolder: "", phone: "", bank: null, recipient: "", network: "USDT_TRC20", address: "", memo: "" };
@@ -104,7 +106,11 @@ export function WithdrawSheet({ open, onClose, onCreated, onFinished }: Withdraw
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const key = useRef(newIdempotencyKey());
-  const [bodyRef, height] = useAutoHeight();
+  const [bodyRef, height, bodyNode] = useAutoHeight();
+  // Новый шаг — с начала, а не с прокрутки прошлого.
+  useEffect(() => {
+    bodyNode.current?.closest(".sheet__body")?.scrollTo({ top: 0 });
+  }, [step, bodyNode]);
 
   const currency = options?.currency ?? "RUB";
   const money = useCallback((n: number) => formatMoney(n, currency), [currency]);
@@ -207,6 +213,11 @@ export function WithdrawSheet({ open, onClose, onCreated, onFinished }: Withdraw
     setTouched(true);
     if (!detailsOk) {
       haptic.warning();
+      // Показываем первую ошибку, даже если она ниже края шита.
+      window.setTimeout(() => {
+        const el = bodyNode.current?.querySelector(".field.has-error");
+        el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      }, 60);
       return;
     }
     key.current = newIdempotencyKey();
@@ -496,6 +507,7 @@ function AmountStep({
   notEnough: boolean;
 }) {
   const id = useId();
+  const shown = text ? formatNumber(Number(text)) : "";
   if (tooMany) {
     return <EmptyState compact art="orders" title={`Уже ${tooMany} заявки ждут выплаты`} text="Новую можно отправить, когда одну из них обработают." />;
   }
@@ -506,7 +518,7 @@ function AmountStep({
       </label>
       <div className={`pw-amount__field ${error ? "has-error" : ""}`}>
         {currency === "XTR" && <StarGlyph size={34} />}
-        <span className="pw-amount__grow" data-value={text || "0"}>
+        <span className="pw-amount__grow" data-value={shown || "0"}>
           <input
             id={id}
             className="pw-amount__input t-num"
@@ -515,22 +527,30 @@ function AmountStep({
             autoComplete="off"
             enterKeyHint="next"
             placeholder="0"
-            maxLength={8}
-            value={text}
+            size={1}
+            maxLength={11}
+            value={shown}
             disabled={notEnough}
             aria-invalid={!!error || undefined}
             aria-describedby={`${id}-hint`}
-            onChange={(e) => onText(digitsOnly(e.target.value).replace(/^0+/, "").slice(0, 8))}
+            onChange={(e) => {
+              let d = digitsOnly(e.target.value).replace(/^0+/, "").slice(0, 8);
+              // Стёрли пробел между разрядами — стираем и цифру перед ним.
+              if (e.target.value.length < shown.length && d === text) d = d.slice(0, -1);
+              onText(d);
+            }}
             onBlur={onBlur}
           />
         </span>
         {currency === "RUB" && <span className="pw-amount__cur">₽</span>}
       </div>
-      <div className="pw-amount__quick">
-        <Chip selected={!!text && Number(text) === available} onClick={() => onText(String(available))} disabled={notEnough}>
-          Всё · {money(available)}
-        </Chip>
-      </div>
+      {!notEnough && (
+        <div className="pw-amount__quick">
+          <Chip selected={!!text && Number(text) === available} onClick={() => onText(String(available))}>
+            Всё · {money(available)}
+          </Chip>
+        </div>
+      )}
       <AnimatePresence mode="wait" initial={false}>
         <motion.p key={error ?? (notEnough ? "ne" : "hint")} id={`${id}-hint`} className={`pw-amount__hint ${error ? "is-error" : ""}`} role={error ? "alert" : undefined} initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={springs.snappy}>
           {error ?? (notEnough ? `Вывести можно от ${money(min)}. Пока доступно ${money(available)}` : `Доступно ${money(available)} · от ${money(min)}`)}
@@ -593,6 +613,7 @@ function SavedCard({
                 <span className="pw-choice__title">{saved.label}</span>
                 <span className="pw-choice__sub">Последний раз {formatRelative(saved.last_used_at)}</span>
               </span>
+              <span className="pw-choice__gap" aria-hidden="true" />
               <Radio on={selected} />
             </button>
             <button type="button" className="pw-choice__del" aria-label={`Удалить: ${saved.label}`} onClick={onAskDelete}>
@@ -728,7 +749,7 @@ function CryptoForm({ draft, patch, networks, addressErr, memoErr }: { draft: Dr
       <div className="pw-networks" role="radiogroup" aria-label="Сеть">
         {networks.map((n) => (
           <Chip key={n.id} role="radio" aria-checked={draft.network === n.id} selected={draft.network === n.id} onClick={() => patch({ network: n.id })}>
-            {n.label}
+            {NETWORK_LABEL[n.id] ?? n.label}
           </Chip>
         ))}
       </div>

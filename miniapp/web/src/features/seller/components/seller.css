@@ -228,6 +228,10 @@
   color: var(--text);
 }
 
+.sp-search input:focus-visible {
+  box-shadow: none;
+}
+
 .sp-search input::-webkit-search-cancel-button {
   display: none;
 }

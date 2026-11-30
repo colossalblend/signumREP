@@ -512,14 +512,15 @@ function createWorld(persona: Persona, currency: Currency): World {
 const SBP_BANKS: SbpBank[] = (sbpData as { banks: SbpBank[] }).banks;
 const SBP_UPDATED_AT: string = (sbpData as { updated_at: string }).updated_at;
 const CRYPTO_NETWORKS: PayoutOptions["crypto_networks"] = [
-  { id: "USDT_TRC20", label: "USDT TRC-20", hint: "Сеть Tron, адрес начинается с T" },
-  { id: "USDT_TON", label: "USDT TON", hint: "USDT в сети TON" },
-  { id: "TON", label: "TON", hint: "Монета TON. Для биржи нужен комментарий" },
-  { id: "BTC", label: "BTC", hint: "Биткоин, адрес bc1…, 1… или 3…" },
+  { id: "USDT_TRC20", label: "USDT · сеть TRON (TRC-20)", hint: "Адрес в сети TRON: начинается с T, 34 символа" },
+  { id: "USDT_TON", label: "USDT · сеть TON", hint: "Адрес кошелька TON: 48 символов, обычно начинается с UQ или EQ" },
+  { id: "TON", label: "Toncoin · сеть TON", hint: "Адрес кошелька TON: 48 символов, обычно начинается с UQ или EQ" },
+  { id: "BTC", label: "Bitcoin · сеть Bitcoin", hint: "Адрес начинается с bc1, 1 или 3" },
 ];
+const NETWORK_SHORT: Record<CryptoNetwork, string> = { USDT_TRC20: "USDT TRC-20", USDT_TON: "USDT TON", TON: "TON", BTC: "BTC" };
 const PAYOUT_MIN = 500;
 const PAYOUT_MAX_PENDING = 3;
-const networkLabel = (n: CryptoNetwork) => CRYPTO_NETWORKS.find((x) => x.id === n)?.label ?? n;
+const networkLabel = (n: CryptoNetwork) => NETWORK_SHORT[n] ?? n;
 const bankById = (id: string) => SBP_BANKS.find((b) => b.id === id);
 
 function destinationOf(method: PayoutMethod, secret: PayoutSecret): { label: string; bank_name?: string; network?: CryptoNetwork } {
