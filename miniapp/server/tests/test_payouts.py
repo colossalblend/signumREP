@@ -550,3 +550,46 @@ async def test_rotate_key_reencrypts_payouts(rich):
     digest, = conn.execute("SELECT dest_hash FROM payout_destinations").fetchone()
     assert digest == payouts.destination_hash(new, pv.normalize_card(CARD))
     conn.close()
+
+
+# ── tools/update_sbp_banks.py ───────────────────────────────────────────────
+
+def _tool():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+    import update_sbp_banks
+    return update_sbp_banks
+
+
+def test_update_sbp_banks_parse_and_write(tmp_path):
+    tool = _tool()
+    entries = [{"bankName": "Сбербанк", "schema": "bank100000000111", "logoURL": "x"},
+               {"bankName": "Т-\u0007Банк", "schema": "bank100000000004", "previousNames": ["Тинькофф Банк"]},
+               {"bankName": "Дубль", "schema": "bank100000000111"},
+               {"bankName": "Плохой id", "schema": "bank123"},
+               {"bankName": "x" * 200, "id": "100000000999"}]
+    entries += [{"bankName": f"Банк {i}", "schema": f"bank2{i:011d}"} for i in range(60)]
+    src = tmp_path / "c2b.json"
+    src.write_text(json.dumps({"version": "1.0", "dictionary": entries}, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "banks.json"
+    out.write_text(json.dumps({"updated_at": "x", "banks": [{"id": "100000000004", "name": "Т-Банк",
+                                                             "aliases": ["Тинькофф"]}]}), encoding="utf-8")
+    assert tool.main(["--from", str(src), "--out", str(out)]) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    banks = data["banks"]
+    assert banks[0] == {"id": "100000000111", "name": "Сбербанк"}
+    assert banks[1] == {"id": "100000000004", "name": "Т- Банк", "aliases": ["Тинькофф Банк", "Тинькофф"]}
+    assert len(banks[2]["name"]) == 80 and len(banks) == 63 and data["updated_at"].endswith("Z")
+    assert all(len(b["id"]) == 12 for b in banks)
+
+
+def test_update_sbp_banks_refuses_short_list(tmp_path):
+    tool = _tool()
+    src = tmp_path / "c2b.json"
+    src.write_text(json.dumps({"dictionary": [{"bankName": "Один", "schema": "bank100000000111"}]}),
+                   encoding="utf-8")
+    out = tmp_path / "banks.json"
+    out.write_text("keep", encoding="utf-8")
+    assert tool.main(["--from", str(src), "--out", str(out)]) == 1
+    assert out.read_text(encoding="utf-8") == "keep"
+    (tmp_path / "bad.json").write_text("not json", encoding="utf-8")
+    assert tool.main(["--from", str(tmp_path / "bad.json"), "--out", str(out)]) == 1
