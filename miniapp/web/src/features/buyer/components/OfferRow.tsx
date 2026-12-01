@@ -1,6 +1,6 @@
 // Строка продавца на экране приложения (как SellerRow десктопного Маркета).
 
-import { forwardRef } from "react";
+import { forwardRef, useState } from "react";
 import { motion } from "motion/react";
 import { ChevronRight } from "lucide-react";
 import type { Offer } from "../../../api/types";
@@ -16,16 +16,22 @@ export const OfferRow = forwardRef<HTMLButtonElement, { offer: Offer; cheapest: 
   ref,
 ) {
   const s = offer.seller;
+  // См. .glass--entering в glass.css: пока строка влетает (opacity+y+scale лесенкой),
+  // у неё самой нет backdrop-filter — на экране приложения может появляться сразу
+  // несколько продавцов, и без этого каждый кадр входной анимации пересчитывает
+  // размытие под каждой строкой одновременно. Снимается один раз после входа.
+  const [entered, setEntered] = useState(false);
   return (
     <motion.button
       ref={ref}
       layout="position"
       type="button"
-      className="offer-row glass glass--regular"
+      className={`offer-row glass glass--regular ${entered ? "" : "glass--entering"}`}
       initial={{ opacity: 0, y: 16, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1, transition: { ...springs.gentle, delay: Math.min(index, 8) * 0.05 } }}
       exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.15 } }}
       transition={springs.layout}
+      onAnimationComplete={() => setEntered(true)}
       whileTap={{ scale: 0.98 }}
       onClick={() => {
         haptic.press();
