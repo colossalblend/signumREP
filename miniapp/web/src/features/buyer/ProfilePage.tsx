@@ -3,10 +3,11 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { BadgeCheck, ChevronDown, ChevronRight, Clock3, LifeBuoy, ShoppingBag, Smartphone, Store } from "lucide-react";
+import { BadgeCheck, ChevronDown, ChevronRight, Clock3, FileText, LifeBuoy, ShoppingBag, Smartphone, Store } from "lucide-react";
 import { api, errorMessage, newIdempotencyKey } from "../../api";
 import type { SellerApplication } from "../../api/types";
 import { Field, Glass, GlassButton, PageHeader, SellerAvatar, Sheet, Skeleton, TextArea, TonePill, toast } from "../../components/ui";
+import { TermsSheet } from "../legal/TermsSheet";
 import { SELLER_STATUS } from "../../lib/labels";
 import { formatDate } from "../../lib/format";
 import { useAsync } from "../../lib/useAsync";
@@ -23,6 +24,7 @@ export default function ProfilePage() {
   const { data: application, loading: appLoading, reload: reloadApp } = useAsync((signal) => api.seller.application({ signal }), [me?.seller_status]);
   const [formOpen, setFormOpen] = useState(false);
   const [deviceOpen, setDeviceOpen] = useState(false);
+  const [termsOpen, setTermsOpen] = useState(false);
   if (!me) return null;
   const name = [me.user.first_name, me.user.last_name].filter(Boolean).join(" ");
   const status = me.seller_status;
@@ -124,6 +126,7 @@ export default function ProfilePage() {
           <Glass className="list-group" radius="xl" refract={false}>
             <LinkRow icon={<ShoppingBag />} title="Мои заказы" onClick={() => navigate("/orders")} />
             {status === "approved" && <LinkRow icon={<Store />} title="Продажи" onClick={() => navigate("/seller")} />}
+            <LinkRow icon={<FileText />} title="Правила покупки" onClick={() => setTermsOpen(true)} />
           </Glass>
         </Rise>
 
@@ -156,6 +159,7 @@ export default function ProfilePage() {
         }}
       />
       <DevicePickerSheet open={deviceOpen} onClose={() => setDeviceOpen(false)} />
+      <TermsSheet open={termsOpen} onClose={() => setTermsOpen(false)} />
     </div>
   );
 }
