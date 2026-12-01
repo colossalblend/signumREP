@@ -17,7 +17,7 @@ import { springs } from "../../lib/motion";
 import { useMe } from "../../app/MeProvider";
 import { IosWheel } from "./components/IosWheel";
 import { PhoneGlyph } from "./components/PhoneGlyph";
-import { iosTooOld } from "./lib";
+import { closestKnownIosVersion, iosTooOld, iosVersionFromUserAgent } from "./lib";
 import "./buyer.css";
 
 type Stage = "summary" | "model" | "ios";
@@ -58,11 +58,32 @@ export default function DevicePicker({ initial, minIos, confirmLabel = "Прод
   const [model, setModel] = useState(initial?.model ?? "");
   const [ios, setIos] = useState(initial?.ios ?? "");
   const [busy, setBusy] = useState(false);
+  // Запоминаем, какое именно значение подставили автоматически — чтобы показать
+  // «подставили по браузеру» только пока покупатель его не тронул (не подменять
+  // смысл подсказки после того, как он сам покрутил колесо на то же значение случайно).
+  const [autoDetectedIos, setAutoDetectedIos] = useState<string | null>(null);
 
   // Сохранённая версия могла пропасть из справочника — тогда берём самую новую.
   useEffect(() => {
     if (data && (!ios || !data.ios_versions.includes(ios))) setIos(data.ios_versions[0] ?? "");
   }, [data, ios]);
+
+  // Автоопределение версии iOS по User-Agent — только когда у покупателя ещё нет
+  // сохранённого iPhone (initial), и только при самом первом открытии справочника
+  // (ios пока пуст). Дальше покупатель крутит колесо сам — своей выбор не перезатираем.
+  // ВАЖНО: модель устройства по User-Agent не определяется (Apple не публикует её), это
+  // только подсказка версии — модель всё равно выбирает сам покупатель на шаге "model".
+  useEffect(() => {
+    if (initial || ios || !data || typeof navigator === "undefined") return;
+    const detected = iosVersionFromUserAgent(navigator.userAgent);
+    if (!detected) return;
+    const matched = closestKnownIosVersion(detected, data.ios_versions);
+    if (matched) {
+      setIos(matched);
+      setAutoDetectedIos(matched);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- запускаем один раз на справочник
+  }, [data]);
 
   const go = (next: Stage, d = 1) => {
     setDir(d);
@@ -174,8 +195,21 @@ export default function DevicePicker({ initial, minIos, confirmLabel = "Прод
 
             <div>
               <p className="picker__prompt">Какая версия iOS?</p>
-              <IosWheel values={data.ios_versions} value={ios} onChange={setIos} isDimmed={(v) => iosTooOld(v, minIos)} label="Версия iOS" />
-              <p className="picker__hint">Версию видно в «Настройки → Основные → Об этом устройстве»</p>
+              <IosWheel
+                values={data.ios_versions}
+                value={ios}
+                onChange={(v) => {
+                  setIos(v);
+                  if (v !== autoDetectedIos) setAutoDetectedIos(null);
+                }}
+                isDimmed={(v) => iosTooOld(v, minIos)}
+                label="Версия iOS"
+              />
+              <p className="picker__hint">
+                {autoDetectedIos === ios
+                  ? "Подставили по вашему браузеру — проверьте и поправьте, если не совпадает"
+                  : "Версию видно в «Настройки → Основные → Об этом устройстве»"}
+              </p>
             </div>
 
             <AnimatePresence initial={false}>{tooOld && <TooOld key="old" minIos={minIos!} />}</AnimatePresence>
