@@ -6,7 +6,7 @@ import { useLocation, useNavigate, useRoutes } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { ClipboardList, ShieldCheck, Store, Briefcase, UserRound } from "lucide-react";
 import { isMockMode, outsideTelegram } from "../api";
-import { CurrencyProvider, TabBar, Toaster, type TabItem } from "../components/ui";
+import { CurrencyProvider, supportsRefraction, TabBar, Toaster, type TabItem } from "../components/ui";
 import { startRoute, useBackButton } from "../lib/telegram";
 import { springs } from "../lib/motion";
 import { useMe } from "./MeProvider";
@@ -33,6 +33,28 @@ function useDirection(pathname: string): NavDirection {
   return dir.current;
 }
 
+// На время самого перехода между страницами (слайд/масштаб motion.div) временно отключаем
+// дорогой SVG-рефракшн у ВСЕХ стеклянных карточек на экране — тот же переключатель, что и у
+// LiquidGlassDefs (<html data-lg>). backdrop-filter с url()-фильтром (feDisplacementMap +
+// feSpecularLighting) пересчитывается на каждый кадр, когда элемент со стеклом (или его предок)
+// движется/масштабируется — именно это даёт заметное подлагивание при тапе по вкладке и смене
+// страницы. Обычный blur() на время короткой анимации — на глаз незаметно, а считается в разы
+// дешевле. Счётчик — потому что при смене страницы одновременно анимируются ДВА инстанса
+// (уходящая и приходящая страницы): рефракшн возвращаем только когда обе анимации завершились.
+let activeTransitions = 0;
+
+function beginTransitionLite(): void {
+  activeTransitions++;
+  if (typeof document !== "undefined") document.documentElement.dataset.lg = "blur";
+}
+
+function endTransitionLite(): void {
+  activeTransitions = Math.max(0, activeTransitions - 1);
+  if (activeTransitions === 0 && typeof document !== "undefined") {
+    document.documentElement.dataset.lg = supportsRefraction() ? "refract" : "blur";
+  }
+}
+
 function Routes() {
   const { me } = useMe();
   const location = useLocation();
@@ -47,7 +69,17 @@ function Routes() {
   return (
     <div className="app-pages">
       <AnimatePresence mode="popLayout" initial={false} custom={direction}>
-        <motion.div key={location.pathname} className="app-page" custom={direction} variants={pageVariants} initial="initial" animate="enter" exit="exit">
+        <motion.div
+          key={location.pathname}
+          className="app-page"
+          custom={direction}
+          variants={pageVariants}
+          initial="initial"
+          animate="enter"
+          exit="exit"
+          onAnimationStart={beginTransitionLite}
+          onAnimationComplete={endTransitionLite}
+        >
           {element}
         </motion.div>
       </AnimatePresence>
