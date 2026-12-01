@@ -80,7 +80,10 @@ function Routes() {
           onAnimationStart={beginTransitionLite}
           onAnimationComplete={endTransitionLite}
         >
-          {element}
+          {/* Продавец/админ/служебная витрина — lazy (routes.tsx): их чанк ещё не скачан при
+              первом переходе на такой маршрут. Покупательские страницы грузятся eager, поэтому
+              fallback почти никогда не виден на их маршрутах. */}
+          <Suspense fallback={null}>{element}</Suspense>
         </motion.div>
       </AnimatePresence>
     </div>
