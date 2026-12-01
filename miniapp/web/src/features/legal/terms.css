@@ -1,0 +1,73 @@
+/* ─────────────── Правила покупки (TermsSheet) ─────────────── */
+
+.terms {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-body);
+  color: var(--text-2);
+  padding-bottom: 8px;
+}
+
+.terms__updated {
+  margin: 0 0 4px;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.terms__lead {
+  margin: 0 0 8px;
+  color: var(--text);
+}
+
+.terms__section {
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+  margin-top: 14px;
+}
+
+.terms__section:first-of-type {
+  border-top: 0;
+  margin-top: 4px;
+  padding-top: 0;
+}
+
+.terms__h2 {
+  margin: 0 0 6px;
+  font-family: var(--font-display);
+  font-size: var(--fs-h3);
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.005em;
+}
+
+.terms p {
+  margin: 0 0 8px;
+}
+
+.terms ul {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.terms li {
+  padding-left: 2px;
+}
+
+.terms strong {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.terms__note {
+  margin-top: 18px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
