@@ -8,6 +8,7 @@ import { ChevronRight, ShieldCheck } from "lucide-react";
 import { api, errorMessage, isApiError, newIdempotencyKey } from "../../api";
 import type { AppDetail, BuyerDevice, Offer, Order } from "../../api/types";
 import { AppIcon, Glass, GlassButton, Price, SellerAvatar, Sheet, SuccessBurst, toast } from "../../components/ui";
+import { TermsSheet } from "../legal/TermsSheet";
 import { formatMoney } from "../../lib/format";
 import { openPayment, usePollOrder } from "../../lib/payments";
 import { haptic } from "../../lib/telegram";
@@ -48,6 +49,7 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
   const [busy, setBusy] = useState(false);
   const key = useRef(newIdempotencyKey());
   const [bodyRef, height] = useMeasuredHeight<HTMLDivElement>();
+  const [termsOpen, setTermsOpen] = useState(false);
 
   // Сохранённый iPhone (лежит в профиле на сервере) подставляется сразу: если он
   // подходит приложению, выбор пропускаем и открываем оплату. Сменить — тапом по строке iPhone.
@@ -136,6 +138,7 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
   const currency = me?.currency ?? "RUB";
 
   return (
+    <>
     <Sheet open={open} onClose={close} dismissible={!busy && step !== "paid"} title={TITLES[step]} subtitle={step === "device" ? "Проверим, что приложение встанет" : undefined}>
       <motion.div className="checkout" animate={{ height }} transition={springs.gentle} style={{ overflow: "hidden" }}>
         <div ref={bodyRef} className="checkout__inner">
@@ -202,9 +205,9 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
                 </p>
                 <p className="checkout__terms">
                   Нажимая «Оплатить», вы соглашаетесь с{" "}
-                  <a href="/terms.html" target="_blank" rel="noopener noreferrer">
+                  <button type="button" className="checkout__terms-link" onClick={() => (haptic.tap(), setTermsOpen(true))}>
                     правилами покупки
-                  </a>
+                  </button>
                   . Если приложение установится успешно, услуга считается оказанной и деньги не возвращаются.
                 </p>
                 <GlassButton size="lg" block loading={busy} onClick={pay}>
@@ -228,5 +231,7 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
         </div>
       </motion.div>
     </Sheet>
+    <TermsSheet open={termsOpen} onClose={() => setTermsOpen(false)} />
+    </>
   );
 }
