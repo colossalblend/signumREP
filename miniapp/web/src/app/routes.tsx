@@ -1,28 +1,35 @@
 // Карта маршрутов (HashRouter). Экраны живут в src/features/* — их заменяют другие агенты,
 // сохраняя default export и путь к файлу.
+//
+// Продавец/админ/служебная витрина лениво подгружаются (lazy + Suspense в Shell.tsx):
+// подавляющее большинство покупателей никогда их не открывает, а их код не должен входить
+// вinitial JS бандл. Покупательские экраны (Маркет/Приложение/Заказы/Профиль) остаются eager —
+// они нужны почти всем на первом экране, лишний Suspense-фолбэк там не оправдан.
 
-import type { ReactNode } from "react";
+import { lazy, type ReactNode } from "react";
 import type { Me } from "../api/types";
 import MarketPage from "../features/buyer/MarketPage";
 import AppPage from "../features/buyer/AppPage";
 import OrdersPage from "../features/buyer/OrdersPage";
 import OrderPage from "../features/buyer/OrderPage";
 import ProfilePage from "../features/buyer/ProfilePage";
-import SellerHomePage from "../features/seller/SellerHomePage";
-import SellerAccountsPage from "../features/seller/SellerAccountsPage";
-import SellerAccountPage from "../features/seller/SellerAccountPage";
-import SellerTwoFaPage from "../features/seller/SellerTwoFaPage";
-import SellerOrdersPage from "../features/seller/SellerOrdersPage";
-import SellerPayoutsPage from "../features/seller/SellerPayoutsPage";
-import AdminHomePage from "../features/admin/AdminHomePage";
-import AdminSellersPage from "../features/admin/AdminSellersPage";
-import AdminOrdersPage from "../features/admin/AdminOrdersPage";
-import AdminAppsPage from "../features/admin/AdminAppsPage";
-import AdminUsersPage from "../features/admin/AdminUsersPage";
-import AdminAuditPage from "../features/admin/AdminAuditPage";
-import AdminPayoutsPage from "../features/admin/AdminPayoutsPage";
-import KitPage from "./kit/KitPage";
 import { NotFoundScreen, SellerOnlyScreen } from "./Screens";
+
+const SellerHomePage = lazy(() => import("../features/seller/SellerHomePage"));
+const SellerAccountsPage = lazy(() => import("../features/seller/SellerAccountsPage"));
+const SellerAccountPage = lazy(() => import("../features/seller/SellerAccountPage"));
+const SellerTwoFaPage = lazy(() => import("../features/seller/SellerTwoFaPage"));
+const SellerOrdersPage = lazy(() => import("../features/seller/SellerOrdersPage"));
+const SellerPayoutsPage = lazy(() => import("../features/seller/SellerPayoutsPage"));
+const AdminHomePage = lazy(() => import("../features/admin/AdminHomePage"));
+const AdminSellersPage = lazy(() => import("../features/admin/AdminSellersPage"));
+const AdminOrdersPage = lazy(() => import("../features/admin/AdminOrdersPage"));
+const AdminAppsPage = lazy(() => import("../features/admin/AdminAppsPage"));
+const AdminUsersPage = lazy(() => import("../features/admin/AdminUsersPage"));
+const AdminAuditPage = lazy(() => import("../features/admin/AdminAuditPage"));
+const AdminPayoutsPage = lazy(() => import("../features/admin/AdminPayoutsPage"));
+// Служебная витрина компонентов (dev/демо) — тоже лениво, чтобы не весила на первом экране.
+const KitPage = lazy(() => import("./kit/KitPage"));
 
 export type Guard = "seller" | "admin";
 
