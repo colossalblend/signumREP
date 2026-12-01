@@ -67,3 +67,34 @@ export function useHiddenTooLong(ms: number, onStale: () => void) {
 
 /** Короткая подпись iPhone: «iPhone 15 Pro · iOS 18.1». */
 export const deviceLabel = (d: { model: string; ios: string }) => `${d.model} · iOS ${d.ios}`;
+
+/**
+ * Версия iOS из User-Agent покупателя («CPU iPhone OS 18_5 like Mac OS X» → "18.5"),
+ * или null, если открыто не с iPhone/не из WebKit (десктоп, Android, Telegram Desktop и т.п.).
+ *
+ * ВАЖНО — модель устройства здесь НЕ определяется: Apple намеренно не публикует модель
+ * (iPhone 15 / 16 Pro / …) через User-Agent ни в одном браузере на iOS, только платформу
+ * и версию системы. Так что это даёт только предзаполнение версии iOS — модель всё ещё
+ * выбирает сам покупатель.
+ */
+export function iosVersionFromUserAgent(ua: string): string | null {
+  const m = /CPU (?:iPhone )?OS (\d+)_(\d+)(?:_(\d+))?/.exec(ua);
+  if (!m) return null;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  return Number.isFinite(major) && Number.isFinite(minor) ? `${major}.${minor}` : null;
+}
+
+/**
+ * Ближайшая версия из справочника (ios_versions, от новой к старой), не новее обнаруженной.
+ * UA может дать патч-версию, которой нет в списке (список хранит укрупнённые релизы) —
+ * берём самую свежую из известных, которая покупателю точно подходит, а не придумываем
+ * несуществующую более новую.
+ */
+export function closestKnownIosVersion(detected: string, known: string[]): string | null {
+  let best: string | null = null;
+  for (const v of known) {
+    if (cmpVersion(v, detected) <= 0 && (best === null || cmpVersion(v, best) > 0)) best = v;
+  }
+  return best;
+}
