@@ -28,7 +28,7 @@ export function TabBar({ items }: { items: TabItem[] }) {
   const { pathname } = useLocation();
   return (
     <LayoutGroup id="tabbar">
-      <nav className="tabbar glass glass--strong" data-refract="true" aria-label="Разделы" style={{ "--tabs": items.length } as CSSProperties}>
+      <nav className="tabbar glass glass--chrome" data-refract="true" aria-label="Разделы" style={{ "--tabs": items.length } as CSSProperties}>
         {items.map((item) => {
           const active = isActive(pathname, item);
           return (
