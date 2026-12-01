@@ -24,9 +24,11 @@ MAX_BODY = 64 * 1024
 # плюс те же уточнения, что в мета-теге miniapp/web/index.html (оба CSP действуют одновременно,
 # поэтому они обязаны совпадать): стили-атрибуты для motion, картинки https/data (иконки
 # приложений, аватары Telegram), всё остальное — только свой origin.
+# script-src: только 'self' — SDK Telegram теперь лежит локально (web/public/vendor/), внешний
+# https://telegram.org больше не грузится (убран блокирующий тег, см. HANDOFF/перф-задачу).
 HTML_CSP = (
     "default-src 'self'; "
-    "script-src 'self' https://telegram.org; "
+    "script-src 'self'; "
     "frame-ancestors https://web.telegram.org https://*.telegram.org; "
     "style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; "
     "object-src 'none'; base-uri 'self'; form-action 'none'"
