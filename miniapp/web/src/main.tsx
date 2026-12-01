@@ -11,17 +11,25 @@ import "@fontsource/manrope/800.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
 
-import { initTelegram, normalizeLaunchHash } from "./lib/telegram";
-import { initApi } from "./api";
+import { initTelegram, normalizeLaunchHash, waitForTelegramSdk } from "./lib/telegram";
 import { JuicyBackground, LiquidGlassDefs } from "./components/ui";
-import App from "./app/App";
 
-// 1) Telegram: ready/expand, тема, безопасные зоны; 2) чистим хэш от параметров запуска —
-// HashRouter должен увидеть только маршрут (холодный старт на #/orders/<id> из бота).
-initTelegram();
-normalizeLaunchHash();
-
-void initApi().then(() => {
+/*
+ * SDK Telegram теперь грузится с defer (index.html), а не блокирующим синхронным тегом —
+ * это убирает задержку первой отрисовки, но значит, что window.Telegram.WebApp может быть
+ * ещё не готов в момент выполнения этого модуля. Ждём его (с коротким таймаутом — см.
+ * waitForTelegramSdk в lib/telegram.ts) и только после этого:
+ *   1) initTelegram()/normalizeLaunchHash() — сами читают window.Telegram;
+ *   2) импортируем ./app/App — он тянет MeProvider → ../api, а там isInTelegram()/
+ *      outsideTelegram вычисляются ОДИН РАЗ при первом импорте модуля. Импортируя App
+ *      только теперь, а не статически в начале файла, не даём этой проверке отработать
+ *      раньше срока и ошибочно решить, что боевая сборка открыта вне Telegram.
+ */
+void waitForTelegramSdk().then(async () => {
+  initTelegram();
+  normalizeLaunchHash();
+  const [{ initApi }, { default: App }] = await Promise.all([import("./api"), import("./app/App")]);
+  await initApi();
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <LiquidGlassDefs />
