@@ -94,6 +94,20 @@
   --glass-filter: url(#lg-refract-strong);
 }
 
+/*
+ * Облегчённое стекло для постоянно видимых элементов, которые плывут НАД
+ * прокручивающимся контентом (нижний таб-бар, компактная шапка при скролле).
+ * У них backdrop-filter пересчитывается на каждый кадр скролла — в отличие от
+ * шитов/тостов, где фон под стеклом не двигается. Плотность фона та же, что у
+ * --strong (чтобы вид не изменился), но блюр и SVG-преломление сильно легче.
+ */
+.glass--chrome {
+  --glass-b: 14px;
+  --glass-s: 1.6;
+  --glass-fill: var(--glass-tint-strong);
+  --glass-filter: url(#lg-refract-soft);
+}
+
 .glass--flat {
   box-shadow:
     inset 0 -14px 28px -22px var(--glass-inner-shade),
