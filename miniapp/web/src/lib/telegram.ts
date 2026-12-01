@@ -130,6 +130,33 @@ export function platform(): string {
   return webApp()?.platform ?? "web";
 }
 
+/**
+ * Ждёт появления window.Telegram.WebApp — SDK теперь грузится с defer (index.html), а не
+ * блокирующим синхронным тегом. Порядок выполнения скриптов по спецификации уже гарантирует,
+ * что SDK отработает раньше main.tsx, но это подстраховка на случай нестандартного поведения
+ * конкретного WebView (сторонние Android-клиенты, старые iOS) — короткий таймаут вместо
+ * зависания. Используется в main.tsx до импорта модулей, которые на старте читают
+ * window.Telegram (src/api/index.ts: isInTelegram()/outsideTelegram) — иначе боевая сборка
+ * внутри Telegram могла бы один раз ошибочно решить, что она открыта вне Telegram.
+ */
+export function waitForTelegramSdk(timeoutMs = 2000): Promise<void> {
+  if (typeof window === "undefined" || window.Telegram?.WebApp) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearInterval(poll);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const poll = window.setInterval(() => {
+      if (window.Telegram?.WebApp) finish();
+    }, 20);
+    const timer = window.setTimeout(finish, timeoutMs);
+  });
+}
+
 function atLeast(version: string): boolean {
   const wa = webApp();
   if (!wa || !isInTelegram()) return false;
