@@ -1,7 +1,7 @@
 {
-  "_comment": "Единый список для выбора iPhone (от новых к старым). Его читают сервер (devices.py) и демо-режим мини-аппа (web/src/api/mock.ts). Сверено 30.11.2026: актуальная iOS 27.2.1 (9 ноября 2026), iOS 27 вышла 14 сентября 2026; iPhone 18 Pro / 18 Pro Max — сентябрь 2026, iPhone 17e — март 2026. Обычный iPhone 18 ожидается весной 2027, складной iPhone не подтверждён — добавить, когда выйдут.",
+  "_comment": "Единый список для выбора iPhone (от новых к старым). Его читают сервер (devices.py) и демо-режим мини-аппа (web/src/api/mock.ts). Сверено 01.12.2026: актуальная iOS 27.2.1 (9 ноября 2026), iOS 27 вышла 14 сентября 2026; iPhone 18 Pro / 18 Pro Max и складной iPhone Duo — анонсированы 9 сентября 2026, в продаже с 23 октября 2026; iPhone 17e — март 2026. Обычный iPhone 18 ожидается весной 2027.",
   "models": [
-    "iPhone 18 Pro Max", "iPhone 18 Pro",
+    "iPhone Duo", "iPhone 18 Pro Max", "iPhone 18 Pro",
     "iPhone 17e",
     "iPhone 17 Pro Max", "iPhone 17 Pro", "iPhone Air", "iPhone 17",
     "iPhone 16e",
