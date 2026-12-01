@@ -38,7 +38,7 @@ async def test_me_device_and_device_catalog(env):
     me = await env.ok("GET", "/me")
     assert me["currency"] == "RUB" and me["bot_username"] == "signum_test_bot" and "device" not in me
     devices = await env.ok("GET", "/devices")
-    assert devices["models"][0].startswith("iPhone 18") and devices["ios_versions"][0].startswith("27.")
+    assert devices["models"][0] == "iPhone Duo" and devices["ios_versions"][0].startswith("27.")
     assert "iPhone 17" in devices["models"] and "26.0" in devices["ios_versions"] and "18.1" in devices["ios_versions"]
     me = await env.ok("PUT", "/me/device", json_body={"model": "iPhone 13", "ios": "17.5"})
     assert me["device"] == {"model": "iPhone 13", "ios": "17.5"}
