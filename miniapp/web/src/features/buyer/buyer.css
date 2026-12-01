@@ -806,10 +806,21 @@
   color: var(--text-3);
 }
 
-.checkout__terms a {
+.checkout__terms a,
+.checkout__terms-link {
   color: var(--accent-ink);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--accent-ink) 40%, transparent);
+}
+
+/* Открывает правила внутри мини-аппа (шитом) — не ссылка на внешнюю страницу. */
+.checkout__terms-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
 }
 
 .checkout__paid {
