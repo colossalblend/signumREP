@@ -6,7 +6,7 @@
          (Vite вставляет инлайн-скрипт HMR). style-src 'unsafe-inline' нужен motion — он пишет style-атрибуты. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'"
     />
     <meta
       name="viewport"
@@ -74,8 +74,14 @@
         .boot__bar::after { width: 100%; opacity: 0.6; }
       }
     </style>
-    <!-- SDK Telegram Mini Apps: должен загрузиться до приложения (синхронно). -->
-    <script src="https://telegram.org/js/telegram-web-app.js?59"></script>
+    <!-- SDK Telegram Mini Apps: храним локально (vendor/), не ходим на telegram.org при каждой
+         загрузке — убирает лишний DNS/TLS и внешний блокирующий запрос. defer — не блокирует
+         парсинг/первую отрисовку; порядок выполнения относительно модуля main.tsx в конце body
+         гарантирован спецификацией (defer-скрипты и module-скрипты выполняются по порядку их
+         появления в документе), так что window.Telegram.WebApp уже доступен, когда стартует
+         main.tsx. src/lib/telegram.ts (waitForTelegramSdk) всё равно подстраховывает коротким
+         таймаутом на случай нестандартного поведения конкретного WebView. -->
+    <script defer src="./vendor/telegram-web-app.59.js"></script>
   </head>
   <body>
     <div id="boot" role="status" aria-label="Загрузка">
