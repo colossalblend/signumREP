@@ -104,7 +104,7 @@ async def test_static_spa_served_with_strict_csp(env, tmp_path):
         assert "Signum" in await resp.text()
         csp = resp.headers["Content-Security-Policy"]
         assert "default-src 'self'" in csp
-        assert "script-src 'self' https://telegram.org" in csp
+        assert "script-src 'self'" in csp  # SDK Telegram теперь локальный файл, не внешний origin
         assert "frame-ancestors https://web.telegram.org https://*.telegram.org" in csp
         assert resp.headers["X-Content-Type-Options"] == "nosniff"
     js = await env.client.get("/assets/app.js")
