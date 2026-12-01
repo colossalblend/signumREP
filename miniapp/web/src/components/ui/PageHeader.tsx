@@ -48,7 +48,7 @@ export function PageHeader({ title, compactTitle, eyebrow, subtitle, actions, ch
       <AnimatePresence>
         {compact && (
           <motion.div
-            className="page-bar glass glass--strong"
+            className="page-bar glass glass--chrome"
             data-refract="true"
             initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
