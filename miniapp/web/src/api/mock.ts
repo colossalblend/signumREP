@@ -540,18 +540,18 @@ function seedPayouts(w: World) {
   const sv = (id: string, seller_id: string, method: PayoutMethod, usedAgo: number, secret: PayoutSecret) =>
     w.saved.set(id, { id, seller_id, method, secret, last_used_at: ago(usedAgo), ...destinationOf(method, secret) });
 
-  const visa: PayoutSecret = { card_number: "4242424242424242", card_holder: "ALINA MOROZOVA" };
+  const mir: PayoutSecret = { card_number: "2200123412341236", card_holder: "ALINA MOROZOVA" };
   const trc: PayoutSecret = { crypto_network: "USDT_TRC20", crypto_address: "TQ3hR1n7mXUsEBcE6BtVcBn9GDJN4ux9F2" };
   const tbank = sbpSecret("100000000004", "+79161234567", "Алина Морозова");
 
   // Демо-продавец: история и сохранённые реквизиты.
   w.carry.set(DEMO_SELLER, 9400);
   p("po_d1", DEMO_SELLER, "crypto", 2500, "paid", 16 * DAY, trc, { tx_ref: "7c1e0d5a9b3f42e8a6d1c0b9f8e7d6c5b4a39281706f5e4d3c2b1a0918273645" });
-  p("po_d2", DEMO_SELLER, "card", 3000, "paid", 8 * DAY, visa, { tx_ref: "Операция 48213907" });
+  p("po_d2", DEMO_SELLER, "card", 3000, "paid", 8 * DAY, mir, { tx_ref: "Операция 48213907" });
   p("po_d3", DEMO_SELLER, "sbp", 1500, "rejected", 5 * DAY, sbpSecret("100000000008", "+79161234567", "Алина Морозова"), { note: "Номер не привязан к Альфа-Банку. Проверьте банк и отправьте заявку снова" });
-  p("po_d4", DEMO_SELLER, "card", 800, "cancelled", 3 * DAY, visa);
+  p("po_d4", DEMO_SELLER, "card", 800, "cancelled", 3 * DAY, mir);
   p("po_d5", DEMO_SELLER, "sbp", 1200, "pending", 2 * HOUR, tbank);
-  sv("sd_1", DEMO_SELLER, "card", 8 * DAY, visa);
+  sv("sd_1", DEMO_SELLER, "card", 8 * DAY, mir);
   sv("sd_2", DEMO_SELLER, "sbp", 2 * HOUR, tbank);
   sv("sd_3", DEMO_SELLER, "crypto", 16 * DAY, trc);
 
