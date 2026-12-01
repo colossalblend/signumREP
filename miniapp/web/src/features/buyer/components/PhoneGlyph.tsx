@@ -11,13 +11,18 @@ function kindOf(model: string): Kind {
   const m = model.toLowerCase();
   const pro = m.includes("pro");
   const gen = Number(/iphone (\d+)/.exec(m)?.[1] ?? 0);
+  // Складной iPhone Duo (сентябрь 2026) не содержит номер поколения в названии —
+  // без этой проверки gen=0 попадал бы в ветку для самых старых моделей (круглый блок
+  // без квадратной подложки) и рисовался неверно. У Duo двойная камера, как у топовых
+  // «обычных» (не Pro) моделей.
+  const duo = m.includes("duo");
   // Одна камера: SE, XR, модели «e» (16e, 17e…) и Air.
   const eModel = /iphone \d+e\b/.test(m);
   const single = m.includes(" se") || m.includes("xr") || eModel || m.includes("air");
   const lenses: 1 | 2 | 3 = pro ? 3 : single ? 1 : 2;
   // Вертикальный блок камер: XS, а также 16 и 16 Plus.
   const vertical = (m.includes("xs") || (gen === 16 && !pro && !eModel)) && lenses === 2;
-  const square = gen >= 11 || pro;
+  const square = duo || gen >= 11 || pro;
   const finish = FINISHES[(gen + (pro ? 2 : 0) + m.length) % FINISHES.length];
   return { lenses, square, vertical, finish };
 }
