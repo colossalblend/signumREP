@@ -82,7 +82,15 @@ function RefractFilter({ id, scale, spec }: { id: string; scale: number; spec: n
   );
 }
 
-/** Монтируется один раз (main.tsx). Держит фильтры #lg-refract-soft / #lg-refract / #lg-refract-strong. */
+/**
+ * Монтируется один раз (main.tsx). Держит фильтры #lg-refract-soft / #lg-refract / #lg-refract-strong.
+ *
+ * На устройствах без поддержки (iOS/Safari, Android-WebView, слабые CPU — см. supportsRefraction())
+ * не монтирует даже сам <svg>: без этого три фильтра (feImage ×2 + feDisplacementMap +
+ * feSpecularLighting + feComposite ×2 на каждый) всё равно создавались бы в DOM и парсились
+ * движком рендеринга, хотя CSS их там никогда не применяет (data-lg остаётся "blur") — лишняя
+ * работа на старте именно там, где и так не хватает производительности для url()-фильтра.
+ */
 export function LiquidGlassDefs() {
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -103,6 +111,8 @@ export function LiquidGlassDefs() {
       root.dataset.lg = "blur";
     };
   }, []);
+
+  if (!supportsRefraction()) return null;
 
   return (
     <svg aria-hidden="true" focusable="false" width="0" height="0" style={{ position: "absolute", width: 0, height: 0, overflow: "hidden", pointerEvents: "none" }}>
