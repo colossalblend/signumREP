@@ -2,8 +2,10 @@ package pw.appbank.signum.data.api
 
 import okhttp3.CertificatePinner
 import okhttp3.ConnectionPool
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -29,7 +31,7 @@ object Http {
      * отобрать у вызывающего кода. Берём длину из заголовка и первые байты
      * только у своего API — у Apple там подписи и токены.
      */
-    private val diagInterceptor = okhttp3.Interceptor { chain ->
+    private val diagInterceptor = Interceptor { chain ->
         val req = chain.request()
         if (!DiagLog.isActive()) return@Interceptor chain.proceed(req)
         val started = System.currentTimeMillis()
@@ -59,37 +61,48 @@ object Http {
      * и проверки кода 2FA не повторяются никогда: второй такой запрос сжигает
      * код 2FA и наращивает счётчик неудачных попыток у Apple.
      */
-    private val retryInterceptor = okhttp3.Interceptor { chain ->
+    private val retryInterceptor = Interceptor { chain -> proceedWithRetry(chain) }
+
+    /**
+     * До [RetryPolicy.MAX_RETRIES] попыток, после которых возможен повтор, и
+     * одна последняя попытка без повтора: её ответ или исключение уходят
+     * вызывающему коду как есть. Цикл конечен по построению.
+     */
+    private fun proceedWithRetry(chain: Interceptor.Chain): Response {
         val req = chain.request()
-        var attempt = 0
-        while (true) {
-            attempt += 1
-            val result = try {
+        for (attempt in 1..RetryPolicy.MAX_RETRIES) {
+            val wait: Long = try {
                 val resp = chain.proceed(req)
-                if (!RetryPolicy.shouldRetryResponse(req.method, resp.code, attempt)) return@Interceptor resp
-                val wait = RetryPolicy.delayMs(attempt, RetryPolicy.parseRetryAfterMs(resp.header("Retry-After")))
+                if (!RetryPolicy.shouldRetryResponse(req.method, resp.code, attempt)) return resp
+                val code = resp.code
+                val ms = RetryPolicy.delayMs(attempt, RetryPolicy.parseRetryAfterMs(resp.header("Retry-After")))
                 // Тело ответа одноразовое и держит соединение: без close()
                 // несколько повторов дают «leaked connection» в логе OkHttp.
                 resp.close()
-                DiagLog.note("http", "повтор ${resp.code} через ${wait} мс: ${req.url}")
-                wait
+                DiagLog.note("http", "повтор $code через $ms мс: ${req.url}")
+                ms
             } catch (e: IOException) {
+                if (chain.call().isCanceled()) throw e
                 if (!RetryPolicy.shouldRetryFailure(req.method, e, attempt)) throw e
-                val wait = RetryPolicy.delayMs(attempt)
-                DiagLog.note("http", "повтор после ${e.javaClass.simpleName} через ${wait} мс: ${req.url}")
-                wait
+                val ms = RetryPolicy.delayMs(attempt)
+                DiagLog.note("http", "повтор после ${e.javaClass.simpleName} через $ms мс: ${req.url}")
+                ms
             }
-            if (result > 0) {
-                try {
-                    Thread.sleep(result)
-                } catch (interrupted: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw IOException("Запрос к Apple отменён.", interrupted)
-                }
-            }
+            pause(wait)
+            // Человек ушёл с экрана, вызов отменён: повторять уже некому.
+            if (chain.call().isCanceled()) throw IOException("Запрос к Apple отменён.")
         }
-        @Suppress("UNREACHABLE_CODE")
-        error("unreachable")
+        return chain.proceed(req)
+    }
+
+    private fun pause(ms: Long) {
+        if (ms <= 0) return
+        try {
+            Thread.sleep(ms)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IOException("Запрос к Apple отменён.", interrupted)
+        }
     }
 
     // Клиенты пересоздаются при смене прокси: OkHttp не позволяет изменить
