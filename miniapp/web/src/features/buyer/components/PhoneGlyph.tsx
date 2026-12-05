@@ -85,7 +85,7 @@ const TONES: Array<[RegExp, Tone]> = [
   // SE 3 — «Сияющая звезда»
   [/se\s*\(3/, { a: "#EEE8DF", b: "#CDC5B8", rail: "#FFFDF8" }],
   // 11 Pro / Pro Max — «Тёмно-зелёный»
-  [/iphone 11 pro/, { a: "#4F5C51", b: "#2D3832", rail: "#9CAB a0".replace(" ", "") }],
+  [/iphone 11 pro/, { a: "#4F5C51", b: "#2D3832", rail: "#9CABA0" }],
   // 11 — жёлтый
   [/iphone 11/, { a: "#F7DF8B", b: "#D4B759", rail: "#FCF0C3" }],
   // SE 2 — красный
