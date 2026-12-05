@@ -1,113 +1,85 @@
 // Официальное фото модели для крупной карточки подтверждения устройства.
 // В списке моделей остаётся лёгкий PhoneGlyph: десятки внешних изображений при открытии
 // шита ухудшили бы первый рендер и расходовали трафик Telegram WebView.
+//
+// Поведение:
+// 1. Пока фото грузится, видна SVG-подложка (PhoneGlyph) — карточка никогда не пустая.
+// 2. После onLoad фото проявляется через opacity (композитное свойство, без перерисовки).
+// 3. Ошибка загрузки или неизвестная модель → остаётся только SVG, без иконки битой картинки.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { PhoneGlyph } from "./PhoneGlyph";
 import "./phone-product-image.css";
 
 interface ProductImage {
   match: RegExp;
   src: string;
-  /** Короткое имя семейства для диагностик DOM и будущих визуальных тестов. */
+  /** Короткое имя семейства для диагностики DOM и будущих визуальных тестов. */
   family: string;
 }
+
+const CDN = "https://cdsassets.apple.com/live/7WUAS350/images/iphone";
 
 // Только проверенные изображения с официального CDN Apple из справочника моделей:
 // https://support.apple.com/ru-ru/108044
 // Более частные модели должны идти раньше общих.
 const PRODUCT_IMAGES: ProductImage[] = [
-  {
-    match: /iphone duo/i,
-    family: "iphone-duo",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-duo/iphone-duo-colors.png",
-  },
-  {
-    match: /iphone 18 pro max/i,
-    family: "iphone-18-pro-max",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-18-pro-max-colors.png",
-  },
-  {
-    match: /iphone 18 pro/i,
-    family: "iphone-18-pro",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-18-pro-colors.png",
-  },
-  {
-    match: /iphone 17 pro max/i,
-    family: "iphone-17-pro-max",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-17-pro-max-colors.png",
-  },
-  {
-    match: /iphone 17 pro/i,
-    family: "iphone-17-pro",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-17-pro-colors.png",
-  },
-  {
-    match: /^iphone 17(?:$|\s+(?:plus|mini))/i,
-    family: "iphone-17",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-17-colors.png",
-  },
-  {
-    match: /iphone air/i,
-    family: "iphone-air",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-air-colors.png",
-  },
-  {
-    match: /iphone 16 pro/i,
-    family: "iphone-16-pro",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-16-pro-colors.png",
-  },
-  {
-    match: /^iphone 16(?:$|\s+(?:plus|mini))/i,
-    family: "iphone-16",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-16-colors.png",
-  },
-  {
-    match: /iphone 14 pro/i,
-    family: "iphone-14-pro",
-    src: "https://cdsassets.apple.com/live/7WUAS350/images/iphone/iphone-14-pro-colors.png",
-  },
+  { match: /iphone duo/i, family: "iphone-duo", src: `${CDN}/iphone-duo/iphone-duo-colors.png` },
+  { match: /iphone 18 pro max/i, family: "iphone-18-pro-max", src: `${CDN}/iphone-18-pro-max-colors.png` },
+  { match: /iphone 18 pro/i, family: "iphone-18-pro", src: `${CDN}/iphone-18-pro-colors.png` },
+  { match: /iphone 17 pro max/i, family: "iphone-17-pro-max", src: `${CDN}/iphone-17-pro-max-colors.png` },
+  { match: /iphone 17 pro/i, family: "iphone-17-pro", src: `${CDN}/iphone-17-pro-colors.png` },
+  { match: /^iphone 17(?:$|\s+(?:plus|mini))/i, family: "iphone-17", src: `${CDN}/iphone-17-colors.png` },
+  { match: /iphone air/i, family: "iphone-air", src: `${CDN}/iphone-air-colors.png` },
+  { match: /iphone 16 pro/i, family: "iphone-16-pro", src: `${CDN}/iphone-16-pro-colors.png` },
+  { match: /^iphone 16(?:$|\s+(?:plus|mini))/i, family: "iphone-16", src: `${CDN}/iphone-16-colors.png` },
+  { match: /iphone 14 pro/i, family: "iphone-14-pro", src: `${CDN}/iphone-14-pro-colors.png` },
 ];
 
 function imageFor(model: string) {
-  return PRODUCT_IMAGES.find(({ match }) => match.test(model));
+  return PRODUCT_IMAGES.find(({ match }) => match.test(model.trim()));
 }
+
+/** Рендеры Apple «*-colors.png» альбомные (~4:3), поэтому контейнер шире, чем выше. */
+const ASPECT = 1.3;
 
 export function PhoneProductImage({ model, size = 96 }: { model: string; size?: number }) {
   const image = imageFor(model);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
 
-  useEffect(() => {
-    setFailedSrc(null);
-  }, [model]);
-
-  // CDN недоступен, модель старая или URL изменился: карточка не ломается и не
-  // показывает системную иконку битого изображения, а мгновенно возвращается к SVG.
-  if (!image || failedSrc === image.src) {
-    return (
-      <span className="phone-product-image phone-product-image--fallback" style={{ width: size, height: size }} aria-hidden="true">
-        <PhoneGlyph model={model} size={Math.round(size * 0.78)} />
-      </span>
-    );
-  }
+  const usePhoto = !!image && failedSrc !== image.src;
+  const loaded = usePhoto && loadedSrc === image.src;
+  const width = usePhoto ? Math.round(size * ASPECT) : size;
 
   return (
     <span
-      className="phone-product-image"
-      data-family={image.family}
-      style={{ width: size, height: size }}
+      className={`phone-product-image${usePhoto ? "" : " phone-product-image--fallback"}${loaded ? " is-loaded" : ""}`}
+      data-family={image?.family}
+      style={{ width, height: size }}
       aria-hidden="true"
     >
-      <img
-        src={image.src}
-        alt=""
-        width={size}
-        height={size}
-        decoding="async"
-        loading="eager"
-        draggable={false}
-        onError={() => setFailedSrc(image.src)}
-      />
+      {/* SVG-подложка: видна до загрузки фото и навсегда, если фото нет. */}
+      <span className="phone-product-image__glyph">
+        <PhoneGlyph model={model} size={Math.round(size * 0.78)} />
+      </span>
+      {usePhoto && (
+        <img
+          key={image.src}
+          src={image.src}
+          alt=""
+          width={width}
+          height={size}
+          decoding="async"
+          loading="eager"
+          // @ts-expect-error — атрибут поддерживается WebView, но отсутствует в типах React 18.
+          fetchpriority="high"
+          referrerPolicy="no-referrer"
+          draggable={false}
+          onLoad={() => setLoadedSrc(image.src)}
+          onError={() => setFailedSrc(image.src)}
+        />
+      )}
     </span>
   );
 }
