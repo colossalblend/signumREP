@@ -1,12 +1,26 @@
 package pw.appbank.signum.data.api
 
 import okhttp3.CertificatePinner
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 object Http {
     private val apiHost: String get() = Hx.apiHost()
+
+    /**
+     * Общий пул соединений для всех клиентов Apple.
+     *
+     * apple/appleFollow/itunes/itunesNoFollow ходят на одни и те же узлы
+     * (buy.itunes.apple.com, pNN-buy.itunes.apple.com, idmsa.apple.com). Со
+     * своим пулом у каждого на один и тот же хост открывалось до четырёх TLS-
+     * рукопожатий вместо одного: на мобильной сети это сотни миллисекунд на
+     * каждом шаге входа. newBuilder() наследует пул от родителя, но apple и
+     * itunes строятся независимо — поэтому пул задаётся явно.
+     */
+    private val applePool = ConnectionPool(5, 5, TimeUnit.MINUTES)
 
     /**
      * Строка в запись для поддержки на каждый запрос.
@@ -34,6 +48,50 @@ object Http {
         }
     }
 
+    /**
+     * Повтор транзиентных сбоев по [RetryPolicy].
+     *
+     * Прикладной интерцептор (addInterceptor), а не сетевой: повтор должен
+     * пережить смену маршрута и пересоздание соединения, а сетевой слой
+     * привязан к конкретному подключению.
+     *
+     * Что повторяется, решает RetryPolicy, и главное его правило — POST входа
+     * и проверки кода 2FA не повторяются никогда: второй такой запрос сжигает
+     * код 2FA и наращивает счётчик неудачных попыток у Apple.
+     */
+    private val retryInterceptor = okhttp3.Interceptor { chain ->
+        val req = chain.request()
+        var attempt = 0
+        while (true) {
+            attempt += 1
+            val result = try {
+                val resp = chain.proceed(req)
+                if (!RetryPolicy.shouldRetryResponse(req.method, resp.code, attempt)) return@Interceptor resp
+                val wait = RetryPolicy.delayMs(attempt, RetryPolicy.parseRetryAfterMs(resp.header("Retry-After")))
+                // Тело ответа одноразовое и держит соединение: без close()
+                // несколько повторов дают «leaked connection» в логе OkHttp.
+                resp.close()
+                DiagLog.note("http", "повтор ${resp.code} через ${wait} мс: ${req.url}")
+                wait
+            } catch (e: IOException) {
+                if (!RetryPolicy.shouldRetryFailure(req.method, e, attempt)) throw e
+                val wait = RetryPolicy.delayMs(attempt)
+                DiagLog.note("http", "повтор после ${e.javaClass.simpleName} через ${wait} мс: ${req.url}")
+                wait
+            }
+            if (result > 0) {
+                try {
+                    Thread.sleep(result)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("Запрос к Apple отменён.", interrupted)
+                }
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("unreachable")
+    }
+
     // Клиенты пересоздаются при смене прокси: OkHttp не позволяет изменить
     // прокси у готового клиента, а настройку человек меняет на ходу.
     fun rebuild() {
@@ -45,8 +103,20 @@ object Http {
         cdn = buildCdn()
     }
 
+    /**
+     * Клиент для авторизованных запросов к Apple.
+     *
+     * callTimeout(90) — потолок на ВЕСЬ вызов. connect/read ограничивают только
+     * отдельную операцию, поэтому цепочка «подключились, Apple отдаёт по байту,
+     * редирект, снова подключились» не упиралась ни в один из них, и экран
+     * входа висел бесконечно. 90 с с запасом хватает на полный вход с 2FA и
+     * перенаправлениями пода (StorePodRouting делает до 6 шагов).
+     */
     private fun buildApple(): OkHttpClient = ProxyConfig.wrap(OkHttpClient.Builder()
         .addInterceptor(diagInterceptor)
+        .addInterceptor(retryInterceptor)
+        .connectionPool(applePool)
+        .callTimeout(90, TimeUnit.SECONDS)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
@@ -65,6 +135,8 @@ object Http {
 
     private fun buildApi(): OkHttpClient = ProxyConfig.wrap(OkHttpClient.Builder()
         .addInterceptor(diagInterceptor)
+        .addInterceptor(retryInterceptor)
+        .callTimeout(45, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .certificatePinner(
@@ -91,6 +163,9 @@ object Http {
 
     private fun buildItunes(): OkHttpClient = ProxyConfig.wrap(OkHttpClient.Builder()
         .addInterceptor(diagInterceptor)
+        .addInterceptor(retryInterceptor)
+        .connectionPool(applePool)
+        .callTimeout(60, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(40, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -105,7 +180,15 @@ object Http {
         itunes.newBuilder().followRedirects(false).followSslRedirects(false).build()
         private set
 
-                                                                                                 
+    /**
+     * Загрузка IPA с CDN Apple.
+     *
+     * callTimeout здесь НЕ ставится сознательно: файлы бывают по несколько
+     * гигабайт, и любой потолок на весь вызов обрывал бы честную долгую
+     * загрузку. Ограничения остаются на отдельные операции (connect/read/write).
+     * Повторы тоже не нужны: докачка устроена на уровне UpdateDownloader и
+     * очереди задач, а слепой повтор гигабайтного GET только съел бы трафик.
+     */
     private fun buildCdn(): OkHttpClient = ProxyConfig.wrap(OkHttpClient.Builder()
         .addInterceptor(diagInterceptor)
         .connectTimeout(30, TimeUnit.SECONDS)
