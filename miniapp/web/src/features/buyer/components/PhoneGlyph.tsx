@@ -2,14 +2,15 @@
 // Задача — чтобы модели различались ГЛАЗАМИ: по форме корпуса, блоку камер и цвету.
 //
 // Геометрия и признаки взяты из описаний Apple (support.apple.com/ru-ru/108044):
-//   duo            — складной iPhone Duo: две створки, петля, внешний экран
-//   modern_pro     — 17/18 Pro и Pro Max: площадка камер ВО ВСЮ ШИРИНУ, 3 линзы в ряд,
-//                    LiDAR и вспышка справа от площадки
+//   duo            — складной iPhone Duo В СЛОЖЕННОМ ВИДЕ: шарнирная кромка вдоль
+//                    левого торца, сквозное плато с 2 линзами и вспышкой справа
+//   modern_pro     — 17/18 Pro и Pro Max: площадка камер ВО ВСЮ ШИРИНУ, 3 линзы
+//                    треугольником слева, микрофон, LiDAR и вспышка справа
 //   modern_plain   — 17: вертикальная пилюля, 2 линзы друг под другом
 //   modern_plain_16— 16/16 Plus: та же вертикальная пара линз
-//   modern_air     — iPhone Air: тонкая площадка, одна линза и вспышка
+//   modern_air     — iPhone Air: тонкая сквозная площадка, одна линза и вспышка
 //   modern_e       — 16e/17e: одна линза прямо на стекле, без подложки
-//   classic_pro    — 11–15 Pro(Max): квадратный модуль, 3 линзы треугольником
+//   classic_pro    — 11–16 Pro(Max): квадратный модуль, 3 линзы треугольником
 //   classic_plain  — 11–15 (не Pro): квадратный модуль, 2 линзы по диагонали
 //   x_era          — X/XS/XS Max: узкая вертикальная пилюля на 2 линзы
 //   xr             — XR: одна линза прямо на стекле
@@ -18,6 +19,10 @@
 //
 // Пропорции: корпус 40×86 в поле 48×92 — это 1:2.15 при реальных 1:2.167 (19.5:9).
 // Для корпусов эпохи iPhone 8 (8, 8 Plus, SE 2/3) — 40×82 и меньшее скругление.
+//
+// Сквозное плато (17/18 Pro, Air, Duo) рисуется ВНУТРИ рамки с зазором 1.05 под
+// металл, а его верхние углы повторяют скругление корпуса. Иначе контур плато
+// пересекает контур корпуса и в углах появляются «уши».
 //
 // Цвет корпуса — настоящая расцветка поколения, а не случайный оттенок.
 
@@ -119,8 +124,10 @@ function kindOf(model: string): Kind {
   if (xr) return "xr";
   if (gen === 8) return "legacy_home";
   if (eModel) return gen >= 16 ? "modern_e" : "classic_plain";
+  // Сквозное плато во всю ширину появилось только в 17 Pro. У 16 Pro — квадратный
+  // модуль эпохи 15 Pro, поэтому он идёт в classic_pro.
   if (gen >= 17) return pro ? "modern_pro" : "modern_plain";
-  if (gen === 16) return pro ? "modern_pro" : "modern_plain_16";
+  if (gen === 16) return pro ? "classic_pro" : "modern_plain_16";
   if (gen >= 11) return pro ? "classic_pro" : "classic_plain";
   return "classic_plain";
 }
@@ -129,6 +136,28 @@ function toneOf(model: string): Tone {
   const m = model.toLowerCase();
   for (const [re, tone] of TONES) if (re.test(m)) return tone;
   return SILVER;
+}
+
+/** Прямоугольник с индивидуальным радиусом каждого угла: [tl, tr, br, bl]. */
+function roundedPath(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  [tl, tr, br, bl]: [number, number, number, number],
+): string {
+  return [
+    `M ${x + tl} ${y}`,
+    `H ${x + w - tr}`,
+    `A ${tr} ${tr} 0 0 1 ${x + w} ${y + tr}`,
+    `V ${y + h - br}`,
+    `A ${br} ${br} 0 0 1 ${x + w - br} ${y + h}`,
+    `H ${x + bl}`,
+    `A ${bl} ${bl} 0 0 1 ${x} ${y + h - bl}`,
+    `V ${y + tl}`,
+    `A ${tl} ${tl} 0 0 1 ${x + tl} ${y}`,
+    "Z",
+  ].join(" ");
 }
 
 export function PhoneGlyph({ model, size = 40, muted = false }: { model: string; size?: number; muted?: boolean }) {
@@ -148,6 +177,13 @@ export function PhoneGlyph({ model, size = 40, muted = false }: { model: string;
   const bodyY = legacy ? 5 : 3;
   const bodyH = legacy ? 82 : 86;
   const bodyR = legacy ? 9.5 : kind === "x_era" || kind === "xr" ? 11 : 12;
+
+  // Зазор между контуром корпуса и сквозным плато: место под металлическую рамку.
+  const INSET = 1.05;
+  const plateauX = 4 + INSET;
+  const plateauW = 40 - INSET * 2;
+  const plateauY = bodyY + INSET;
+  const plateauTopR = bodyR - INSET;
 
   const defs = (
     <defs>
@@ -189,13 +225,40 @@ export function PhoneGlyph({ model, size = 40, muted = false }: { model: string;
     <circle key={`d-${cx}-${cy}`} cx={cx} cy={cy} r={r} fill="#15171D" stroke={t.rail} strokeOpacity="0.4" strokeWidth="0.5" />
   );
 
-  /** Подложка блока камер (стекло поверх корпуса). */
+  /** Микрофон рядом со вспышкой — маленькая точка, добавляет масштаб плато. */
+  const mic = (cx: number, cy: number) => (
+    <circle key={`m-${cx}-${cy}`} cx={cx} cy={cy} r="0.75" fill="#0E1016" fillOpacity="0.75" />
+  );
+
+  /** Подложка блока камер (стекло поверх корпуса) — для квадратных модулей. */
   const plate = (x: number, y: number, pw: number, ph: number, r: number) => (
     <g key={`p-${x}-${y}`}>
       <rect x={x} y={y} width={pw} height={ph} rx={r} fill="#101117" fillOpacity="0.26" />
       <rect x={x} y={y} width={pw} height={ph} rx={r} fill="none" stroke={t.rail} strokeOpacity="0.42" strokeWidth="0.8" />
     </g>
   );
+
+  /**
+   * Сквозная площадка камер (17/18 Pro, Air, Duo). Верхние углы повторяют
+   * скругление корпуса, нижние свои. Нижняя кромка — тень от того, что
+   * площадка приподнята над задней крышкой.
+   */
+  const plateau = (x: number, y: number, pw: number, ph: number, r: [number, number, number, number]) => {
+    const d = roundedPath(x, y, pw, ph, r);
+    return (
+      <g key={`pl-${x}-${y}`}>
+        <path d={d} fill="#101117" fillOpacity="0.24" />
+        <path d={d} fill="none" stroke={t.rail} strokeOpacity="0.4" strokeWidth="0.75" />
+        <path
+          d={`M ${x + 3} ${y + ph + 0.85} H ${x + pw - 3}`}
+          stroke="#05060A"
+          strokeOpacity="0.2"
+          strokeWidth="0.9"
+          strokeLinecap="round"
+        />
+      </g>
+    );
+  };
 
   const shell = (
     <>
@@ -230,32 +293,56 @@ export function PhoneGlyph({ model, size = 40, muted = false }: { model: string;
   let cam: ReactNode;
 
   if (kind === "duo") {
-    // Две створки: петля по центру, блок камер на левой, внешний экран на правой.
+    // Складной показан СЛОЖЕННЫМ: разложенный аппарат в вертикальное поле глифа
+    // не помещается — створки получаются 1:4 и выглядят сплющенными.
+    // Сзади видно: шарнирная кромка вдоль левого торца и сквозное плато
+    // с двумя камерами (Ultra Wide + Fusion) и вспышкой справа.
+    const hingeW = 4.4;
+    const hingeX = 4 + INSET;
+    const py = plateauY;
+    const ph = 19;
     cam = (
       <>
-        <g stroke="#0E1018" strokeOpacity="0.45">
-          <line x1="24" y1={bodyY + 2} x2="24" y2={bodyY + bodyH - 2} strokeWidth="1.8" />
+        <g>
+          <path
+            d={roundedPath(hingeX, bodyY + 0.9, hingeW, bodyH - 1.8, [bodyR - 0.9, 1.6, 1.6, bodyR - 0.9])}
+            fill="#0B0D14"
+            fillOpacity="0.2"
+          />
+          <line
+            x1={hingeX + hingeW}
+            y1={bodyY + 4}
+            x2={hingeX + hingeW}
+            y2={bodyY + bodyH - 4}
+            stroke={t.rail}
+            strokeOpacity="0.3"
+            strokeWidth="0.7"
+          />
+          {/* накладки петли сверху и снизу */}
+          <rect x={hingeX + 0.9} y={bodyY + 12} width={hingeW - 1.8} height="18" rx="1.2" fill={t.rail} fillOpacity="0.22" />
+          <rect x={hingeX + 0.9} y={bodyY + 56} width={hingeW - 1.8} height="18" rx="1.2" fill={t.rail} fillOpacity="0.22" />
         </g>
-        <g stroke={t.rail} strokeOpacity="0.3" strokeWidth="0.7">
-          <line x1="22.1" y1={bodyY + 2} x2="22.1" y2={bodyY + bodyH - 2} />
-          <line x1="25.9" y1={bodyY + 2} x2="25.9" y2={bodyY + bodyH - 2} />
-        </g>
-        {plate(7.5, 7, 11.5, 21, 5.75)}
-        {lens(13.25, 13, 3.6)}
-        {lens(13.25, 22, 3.6)}
-        <rect x="28.5" y="7" width="12" height="22" rx="4.5" fill="#0E1018" fillOpacity="0.3" stroke={t.rail} strokeOpacity="0.3" strokeWidth="0.7" />
+        {plateau(hingeX + hingeW + 0.6, py, plateauW - hingeW - 0.6, ph, [6.5, plateauTopR, 7, 7])}
+        {lens(18.4, py + 9.5, 4.1)}
+        {lens(27.8, py + 9.5, 4.1)}
+        {mic(35.2, py + 5.6)}
+        {flash(35.4, py + 10.4, 1.85)}
       </>
     );
   } else if (kind === "modern_pro") {
     // Сквозная площадка во всю ширину — главный внешний признак 17/18 Pro.
+    // Линзы треугольником СЛЕВА, справа — микрофон, вспышка и LiDAR.
+    const py = plateauY;
+    const ph = 21;
     cam = (
       <>
-        {plate(4, bodyY + 2, 40, 19, 8)}
-        {lens(12.5, bodyY + 11.5, 4.2)}
-        {lens(22, bodyY + 11.5, 4.2)}
-        {lens(31.5, bodyY + 11.5, 4.2)}
-        {flash(38.5, bodyY + 7.6, 1.8)}
-        {lidar(38.5, bodyY + 15, 1.7)}
+        {plateau(plateauX, py, plateauW, ph, [plateauTopR, plateauTopR, 7, 7])}
+        {lens(12.9, py + 6.9, 4)}
+        {lens(12.9, py + 14.6, 4)}
+        {lens(20.9, py + 10.75, 4)}
+        {flash(35.6, py + 6.4, 1.85)}
+        {mic(35.6, py + 10.6)}
+        {lidar(35.6, py + 14.6, 1.75)}
       </>
     );
   } else if (kind === "modern_plain" || kind === "modern_plain_16") {
@@ -267,11 +354,14 @@ export function PhoneGlyph({ model, size = 40, muted = false }: { model: string;
       </>
     );
   } else if (kind === "modern_air") {
+    const py = plateauY;
+    const ph = 15.5;
     cam = (
       <>
-        {plate(4, bodyY + 2, 40, 15, 7)}
-        {lens(12.5, bodyY + 9.5, 4.2)}
-        {flash(21.5, bodyY + 6.6, 1.8)}
+        {plateau(plateauX, py, plateauW, ph, [plateauTopR, plateauTopR, 6.5, 6.5])}
+        {lens(13.2, py + 7.75, 4.1)}
+        {mic(21.4, py + 7.75)}
+        {flash(27.2, py + 7.75, 1.85)}
       </>
     );
   } else if (kind === "modern_e") {
