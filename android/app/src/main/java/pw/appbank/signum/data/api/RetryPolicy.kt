@@ -72,16 +72,20 @@ object RetryPolicy {
      * получит ошибку втрое медленнее.
      *
      * Ошибки проверки сертификата ([SSLPeerUnverifiedException],
-     * [SSLHandshakeException]) тоже не повторяем: у нас включён пиннинг, и
-     * повтор при подмене сертификата лишь упорнее стучится к перехватчику.
+     * [SSLHandshakeException]) тоже не повторяем: повтор их не исправит, а при
+     * подмене сертификата лишь упорнее стучится к перехватчику.
+     *
+     * Порядок веток важен: [SocketTimeoutException] наследуется от
+     * [InterruptedIOException], поэтому проверяется раньше. Остальные
+     * InterruptedIOException — это отмена вызова или общий callTimeout OkHttp,
+     * их повтором не лечат.
      */
     fun isRetryableFailure(error: Throwable): Boolean = when (error) {
         is UnknownHostException -> false
         is SSLPeerUnverifiedException -> false
         is SSLHandshakeException -> false
-        // Прерывание (отмена экрана, закрытие приложения) повтором не лечится.
-        is InterruptedIOException -> error !is SocketTimeoutException
         is SocketTimeoutException -> true
+        is InterruptedIOException -> false
         is SocketException -> true
         is SSLException -> true
         is ProtocolException -> true
