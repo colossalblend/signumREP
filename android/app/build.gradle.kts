@@ -13,7 +13,10 @@ android {
     defaultConfig {
         applicationId = "com.appbank.signum"
         minSdk = 26
-        targetSdk = 37
+        // targetSdk поднимать только после прогона на устройстве: новые
+        // ограничения платформы задевают установку по USB/Wi-Fi и запуск
+        // libsapsigner.so.
+        targetSdk = 36
         versionCode = 45
         versionName = "1.2.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -39,8 +42,12 @@ android {
     }
 
     lint {
-        // lintVital падает изнутри на SignumViewModel.kt: «Унеожиданная ошибка». Обычный
-        // lint остаётся включённым — отключена только проверка, которая валит релизную сборку.
+        // lintVital падает изнутри на SignumViewModel.kt: «Unexpected failure
+        // during lint analysis (this is a bug in lint or one of the libraries
+        // it depends on)», «Unexpected owner function: null». Это поломка
+        // самого анализатора на большом файле, а не ошибка в коде: Kotlin
+        // компилируется, APK собирается. Обычный lint оставляем включённым —
+        // отключена только проверка, которая валит релизную сборку.
         checkReleaseBuilds = false
     }
 
@@ -80,6 +87,8 @@ android {
             excludes += "META-INF/*.version"
         }
         jniLibs {
+            // The SAP signer ships as an executable named libsapsigner.so and is
+            // run from nativeLibraryDir; it must be extracted to disk to exec.
             useLegacyPackaging = true
         }
     }
