@@ -37,24 +37,30 @@ const PRODUCT_IMAGES: ProductImage[] = [
 ];
 
 function imageFor(model: string) {
-  return PRODUCT_IMAGES.find(({ match }) => match.test(model.trim()));
+  const name = model.trim();
+  return PRODUCT_IMAGES.find(({ match }) => match.test(name));
 }
 
 /** Рендеры Apple «*-colors.png» альбомные (~4:3), поэтому контейнер шире, чем выше. */
 const ASPECT = 1.3;
+
+// React 18 не знает проп fetchPriority, но пропускает неизвестные атрибуты в нижнем
+// регистре в DOM как есть. Спред вместо @ts-expect-error: сборка не зависит от того,
+// появится ли атрибут в типах.
+const HIGH_PRIORITY = { fetchpriority: "high" } as object;
 
 export function PhoneProductImage({ model, size = 96 }: { model: string; size?: number }) {
   const image = imageFor(model);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
 
-  const usePhoto = !!image && failedSrc !== image.src;
-  const loaded = usePhoto && loadedSrc === image.src;
-  const width = usePhoto ? Math.round(size * ASPECT) : size;
+  const photo = image && failedSrc !== image.src ? image : null;
+  const loaded = photo !== null && loadedSrc === photo.src;
+  const width = photo ? Math.round(size * ASPECT) : size;
 
   return (
     <span
-      className={`phone-product-image${usePhoto ? "" : " phone-product-image--fallback"}${loaded ? " is-loaded" : ""}`}
+      className={`phone-product-image${photo ? "" : " phone-product-image--fallback"}${loaded ? " is-loaded" : ""}`}
       data-family={image?.family}
       style={{ width, height: size }}
       aria-hidden="true"
@@ -63,21 +69,20 @@ export function PhoneProductImage({ model, size = 96 }: { model: string; size?: 
       <span className="phone-product-image__glyph">
         <PhoneGlyph model={model} size={Math.round(size * 0.78)} />
       </span>
-      {usePhoto && (
+      {photo && (
         <img
-          key={image.src}
-          src={image.src}
+          key={photo.src}
+          src={photo.src}
           alt=""
           width={width}
           height={size}
           decoding="async"
           loading="eager"
-          // @ts-expect-error — атрибут поддерживается WebView, но отсутствует в типах React 18.
-          fetchpriority="high"
           referrerPolicy="no-referrer"
           draggable={false}
-          onLoad={() => setLoadedSrc(image.src)}
-          onError={() => setFailedSrc(image.src)}
+          onLoad={() => setLoadedSrc(photo.src)}
+          onError={() => setFailedSrc(photo.src)}
+          {...HIGH_PRIORITY}
         />
       )}
     </span>
