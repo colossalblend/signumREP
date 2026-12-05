@@ -1,5 +1,5 @@
 {
-  "v5": "Sorvigolova/ipatool 1.3.4 ipatool-cpp (windows_amd64)",
+  "v5": "Sorvigolova/ipatool 1.3.6 ipatool-cpp (windows_amd64)",
   "device_tools": "kda2495/IPA_Downloader 4.5.1",
   "device_tools_release": "https://github.com/kda2495/IPA_Downloader/releases/tag/4.5.1",
   "ideviceinfo_sha256": "173ffe6f876044dabb24a2689d7b0e89642f4ede90a59b12325d863e2a49e51",
@@ -7,12 +7,19 @@
   "ideviceinstaller_sha256": "8e5ff1b5cc12628f909b9fe4e17d35946761f27b1460a09efd73b6fb776b110b",
   "libimobiledevice_sha256": "ca78ce68f50f77e08ece6be1310097470b63b797d4694486933ab69df7db9d54",
   "libplist_sha256": "12afd1c8bede7b7018eb572f08f8d6bba8e637df60c01202a83df283f36ff428",
-  "verified_at": "2026-11-25",
-  "v5_version": "1.3.4",
-  "v5_sha256": "3ab8167cbe3a36f3e12bf20ba4e7b9bd06a7b3165566973de3758786894edb0f",
-  "v5_source": "https://github.com/Sorvigolova/ipatool/releases/tag/1.3.4",
-  "v5_archive_sha256": "f825512372346f2a29bd3be6ee9a2234a4de9781cdfbb597299d6a06ff36eb43",
-  "v5_archive_name": "windows_amd64_ipatool-cpp-1.3.4.zip",
-  "v5_via": "kda2495/IPA_Downloader 4.5.1 MainApp/windows_amd64 (identical sha256 to upstream release)",
+  "verified_at": "2026-12-05",
+  "v5_version": "1.3.6",
+  "v5_source": "https://github.com/Sorvigolova/ipatool/releases/tag/1.3.6",
+  "v5_archive_name": "ipatool-cpp-1.3.6-windows-amd64.zip",
+  "v5_archive_sha256": "5620274be253ebe175720888db7bc9d4d94ca725aea9f4b7551e6174a9addd4b",
+  "v5_binary_sha256": "recompute when unpacking the 1.3.6 archive into apple-tools/windows-x64/v5/ipatool.exe",
+  "v5_previous": {
+    "version": "1.3.4",
+    "binary_sha256": "3ab8167cbe3a36f3e12bf20ba4e7b9bd06a7b3165566973de3758786894edb0f",
+    "archive_sha256": "f825512372346f2a29bd3be6ee9a2234a4de9781cdfbb597299d6a06ff36eb43",
+    "archive_name": "windows_amd64_ipatool-cpp-1.3.4.zip",
+    "via": "kda2495/IPA_Downloader 4.5.1 MainApp/windows_amd64"
+  },
+  "v5_via": "upstream GitHub release (IPA_Downloader 4.5.1 still ships 1.3.4)",
   "ipa_downloader_sha256": "b7888586773a5a4f1e51616515231208dd94de64cbd0408c5cac805c3c4b7486"
 }
