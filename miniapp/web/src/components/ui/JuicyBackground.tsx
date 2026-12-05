@@ -1,10 +1,10 @@
-// Сочный фон: большие размытые «фрукты» медленно дрейфуют (только transform — дёшево для GPU),
-// сверху — тонкое зерно. Именно его преломляет стекло. Монтируется один раз в main.tsx.
-// С prefers-reduced-motion пятна стоят на месте.
+// Сочный фон: четыре мягких градиентных пятна медленно дрейфуют только в полном
+// профиле. На Android/слабых устройствах CSS оставляет два статичных пятна, чтобы
+// стекло и прокрутка не конкурировали с полноэкранной анимацией за GPU.
 
 import "./juicy-background.css";
 
-const BLOBS = ["tangerine", "grapefruit", "plum", "sun", "lime", "berry"] as const;
+const BLOBS = ["tangerine", "grapefruit", "plum", "sun"] as const;
 
 export function JuicyBackground() {
   return (
