@@ -1,5 +1,8 @@
 package pw.appbank.signum.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,107 +18,130 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Text
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.animation.animateContentSize
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.NorthEast
 import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import pw.appbank.signum.data.catalog.StoreSearch
-import pw.appbank.signum.data.models.AppStoreSearchHit
-import pw.appbank.signum.data.models.StoreDeveloper
-import pw.appbank.signum.ui.theme.Brand600
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import pw.appbank.signum.data.catalog.CatalogResolve
 import pw.appbank.signum.data.catalog.CatalogSearch
+import pw.appbank.signum.data.catalog.StoreSearch
 import pw.appbank.signum.data.catalog.detectBankAlt
 import pw.appbank.signum.data.catalog.displayName
 import pw.appbank.signum.data.models.AccountRestoreScan
 import pw.appbank.signum.data.models.AccountRestoreVersion
+import pw.appbank.signum.data.models.AppStoreSearchHit
 import pw.appbank.signum.data.models.AppStoreVersion
 import pw.appbank.signum.data.models.CatalogApp
-import pw.appbank.signum.data.models.CatalogInstallOffer
-import pw.appbank.signum.ui.SignumViewModel
-import androidx.compose.ui.graphics.Brush
 import pw.appbank.signum.data.models.CatalogBanner
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import pw.appbank.signum.ui.theme.Brand400
+import pw.appbank.signum.data.models.CatalogInstallOffer
+import pw.appbank.signum.data.models.StoreDeveloper
+import pw.appbank.signum.ui.SignumViewModel
+import pw.appbank.signum.ui.components.CardShape
+import pw.appbank.signum.ui.components.DialogSurface
+import pw.appbank.signum.ui.components.Notice
+import pw.appbank.signum.ui.components.NoticeTone
 import pw.appbank.signum.ui.components.PageHeader
-import pw.appbank.signum.ui.components.TestFlightSheet
 import pw.appbank.signum.ui.components.Panel
 import pw.appbank.signum.ui.components.PrimaryButton
 import pw.appbank.signum.ui.components.PromoBanner
+import pw.appbank.signum.ui.components.SearchField
 import pw.appbank.signum.ui.components.SecondaryButton
 import pw.appbank.signum.ui.components.SignumField
+import pw.appbank.signum.ui.components.SkeletonBlock
+import pw.appbank.signum.ui.components.StatusChip
 import pw.appbank.signum.ui.components.StatusLine
-import pw.appbank.signum.ui.theme.Brand300
-import pw.appbank.signum.ui.theme.Brand500
-import pw.appbank.signum.ui.theme.Space800
+import pw.appbank.signum.ui.components.TestFlightSheet
+import pw.appbank.signum.ui.components.TextAction
+import pw.appbank.signum.ui.components.rememberCopyText
+import pw.appbank.signum.ui.theme.SignumColors
 import pw.appbank.signum.ui.theme.signumColors
 
+/**
+ * Каталог — витрина Signum: баннеры, поиск, разделы карточек, результаты
+ * App Store и разработчики, а поверх — окна приложения, версий и разработчика.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> Unit = {}) {
-    val s = vm.state.collectAsState().value
+    val s by vm.state.collectAsStateWithLifecycle()
     val c = signumColors
-    val apps = vm.visibleApps()
-    val sections = vm.catalogSections()
+    val haptic = LocalHapticFeedback.current
+    val reduceMotion = s.settings.motionReduced
+    // Поиск по каталогу и разбиение на разделы — только когда меняются их
+    // входные данные. Раньше они пересчитывались на каждую перекомпоновку
+    // экрана: любой процент загрузки в очереди или тик OTA гонял поиск заново.
+    val apps = remember(s.catalog, s.groupFilter, s.search) { vm.visibleApps().distinctBy { it.id } }
+    val sections = remember(s.catalog, s.groups, s.groupFilter, s.search) { vm.catalogSections() }
     var catalogSort by rememberSaveable { mutableStateOf("default") }
     var compatibility by rememberSaveable { mutableStateOf("all") }
-    val deviceIos = vm.deviceIos()
+    val deviceIos = s.selectedDevice?.productVersion
     val displayedApps = remember(apps, catalogSort, compatibility, deviceIos) {
         // Без подключённого iPhone фильтр совместимости не действует — как на ПК.
         val compatible = if (deviceIos.isNullOrBlank()) apps else when (compatibility) {
@@ -155,6 +182,8 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
         exportPending = false
         devExportPending = false
     }
+    // «Назад» в режиме выбора снимает режим, а не уходит с экрана.
+    BackHandler(enabled = s.selectMode) { vm.setSelectMode(false) }
     val tfApp = s.testFlightApp
     if (tfApp != null && s.testFlightUrl.isNotBlank()) {
         // Про TestFlight на телефоне знаем, только если iPhone уже опрошен:
@@ -176,7 +205,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
             goInstalls()
         }
     }
-    val favorites = s.settings.favoriteAppIds.toSet()
+    val favorites = remember(s.settings.favoriteAppIds) { s.settings.favoriteAppIds.toSet() }
     val typedQuery = s.search.trim().length >= 2
     // Одно приложение — одна карточка: результат App Store с тем же ID, что у
     // приложения каталога, превращается в карточку каталога, а если она уже
@@ -187,328 +216,286 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
     val mergedStore = remember(s.storeHits, s.catalog, shownCatalogIds) {
         StoreSearch.mergeWithCatalog(s.storeHits, s.catalog, shownCatalogIds)
     }
+    val devHits = remember(s.devHits) { s.devHits.distinctBy { it.artistId } }
     val onCatalogCard: (CatalogApp) -> Unit = { app ->
-        if (s.selectMode) vm.toggleSelected(app.id) else vm.openOffer(app)
+        if (s.selectMode) {
+            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            vm.toggleSelected(app.id)
+        } else {
+            vm.openOffer(app)
+        }
     }
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(164.dp),
+    val onFavorite: (CatalogApp) -> Unit = { app ->
+        haptic.performHapticFeedback(
+            if (app.id in favorites) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn,
+        )
+        vm.toggleFavorite(app.id)
+    }
+    // Появление и перестановка карточек при фильтрах и поиске — плавные,
+    // если человек не просил убрать анимации.
+    val itemMotion: LazyGridItemScope.() -> Modifier = {
+        if (reduceMotion) Modifier else Modifier.animateItem()
+    }
+    val gridState = rememberLazyGridState()
+
+    PullToRefreshBox(
+        isRefreshing = s.catalogLoading && s.catalog.isNotEmpty(),
+        onRefresh = vm::loadCatalog,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(18.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Баннеры — первым делом, как на ПК: предупреждение должно попасться
-        // на глаза раньше, чем человек полезет ставить приложение.
-        if (s.banners.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    s.banners.forEach { banner -> CatalogBannerCard(banner) }
-                    Spacer(Modifier.height(2.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(164.dp),
+            state = gridState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Баннеры — первым делом, как на ПК: предупреждение должно попасться
+            // на глаза раньше, чем человек полезет ставить приложение.
+            if (s.banners.isNotEmpty()) {
+                item(key = "banners", span = { GridItemSpan(maxLineSpan) }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        s.banners.forEach { banner -> CatalogBannerCard(banner) }
+                    }
                 }
             }
-        }
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column {
-                PageHeader(
-                    title = "Каталог",
-                    subtitle = deviceIos?.let { "Банки и важные приложения · iPhone iOS $it" }
-                        ?: "Банки и важные приложения для вашего iPhone",
-                ) {
-                    SecondaryButton("Обновить", onClick = { vm.loadCatalog() })
-                }
-                Spacer(Modifier.height(14.dp))
-                PromoBanner(
-                    title = "iPhone по проводу",
-                    text = "Подключите кабель, разблокируйте iPhone и нажмите «Доверять».",
+            item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+                CatalogHeader(
+                    s = s,
+                    deviceIos = deviceIos,
+                    catalogSort = catalogSort,
+                    onSort = { catalogSort = it },
+                    compatibility = compatibility,
+                    onCompatibility = { compatibility = it },
+                    onRefresh = vm::loadCatalog,
+                    onSearch = vm::setSearch,
+                    onGroup = vm::setGroup,
+                    onDismissRegion = vm::dismissRegionNotice,
+                    onSelectMode = vm::setSelectMode,
+                    onInstallSelected = { vm.installSelected(goInstalls) },
                 )
-                Spacer(Modifier.height(12.dp))
-                SignumField(
-                    s.search,
-                    vm::setSearch,
-                    placeholder = "Название, сокращение, ссылка App Store, номер или разработчик",
-                )
-                if (s.groups.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip("Все", s.groupFilter == "all") { vm.setGroup("all") }
-                        s.groups.sortedByDescending { it.priority ?: 0 }.forEach { g ->
-                            FilterChip(g.title, s.groupFilter == g.id) { vm.setGroup(g.id) }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Сортировка", color = c.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    FilterChip("По каталогу", catalogSort == "default") { catalogSort = "default" }
-                    FilterChip("По названию", catalogSort == "name") { catalogSort = "name" }
-                    FilterChip("По минимальной iOS", catalogSort == "ios") { catalogSort = "ios" }
-                }
-                if (deviceIos != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Совместимость", color = c.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        FilterChip("Все", compatibility == "all") { compatibility = "all" }
-                        FilterChip("Подходит для iOS $deviceIos", compatibility == "yes", tone = ChipTone.Good) { compatibility = "yes" }
-                        FilterChip("Не подходит", compatibility == "no", tone = ChipTone.Warn) { compatibility = "no" }
-                    }
-                }
-                StatusLine(s.catalogError, error = true)
-                if (s.regionNotice.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Panel {
-                        Text("Страна магазина", color = Color(0xFFFCD34D), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Spacer(Modifier.height(6.dp))
-                        Text(s.regionNotice, color = c.text, fontSize = 12.sp, lineHeight = 17.sp)
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "Понятно",
-                            color = Brand300,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable(onClick = vm::dismissRegionNotice),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (s.selectMode) {
-                        Text(
-                            if (s.bulkBusy) "Ставим…"
-                            else "Установить выбранные" + if (s.selectedAppIds.isEmpty()) "" else " (${s.selectedAppIds.size})",
-                            color = if (s.selectedAppIds.isEmpty() || s.bulkBusy) c.muted else Brand300,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable(
-                                enabled = s.selectedAppIds.isNotEmpty() && !s.bulkBusy,
-                                onClick = { vm.installSelected(goInstalls) },
-                            ),
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            "Отмена",
-                            color = c.muted,
-                            fontSize = 12.sp,
-                            modifier = Modifier.clickable { vm.setSelectMode(false) },
-                        )
-                    } else {
-                        Text(
-                            "Выбрать несколько",
-                            color = Brand300,
-                            fontSize = 12.sp,
-                            modifier = Modifier.clickable { vm.setSelectMode(true) },
-                        )
-                    }
-                }
             }
-        }
-        when {
-            s.catalogLoading && s.catalog.isEmpty() -> {
-                // Скелет вместо одинокого спиннера: сетка не прыгает, когда
-                // карточки приходят.
-                items(6, key = { "skeleton-$it" }) { SkeletonCard() }
-            }
-            s.catalog.isEmpty() && s.catalogError.isBlank() -> {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    EmptyState(title = "Каталог пока пуст", text = "Нажмите «Обновить», чтобы загрузить его снова.")
+            when {
+                s.catalogLoading && s.catalog.isEmpty() -> {
+                    // Скелет вместо одинокого спиннера: сетка не прыгает, когда
+                    // карточки приходят.
+                    items(6, key = { "skeleton-$it" }) { SkeletonCard(reduceMotion = s.settings.staticLoaders) }
                 }
-            }
-            s.catalog.isNotEmpty() && displayedApps.isEmpty() && displayedSections == null -> {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    val bank = detectBankAlt(s.search)
-                    EmptyState(
-                        title = "Ничего не найдено",
-                        text = "Попробуйте полное название, сокращение или английский вариант.",
-                    ) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            "В каталоге собраны проверенные приложения и специальные сборки. " +
-                                "Для остальных названий результаты App Store появятся ниже автоматически.",
-                            color = c.muted,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .border(1.dp, c.border, RoundedCornerShape(14.dp))
-                                .padding(12.dp),
+                s.catalog.isEmpty() && s.catalogError.isBlank() -> {
+                    item(key = "catalog-empty", span = { GridItemSpan(maxLineSpan) }) {
+                        EmptyState(
+                            title = "Каталог пока пуст",
+                            text = "Потяните экран вниз или нажмите «Обновить», чтобы загрузить его снова.",
+                            icon = Icons.Outlined.Storefront,
                         )
-                        if (bank != null) {
+                    }
+                }
+                s.catalog.isNotEmpty() && displayedApps.isEmpty() && displayedSections == null -> {
+                    item(key = "catalog-nothing", span = { GridItemSpan(maxLineSpan) }) {
+                        val bank = detectBankAlt(s.search)
+                        EmptyState(
+                            title = "В каталоге ничего не найдено",
+                            text = "Попробуйте полное название, сокращение или английский вариант.",
+                            icon = Icons.Outlined.SearchOff,
+                        ) {
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                "В каталоге нет подходящей версии ${bank.displayName()}. Можно установить другим способом — по номеру телефона.",
-                                color = c.text,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
+                                "В каталоге собраны проверенные приложения и специальные сборки. " +
+                                    "Для остальных названий результаты App Store появятся ниже автоматически.",
+                                color = c.muted,
+                                style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(c.inset)
+                                    .padding(12.dp),
                             )
-                            Spacer(Modifier.height(10.dp))
-                            PrimaryButton("Альтернативный способ установки", onClick = vm::openBankAlt, modifier = Modifier.fillMaxWidth())
+                            if (bank != null) {
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    "В каталоге нет подходящей версии ${bank.displayName()}. Можно установить другим способом — по номеру телефона.",
+                                    color = c.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                PrimaryButton("Альтернативный способ установки", onClick = vm::openBankAlt, modifier = Modifier.fillMaxWidth())
+                            }
                         }
                     }
                 }
             }
-        }
-        val favoriteApps = if (s.search.isBlank() && catalogSort == "default" && compatibility == "all") {
-            s.catalog.filter { it.id in favorites }
-        } else emptyList()
-        if (favoriteApps.isNotEmpty()) {
-            item(key = "g-favorites", span = { GridItemSpan(maxLineSpan) }) {
-                SectionHeader("Избранное", favoriteApps.size, star = true)
-            }
-            items(favoriteApps, key = { "fav-${it.id}" }) { app ->
-                CatalogAppCard(
-                    app = app,
-                    favorite = true,
-                    selectable = s.selectMode,
-                    selected = app.id in s.selectedAppIds,
-                    onToggleFavorite = { vm.toggleFavorite(app.id) },
-                    onClick = { onCatalogCard(app) },
-                )
-            }
-        }
-        if (displayedSections != null) {
-            displayedSections.forEach { section ->
-                item(key = "g-${section.id}", span = { GridItemSpan(maxLineSpan) }) {
-                    SectionHeader(section.title, section.apps.size)
+            val favoriteApps = if (s.search.isBlank() && catalogSort == "default" && compatibility == "all") {
+                s.catalog.filter { it.id in favorites }.distinctBy { it.id }
+            } else emptyList()
+            if (favoriteApps.isNotEmpty()) {
+                item(key = "g-favorites", span = { GridItemSpan(maxLineSpan) }) {
+                    GridSectionHeader("Избранное", favoriteApps.size, star = true)
                 }
-                items(section.apps, key = { it.id }) { app ->
+                items(favoriteApps, key = { "fav-${it.id}" }) { app ->
+                    CatalogAppCard(
+                        app = app,
+                        favorite = true,
+                        selectable = s.selectMode,
+                        selected = app.id in s.selectedAppIds,
+                        onToggleFavorite = { onFavorite(app) },
+                        onClick = { onCatalogCard(app) },
+                        modifier = itemMotion(),
+                    )
+                }
+            }
+            if (displayedSections != null) {
+                // Ключи уникальны на всю сетку: приложение, попавшее в два раздела
+                // (или дважды в ответ сервера), раньше роняло экран с
+                // «Key was already used».
+                val seen = HashSet<String>()
+                displayedSections.forEach { section ->
+                    val sectionApps = section.apps.filter { seen.add(it.id) }
+                    if (sectionApps.isEmpty()) return@forEach
+                    item(key = "g-${section.id}", span = { GridItemSpan(maxLineSpan) }) {
+                        GridSectionHeader(section.title, sectionApps.size)
+                    }
+                    items(sectionApps, key = { it.id }) { app ->
+                        CatalogAppCard(
+                            app = app,
+                            favorite = app.id in favorites,
+                            selectable = s.selectMode,
+                            selected = app.id in s.selectedAppIds,
+                            onToggleFavorite = { onFavorite(app) },
+                            onClick = { onCatalogCard(app) },
+                            modifier = itemMotion(),
+                        )
+                    }
+                }
+            } else {
+                items(displayedApps, key = { it.id }) { app ->
                     CatalogAppCard(
                         app = app,
                         favorite = app.id in favorites,
                         selectable = s.selectMode,
                         selected = app.id in s.selectedAppIds,
-                        onToggleFavorite = { vm.toggleFavorite(app.id) },
+                        onToggleFavorite = { onFavorite(app) },
                         onClick = { onCatalogCard(app) },
+                        modifier = itemMotion(),
                     )
                 }
             }
-        } else {
-            items(displayedApps, key = { it.id }) { app ->
-                CatalogAppCard(
-                    app = app,
-                    favorite = app.id in favorites,
-                    selectable = s.selectMode,
-                    selected = app.id in s.selectedAppIds,
-                    onToggleFavorite = { vm.toggleFavorite(app.id) },
-                    onClick = { onCatalogCard(app) },
-                )
-            }
-        }
-        // ── Результаты App Store ─────────────────────────────────────────
-        // Раздел есть всегда, когда введено от двух символов, — как на ПК:
-        // со спиннером «Ищем…», ошибкой или пустым состоянием.
-        if (typedQuery) {
-            item(key = "store-title", span = { GridItemSpan(maxLineSpan) }) {
-                Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.border))
-                    Spacer(Modifier.height(18.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "Результаты App Store",
-                            color = c.text,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (s.storeSearching || s.devSearching) {
-                            CircularProgressIndicator(Modifier.size(14.dp), color = Brand300, strokeWidth = 2.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Ищем…", color = c.muted, fontSize = 12.sp)
-                        } else if (mergedStore.isNotEmpty()) {
-                            Text("${mergedStore.size}", color = c.muted, fontSize = 11.sp)
+            // ── Результаты App Store ─────────────────────────────────────────
+            // Раздел есть всегда, когда введено от двух символов, — как на ПК:
+            // со спиннером «Ищем…», ошибкой или пустым состоянием.
+            if (typedQuery) {
+                item(key = "store-title", span = { GridItemSpan(maxLineSpan) }) {
+                    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
+                        Spacer(Modifier.height(16.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Storefront, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Результаты App Store",
+                                color = c.text,
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { heading() },
+                            )
+                            if (s.storeSearching || s.devSearching) {
+                                CircularProgressIndicator(Modifier.size(14.dp), color = c.brandSoft, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Ищем…", color = c.muted, style = MaterialTheme.typography.bodySmall)
+                            } else if (mergedStore.isNotEmpty()) {
+                                CountPill(mergedStore.size)
+                            }
+                        }
+                        if (s.storeSearchError.isNotBlank()) {
+                            StatusLine(s.storeSearchError, error = true)
                         }
                     }
-                    if (s.storeSearchError.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        ErrorBox(s.storeSearchError)
-                    }
                 }
-            }
-            if (s.storeSearching && s.storeHits.isEmpty()) {
-                items(4, key = { "store-skeleton-$it" }) { SkeletonCard() }
-            }
-            if (!s.storeSearching && s.storeHits.isNotEmpty() && mergedStore.isEmpty()) {
-                item(key = "store-all-merged", span = { GridItemSpan(maxLineSpan) }) {
-                    Panel {
-                        Text(
-                            "Всё, что нашлось в App Store, уже есть в каталоге выше.",
-                            color = c.muted,
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
+                if (s.storeSearching && s.storeHits.isEmpty()) {
+                    items(4, key = { "store-skeleton-$it" }) { SkeletonCard(reduceMotion = s.settings.staticLoaders) }
+                }
+                if (!s.storeSearching && s.storeHits.isNotEmpty() && mergedStore.isEmpty()) {
+                    item(key = "store-all-merged", span = { GridItemSpan(maxLineSpan) }) {
+                        Notice(
+                            title = "Всё, что нашлось в App Store, уже есть в каталоге выше.",
+                            tone = NoticeTone.Success,
                         )
                     }
                 }
-            }
-            if (!s.storeSearching && !s.devSearching && s.storeHits.isEmpty() &&
-                s.devHits.isEmpty() && s.storeSearchError.isBlank()
-            ) {
-                item(key = "store-empty", span = { GridItemSpan(maxLineSpan) }) {
-                    EmptyState(
-                        title = "Ничего не найдено",
-                        text = "Попробуйте другое название, ссылку из App Store или номер.",
-                    )
-                }
-            }
-            items(mergedStore, key = { m -> m.catalog?.let { "sc-${it.id}" } ?: "s${m.hit.adamId}" }) { m ->
-                val catalogApp = m.catalog
-                if (catalogApp != null) {
-                    CatalogAppCard(
-                        app = catalogApp,
-                        favorite = catalogApp.id in favorites,
-                        onAccount = m.hit.foundOnAccount,
-                        onToggleFavorite = { vm.toggleFavorite(catalogApp.id) },
-                        onClick = { vm.openOffer(catalogApp) },
-                    )
-                } else {
-                    StoreHitCard(m.hit) { vm.openStoreHit(m.hit) }
-                }
-            }
-            // Разработчики — под приложениями, как на ПК: сначала то, что
-            // искали, потом «а кто это сделал и что ещё у него есть».
-            if (s.devHits.isNotEmpty()) {
-                item(key = "dev-title", span = { GridItemSpan(maxLineSpan) }) {
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.Bottom) {
-                        Text("Разработчики", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(8.dp))
-                        Text("${s.devHits.size} ${pluralDevs(s.devHits.size)}", color = c.muted, fontSize = 12.sp)
+                if (!s.storeSearching && !s.devSearching && s.storeHits.isEmpty() &&
+                    s.devHits.isEmpty() && s.storeSearchError.isBlank()
+                ) {
+                    item(key = "store-empty", span = { GridItemSpan(maxLineSpan) }) {
+                        EmptyState(
+                            title = "В App Store ничего не найдено",
+                            text = "Попробуйте другое название, ссылку из App Store или номер.",
+                            icon = Icons.Outlined.SearchOff,
+                        )
                     }
                 }
-                items(s.devHits, key = { "dev-${it.artistId}" }, span = { GridItemSpan(maxLineSpan) }) { dev ->
-                    DeveloperRow(dev) { vm.openDeveloper(dev) }
+                items(mergedStore, key = { m -> m.catalog?.let { "sc-${it.id}" } ?: "s${m.hit.adamId}" }) { m ->
+                    val catalogApp = m.catalog
+                    if (catalogApp != null) {
+                        CatalogAppCard(
+                            app = catalogApp,
+                            favorite = catalogApp.id in favorites,
+                            onAccount = m.hit.foundOnAccount,
+                            onToggleFavorite = { onFavorite(catalogApp) },
+                            onClick = { vm.openOffer(catalogApp) },
+                            modifier = itemMotion(),
+                        )
+                    } else {
+                        StoreHitCard(m.hit, modifier = itemMotion()) { vm.openStoreHit(m.hit) }
+                    }
+                }
+                // Разработчики — под приложениями, как на ПК: сначала то, что
+                // искали, потом «а кто это сделал и что ещё у него есть».
+                if (devHits.isNotEmpty()) {
+                    item(key = "dev-title", span = { GridItemSpan(maxLineSpan) }) {
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Разработчики",
+                                color = c.text,
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.semantics { heading() },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("${devHits.size} ${pluralDevs(devHits.size)}", color = c.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    items(devHits, key = { "dev-${it.artistId}" }, span = { GridItemSpan(maxLineSpan) }) { dev ->
+                        DeveloperRow(dev, modifier = itemMotion()) { vm.openDeveloper(dev) }
+                    }
                 }
             }
         }
     }
 
-
     if (s.offerLoading) {
-        Dialog(onDismissRequest = {}) {
-            SolidCard {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(Modifier.size(22.dp), color = Brand300, strokeWidth = 2.dp)
-                    Text("Открываем приложение…", color = Color(0xFFF8FAFC), fontSize = 14.sp)
+        // Окно загрузки закрывается «Назад» или нажатием мимо — подбор версии
+        // отменяется. Раньше закрыть его было нельзя ничем.
+        Dialog(onDismissRequest = vm::cancelOpenOffer) {
+            DialogSurface {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    CircularProgressIndicator(Modifier.size(24.dp), color = c.brandSoft, strokeWidth = 2.5.dp)
+                    Text("Открываем приложение…", color = c.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 }
+                Spacer(Modifier.height(16.dp))
+                SecondaryButton("Отмена", onClick = vm::cancelOpenOffer, modifier = Modifier.fillMaxWidth())
             }
         }
     }
 
     if (s.offerError.isNotBlank() && s.offer == null && !s.offerLoading) {
         Dialog(onDismissRequest = vm::closeOfferError) {
-            SolidCard {
-                Text("Не удалось подобрать версию", color = Color(0xFFFECACA), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            DialogSurface(scroll = true) {
+                DialogTitle("Не удалось подобрать версию")
                 Spacer(Modifier.height(10.dp))
-                Text(s.offerError, color = Color(0xFFE2E8F0), fontSize = 14.sp, lineHeight = 20.sp)
-                Spacer(Modifier.height(14.dp))
+                StatusLine(s.offerError, error = true)
+                Spacer(Modifier.height(16.dp))
                 SecondaryButton("Закрыть", onClick = vm::closeOfferError, modifier = Modifier.fillMaxWidth())
             }
         }
@@ -555,7 +542,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
             properties = DialogProperties(usePlatformDefaultWidth = true),
         ) {
             RestoreDialog(
-                appTitle = s.offer.appTitle,
+                appTitle = s.offer?.appTitle.orEmpty(),
                 scan = s.restoreScan,
                 loading = s.restoreLoading,
                 search = s.restoreSearch,
@@ -609,98 +596,221 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
             s.search,
         )
         Dialog(onDismissRequest = vm::closeBankAlt) {
-            SolidCard {
-                Text(
-                    "Альтернативный способ" + (bank?.let { " · ${it.displayName()}" } ?: ""),
-                    color = Color(0xFFF8FAFC),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                )
+            DialogSurface(scroll = true) {
+                DialogTitle("Альтернативный способ" + (bank?.let { " · ${it.displayName()}" } ?: ""))
                 Spacer(Modifier.height(10.dp))
                 if (bank == null) {
-                    Text(
+                    DialogBody(
                         "Этот способ есть только у Совкомбанка и Рокетбанка. Для остальных выберите " +
                             "другую версию в списке или поставьте приложение из покупок Apple ID.",
-                        color = Color(0xFFE2E8F0),
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
                     SecondaryButton("Понятно", onClick = vm::closeBankAlt, modifier = Modifier.fillMaxWidth())
                 } else {
                     when (s.bankAltStep) {
                         "phone" -> {
-                            Text(
+                            DialogBody(
                                 "Банк пришлёт SMS и выдаст свой Apple ID на полчаса. Введите номер, " +
                                     "на который оформлена карта.",
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
                             )
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
                             SignumField(
                                 s.bankAltPhone,
                                 vm::setBankAltPhone,
                                 placeholder = "+7 999 123-45-67",
                                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             )
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
                             PrimaryButton(
                                 "Получить код",
                                 onClick = { vm.bankAltSendSms(bank.name.lowercase()) },
                                 loading = s.bankAltBusy,
+                                enabled = s.bankAltPhone.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         "code" -> {
-                            Text(
-                                "Введите код из SMS.",
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 14.sp,
-                            )
-                            Spacer(Modifier.height(10.dp))
+                            DialogBody("Введите код из SMS.")
+                            Spacer(Modifier.height(12.dp))
                             SignumField(
                                 s.bankAltCode,
                                 vm::setBankAltCode,
                                 placeholder = "Код из SMS",
-                                keyboard = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboard = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                             )
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
                             PrimaryButton(
                                 "Подтвердить",
                                 onClick = vm::bankAltConfirm,
                                 loading = s.bankAltBusy,
+                                enabled = s.bankAltCode.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         else -> {
                             // Логин и пароль показываем крупно и с возможностью
                             // скопировать: их придётся вводить на самом iPhone.
-                            Text(
-                                "Войдите этим Apple ID на iPhone: App Store → аккаунт → выйти → войти.",
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                            )
-                            Spacer(Modifier.height(10.dp))
+                            DialogBody("Войдите этим Apple ID на iPhone: App Store → аккаунт → выйти → войти.")
+                            Spacer(Modifier.height(12.dp))
                             CopyRow("Логин", s.bankAltLogin)
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(8.dp))
                             CopyRow("Пароль", s.bankAltPassword)
                             if (s.bankAltLink.isNotBlank()) {
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(8.dp))
                                 CopyRow("Ссылка", s.bankAltLink)
                             }
                         }
                     }
-                    if (s.bankAltMessage.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(s.bankAltMessage, color = Color(0xFF94A3B8), fontSize = 12.sp, lineHeight = 17.sp)
-                    }
-                    Spacer(Modifier.height(10.dp))
+                    StatusLine(s.bankAltMessage)
+                    Spacer(Modifier.height(12.dp))
                     SecondaryButton("Закрыть", onClick = vm::closeBankAlt, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
+    }
+}
+
+/** Шапка каталога: заголовок, подсказка про кабель, поиск, группы, сортировка и выбор. */
+@Composable
+private fun CatalogHeader(
+    s: pw.appbank.signum.ui.UiState,
+    deviceIos: String?,
+    catalogSort: String,
+    onSort: (String) -> Unit,
+    compatibility: String,
+    onCompatibility: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onSearch: (String) -> Unit,
+    onGroup: (String) -> Unit,
+    onDismissRegion: () -> Unit,
+    onSelectMode: (Boolean) -> Unit,
+    onInstallSelected: () -> Unit,
+) {
+    val c = signumColors
+    val groups = remember(s.groups) { s.groups.sortedByDescending { it.priority ?: 0 } }
+    Column {
+        PageHeader(
+            title = "Каталог",
+            subtitle = deviceIos?.let { "Банки и важные приложения · iPhone iOS $it" }
+                ?: "Банки и важные приложения для вашего iPhone",
+        ) {
+            SecondaryButton(
+                "Обновить",
+                onClick = onRefresh,
+                icon = Icons.Outlined.Refresh,
+                loading = s.catalogLoading,
+            )
+        }
+        // Подсказка про кабель нужна, пока iPhone не подключён; когда он уже
+        // на связи, она только отодвигала каталог вниз.
+        if (deviceIos == null) {
+            Spacer(Modifier.height(14.dp))
+            PromoBanner(
+                title = "iPhone по проводу",
+                text = "Подключите кабель, разблокируйте iPhone и нажмите «Доверять».",
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        SearchField(
+            s.search,
+            onSearch,
+            placeholder = "Название, ссылка App Store, номер или разработчик",
+        )
+        if (groups.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            ChipRow {
+                FilterChip("Все", s.groupFilter == "all") { onGroup("all") }
+                groups.forEach { g ->
+                    FilterChip(g.title, s.groupFilter == g.id) { onGroup(g.id) }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        ChipRow(label = "Сортировка") {
+            FilterChip("По каталогу", catalogSort == "default") { onSort("default") }
+            FilterChip("По названию", catalogSort == "name") { onSort("name") }
+            FilterChip("По минимальной iOS", catalogSort == "ios") { onSort("ios") }
+        }
+        if (deviceIos != null) {
+            ChipRow(label = "Совместимость") {
+                FilterChip("Все", compatibility == "all") { onCompatibility("all") }
+                FilterChip("Подходит для iOS $deviceIos", compatibility == "yes", tone = ChipTone.Good) { onCompatibility("yes") }
+                FilterChip("Не подходит", compatibility == "no", tone = ChipTone.Warn) { onCompatibility("no") }
+            }
+        }
+        StatusLine(s.catalogError, error = true)
+        if (s.regionNotice.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Notice(title = "Страна магазина", text = s.regionNotice, tone = NoticeTone.Warning) {
+                TextAction("Понятно", onClick = onDismissRegion)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (s.selectMode) {
+                PrimaryButton(
+                    if (s.bulkBusy) "Ставим…"
+                    else "Установить выбранные" + if (s.selectedAppIds.isEmpty()) "" else " · ${s.selectedAppIds.size}",
+                    onClick = onInstallSelected,
+                    enabled = s.selectedAppIds.isNotEmpty(),
+                    loading = s.bulkBusy,
+                    icon = Icons.Outlined.InstallMobile,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                TextAction("Отмена", onClick = { onSelectMode(false) }, color = c.muted)
+            } else {
+                Spacer(Modifier.weight(1f))
+                TextAction("Выбрать несколько", onClick = { onSelectMode(true) })
+            }
+        }
+    }
+}
+
+/** Горизонтальный ряд чипов с необязательной подписью слева. */
+@Composable
+private fun ChipRow(label: String? = null, content: @Composable () -> Unit) {
+    val c = signumColors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (label != null) {
+            Text(label, color = c.muted, style = MaterialTheme.typography.labelMedium)
+        }
+        content()
+    }
+}
+
+@Composable
+private fun DialogTitle(text: String) {
+    Text(
+        text,
+        color = signumColors.text,
+        style = MaterialTheme.typography.titleLarge,
+        modifier = Modifier.semantics { heading() },
+    )
+}
+
+@Composable
+private fun DialogBody(text: String) {
+    Text(text, color = signumColors.muted, style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun CountPill(count: Int) {
+    val c = signumColors
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(c.inset)
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+    ) {
+        Text("$count", color = c.muted, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -731,166 +841,132 @@ private fun OfferDialog(
     onAccount: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val body = Color(0xFFE2E8F0)
-    val titleColor = Color(0xFFF8FAFC)
+    val c = signumColors
     val bank = detectBankAlt(offer.appId, offer.appTitle, offer.title, *offer.aliases.toTypedArray())
-    val filtered = versions.filter {
-        CatalogResolve.versionMatchesSearch(it.version, it.externalVersionId, versionsSearch)
+    val filtered = remember(versions, versionsSearch) {
+        versions
+            .filter { CatalogResolve.versionMatchesSearch(it.version, it.externalVersionId, versionsSearch) }
+            .distinctBy { it.externalVersionId }
     }
-    SolidCard {
+    DialogSurface(Modifier.heightIn(max = 680.dp), scroll = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (!offer.iconUrl.isNullOrBlank()) {
-                AsyncImage(
-                    offer.iconUrl,
-                    contentDescription = null,
-                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)),
-                    contentScale = ContentScale.Crop,
-                )
-            } else {
-                Box(
-                    Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)).background(Brand500),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(offer.appTitle.take(1), color = Color.White, fontWeight = FontWeight.Black, fontSize = 22.sp)
-                }
-            }
-            Spacer(Modifier.size(12.dp))
+            AppIcon(offer.iconUrl, offer.appTitle, c.brand, size = 60.dp, corner = 16.dp, glow = false)
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(offer.appTitle, color = titleColor, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 2)
+                Text(
+                    offer.appTitle,
+                    color = c.text,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     listOfNotNull(
                         offer.title.takeIf { it.isNotBlank() && it != offer.appTitle },
                         CatalogSearch.formatVersion(offer.version, offer.minIos),
                     ).joinToString(" · "),
-                    color = body,
-                    fontSize = 12.sp,
+                    color = c.muted,
+                    style = MaterialTheme.typography.bodySmall,
                     maxLines = 2,
                 )
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         val store = offer.source == "app_store"
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (store) Color(0x3322C55E) else Color(0x33F59E0B))
-                .padding(12.dp),
-        ) {
-            Column {
-                Text(
-                    if (store) "App Store" else "Восстановление из покупок",
-                    color = titleColor,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(offer.message, color = body, fontSize = 13.sp, lineHeight = 18.sp)
+        Notice(
+            title = if (store) "App Store" else "Восстановление из покупок",
+            text = buildString {
+                append(offer.message)
                 if (!offer.minIos.isNullOrBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("Минимальная система: iOS ${offer.minIos}", color = body, fontSize = 12.sp)
+                    if (isNotEmpty()) append("\n")
+                    append("Минимальная система: iOS ${offer.minIos}")
                 }
-            }
-        }
+            },
+            tone = if (store) NoticeTone.Success else NoticeTone.Warning,
+        )
         if (offer.deviceCompatible == false) {
             Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x33F59E0B))
-                    .padding(12.dp),
-            ) {
-                Text(
-                    "iPhone не поддерживает это приложение. Нужна iOS ${offer.minIos}${offer.deviceIos?.let { ", у вас $it" } ?: ""}. Установить можно, но приложение не запустится.",
-                    color = Color(0xFFFDE68A),
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                )
-            }
+            Notice(
+                title = "iPhone не поддерживает это приложение",
+                text = "Нужна iOS ${offer.minIos}${offer.deviceIos?.let { ", у вас $it" } ?: ""}. Установить можно, но приложение не запустится.",
+                tone = NoticeTone.Warning,
+            )
         }
-        if (error.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Text(error, color = Color(0xFFFECACA), fontSize = 13.sp, lineHeight = 18.sp)
-        }
+        StatusLine(error, error = true)
         Spacer(Modifier.height(14.dp))
-        Box(
+        Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(c.inset)
+                .border(1.dp, c.border, RoundedCornerShape(16.dp))
                 .padding(12.dp),
         ) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        buildString {
-                            append("Версия для скачивания")
-                            if (!versionsLoading && versions.isNotEmpty()) {
-                                val shown = minOf(versionsVisibleCount, filtered.size)
-                                append("  ")
-                                append(
-                                    if (versionsSearch.isNotBlank()) "$shown/${filtered.size} (из ${versions.size})"
-                                    else "$shown/${versions.size}",
-                                )
-                            }
-                        },
-                        color = titleColor,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (!offer.deviceIos.isNullOrBlank() && !offer.appStoreId.isNullOrBlank()) {
-                        val fitEnabled = !versionFitBusy && !versionsLoading
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Версия для скачивания", color = c.text, style = MaterialTheme.typography.titleSmall)
+                    if (!versionsLoading && versions.isNotEmpty()) {
+                        val shown = minOf(versionsVisibleCount, filtered.size)
                         Text(
-                            if (versionFitBusy) "Подбираем…" else "Подобрать",
-                            color = if (fitEnabled) Brand300 else Color(0xFF64748B),
-                            fontSize = 11.sp,
-                            modifier = Modifier
-                                .clickable(enabled = fitEnabled, onClick = onPickForDevice)
-                                .padding(end = 12.dp),
+                            if (versionsSearch.isNotBlank()) "$shown из ${filtered.size} (всего ${versions.size})"
+                            else "$shown из ${versions.size}",
+                            color = c.muted,
+                            style = MaterialTheme.typography.labelMedium,
                         )
                     }
-                    Text(
-                        "Обновить",
-                        color = if (versionsLoading || offer.appStoreId.isNullOrBlank()) Color(0xFF64748B) else Brand300,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickable(enabled = !versionsLoading && !offer.appStoreId.isNullOrBlank(), onClick = onRefreshVersions),
+                }
+                if (!offer.deviceIos.isNullOrBlank() && !offer.appStoreId.isNullOrBlank()) {
+                    TextAction(
+                        if (versionFitBusy) "Подбираем…" else "Подобрать",
+                        onClick = onPickForDevice,
+                        enabled = !versionFitBusy && !versionsLoading,
                     )
                 }
-                when {
-                    versionsLoading -> {
-                        Spacer(Modifier.height(10.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CircularProgressIndicator(Modifier.size(14.dp), color = Brand300, strokeWidth = 2.dp)
-                            Text("Загружаем список версий…", color = body, fontSize = 12.sp)
-                        }
+                TextAction(
+                    "Обновить",
+                    onClick = onRefreshVersions,
+                    enabled = !versionsLoading && !offer.appStoreId.isNullOrBlank(),
+                )
+            }
+            when {
+                versionsLoading -> {
+                    Spacer(Modifier.height(8.dp))
+                    repeat(3) {
+                        SkeletonBlock(Modifier.fillMaxWidth().padding(vertical = 4.dp), height = 40.dp, corner = 10.dp)
                     }
-                    versionsError.isNotBlank() -> {
-                        Spacer(Modifier.height(8.dp))
-                        Text(versionsError, color = Color(0xFFFECACA), fontSize = 12.sp, lineHeight = 17.sp)
-                        if (versionsError.contains("войдите", true) || versionsError.contains("аккаунт", true) || versionsError.contains("сессия", true) || versionsError.contains("token", true)) {
-                            Spacer(Modifier.height(6.dp))
-                            Text("Открыть «Аккаунт»", color = Brand300, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onAccount))
-                        }
+                }
+                versionsError.isNotBlank() -> {
+                    StatusLine(versionsError, error = true)
+                    if (versionsError.contains("войдите", true) || versionsError.contains("аккаунт", true) ||
+                        versionsError.contains("сессия", true) || versionsError.contains("token", true)
+                    ) {
+                        TextAction("Открыть «Аккаунт»", onClick = onAccount)
                     }
-                    versions.isEmpty() -> {
-                        Spacer(Modifier.height(8.dp))
+                }
+                versions.isEmpty() -> {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Приложения ещё нет в покупках этого Apple ID — история версий появится после установки. Сейчас будет скачана последняя версия. Если покупали на другом Apple ID, войдите в него на странице «Аккаунт» и обновите список.",
+                        color = c.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                else -> {
+                    Spacer(Modifier.height(8.dp))
+                    SearchField(versionsSearch, onSearchVersions, placeholder = "Номер версии или сборки")
+                    Spacer(Modifier.height(6.dp))
+                    val page = filtered.take(versionsVisibleCount)
+                    if (page.isEmpty()) {
                         Text(
-                            "Приложения ещё нет в покупках этого Apple ID — история версий появится после установки. Сейчас будет скачана последняя версия. Если покупали на другом Apple ID, войдите в него на странице «Аккаунт» и обновите список.",
-                            color = body,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
+                            "Ничего не найдено по «${versionsSearch.trim()}».",
+                            color = c.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(vertical = 6.dp),
                         )
-                    }
-                    else -> {
-                        Spacer(Modifier.height(8.dp))
-                        SignumField(versionsSearch, onSearchVersions, placeholder = "Поиск")
-                        val page = filtered.take(versionsVisibleCount)
-                        if (page.isEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text("Ничего не найдено по «${versionsSearch.trim()}».", color = body, fontSize = 12.sp)
-                        } else {
+                    } else {
+                        Column(Modifier.selectableGroup()) {
                             page.forEach { version ->
                                 VersionRow(
                                     title = CatalogResolve.formatAppStoreVersionLabel(version.version, version.externalVersionId),
@@ -901,38 +977,39 @@ private fun OfferDialog(
                                         // одна на все версии сразу, и метка ничего не значила.
                                         version.minIos?.trim()?.takeIf { it.isNotEmpty() }?.let { need ->
                                             append(" · iOS $need+")
-                                            val have = offer.deviceIos?.trim().orEmpty()
-                                            if (have.isNotEmpty() && CatalogResolve.compareIos(have, need) < 0) {
-                                                append(" · не запустится")
-                                            }
                                         }
                                     },
+                                    incompatible = version.minIos?.trim()?.takeIf { it.isNotEmpty() }?.let { need ->
+                                        val have = offer.deviceIos?.trim().orEmpty()
+                                        have.isNotEmpty() && CatalogResolve.compareIos(have, need) < 0
+                                    } == true,
                                     selected = chosenStore?.externalVersionId == version.externalVersionId,
                                     iosLoading = version.minIos.isNullOrBlank() && version.externalVersionId in iosPending,
                                     onClick = { onChooseStore(version) },
                                 )
                             }
-                            if (versionsVisibleCount < filtered.size) {
-                                Spacer(Modifier.height(6.dp))
-                                SecondaryButton(
-                                    "Ещё ${minOf(12, filtered.size - versionsVisibleCount)} из ${filtered.size - versionsVisibleCount}",
-                                    onClick = onMoreVersions,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
+                        }
+                        if (versionsVisibleCount < filtered.size) {
+                            Spacer(Modifier.height(6.dp))
+                            SecondaryButton(
+                                "Ещё ${minOf(12, filtered.size - versionsVisibleCount)} из ${filtered.size - versionsVisibleCount}",
+                                onClick = onMoreVersions,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton(
                 if (offer.installedOnDevice) "Переустановить на iPhone" else "Установить на iPhone",
                 onClick = onInstall,
+                icon = Icons.Outlined.InstallMobile,
                 modifier = Modifier.fillMaxWidth(),
             )
-            SecondaryButton("Скачать файл", onClick = onExport, modifier = Modifier.fillMaxWidth())
+            SecondaryButton("Скачать файл", onClick = onExport, icon = Icons.Outlined.Download, modifier = Modifier.fillMaxWidth())
             if (bank != null) {
                 SecondaryButton(
                     "Альтернативный способ · ${bank.displayName()}",
@@ -949,9 +1026,9 @@ private fun OfferDialog(
                 )
             }
             if (showRestore) {
-                SecondaryButton("Выбрать другую версию", onClick = onOtherVersions, modifier = Modifier.fillMaxWidth())
+                SecondaryButton("Выбрать другую версию", onClick = onOtherVersions, icon = Icons.Outlined.Restore, modifier = Modifier.fillMaxWidth())
             }
-            SecondaryButton("Отмена", onClick = onClose, modifier = Modifier.fillMaxWidth())
+            TextAction("Закрыть", onClick = onClose, color = c.muted, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
     }
 }
@@ -969,20 +1046,21 @@ private fun RestoreDialog(
     onPick: (AccountRestoreVersion) -> Unit,
     onClose: () -> Unit,
 ) {
-    val titleColor = Color(0xFFF8FAFC)
-    val body = Color(0xFFE2E8F0)
+    val c = signumColors
     val items = scan?.items.orEmpty()
-    val filtered = items.filter { item ->
+    val filtered = remember(items, search) {
         val q = search.trim().lowercase()
-        if (q.isEmpty()) true
-        else listOf(item.version, item.appStoreId, item.bundleId, item.title, item.description)
-            .filterNotNull()
-            .joinToString(" ")
-            .lowercase()
-            .contains(q) || (item.appStoreId ?: "").contains(q.replace(" ", ""))
+        items.filter { item ->
+            if (q.isEmpty()) true
+            else listOf(item.version, item.appStoreId, item.bundleId, item.title, item.description)
+                .filterNotNull()
+                .joinToString(" ")
+                .lowercase()
+                .contains(q) || (item.appStoreId ?: "").contains(q.replace(" ", ""))
+        }
     }
-    SolidCard {
-        Text("Другие версии · $appTitle", color = titleColor, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+    DialogSurface(Modifier.heightIn(max = 680.dp), scroll = true) {
+        DialogTitle("Другие версии · $appTitle")
         Spacer(Modifier.height(4.dp))
         Text(
             when {
@@ -990,39 +1068,34 @@ private fun RestoreDialog(
                 !scan?.deviceIos.isNullOrBlank() -> "Только версии из покупок этого Apple ID · iPhone iOS ${scan?.deviceIos}"
                 else -> "Только версии из покупок этого Apple ID. Подключите iPhone, чтобы проверить совместимость."
             },
-            color = body,
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
+            color = c.muted,
+            style = MaterialTheme.typography.bodySmall,
         )
         if (!loading) {
-            Spacer(Modifier.height(4.dp))
-            Text("Обновить список", color = Brand300, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onRefresh))
+            TextAction("Обновить список", onClick = onRefresh)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         if (loading) {
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(color = Brand300)
-                Spacer(Modifier.height(10.dp))
-                Text("Ищем версии в покупках…", color = body, fontSize = 13.sp)
+            repeat(3) {
+                SkeletonBlock(Modifier.fillMaxWidth().padding(vertical = 5.dp), height = 64.dp, corner = 14.dp)
             }
         } else if (items.isEmpty()) {
             Text(
                 scan?.message?.trim().orEmpty().ifEmpty { "Других версий этого приложения в покупках Apple ID не найдено." },
-                color = body,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
+                color = c.muted,
+                style = MaterialTheme.typography.bodyMedium,
             )
         } else {
-            SignumField(search, onSearch, placeholder = "Поиск")
+            SearchField(search, onSearch, placeholder = "Поиск по версии или названию")
             Spacer(Modifier.height(6.dp))
             Text(
-                if (filtered.isEmpty()) "0" else "${minOf(visibleCount, filtered.size)} из ${filtered.size}",
-                color = Color(0xFF94A3B8),
-                fontSize = 11.sp,
+                if (filtered.isEmpty()) "Нет совпадений" else "${minOf(visibleCount, filtered.size)} из ${filtered.size}",
+                color = c.muted,
+                style = MaterialTheme.typography.labelMedium,
             )
             if (filtered.isEmpty()) {
                 Spacer(Modifier.height(8.dp))
-                Text("Ничего не найдено по «${search.trim()}».", color = body, fontSize = 13.sp)
+                Text("Ничего не найдено по «${search.trim()}».", color = c.muted, style = MaterialTheme.typography.bodyMedium)
             } else {
                 filtered.take(visibleCount).forEach { item ->
                     RestoreItemRow(item, scan?.deviceIos, onPick)
@@ -1048,111 +1121,89 @@ private fun RestoreItemRow(
     deviceIos: String?,
     onPick: (AccountRestoreVersion) -> Unit,
 ) {
-    val titleColor = Color(0xFFF8FAFC)
+    val c = signumColors
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0x14FFFFFF))
-            .clickable { onPick(item) }
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.inset)
+            .clickable(role = Role.Button) { onPick(item) }
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (!item.iconUrl.isNullOrBlank()) {
-            AsyncImage(
-                item.iconUrl,
-                contentDescription = null,
-                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
-            Box(
-                Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(Brand500),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(item.appTitle.take(1), color = Color.White, fontWeight = FontWeight.Black)
-            }
-        }
+        AppIcon(item.iconUrl, item.appTitle, c.brand, size = 44.dp, corner = 11.dp, glow = false)
         Spacer(Modifier.size(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(item.title, color = titleColor, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(CatalogSearch.formatVersion(item.version, item.minIos), color = Brand300, fontSize = 12.sp)
+            Text(item.title, color = c.text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(CatalogSearch.formatVersion(item.version, item.minIos), color = c.brandSoft, style = MaterialTheme.typography.bodySmall)
             if (item.installedOnDevice) {
-                Text("Уже на iPhone" + (item.installedVersion?.let { " · v$it" } ?: ""), color = Color(0xFF7DD3FC), fontSize = 11.sp)
+                Text("Уже на iPhone" + (item.installedVersion?.let { " · v$it" } ?: ""), color = c.info, style = MaterialTheme.typography.labelMedium)
             }
             if (item.deviceCompatible == false) {
-                Text("Не запустится на iOS ${deviceIos ?: "устройства"}", color = Color(0xFFFCD34D), fontSize = 11.sp)
+                Text("Не запустится на iOS ${deviceIos ?: "устройства"}", color = c.warning, style = MaterialTheme.typography.labelMedium)
             }
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Badge(if (item.inStore) "App Store" else "Не в Store", if (item.inStore) Color(0xFF6EE7B7) else Color(0xFF94A3B8))
-            if (item.installedOnDevice) Badge("Установлено", Color(0xFF7DD3FC))
-            if (item.deviceCompatible == true) Badge("Подходит", Color(0xFF6EE7B7))
-            if (item.deviceCompatible == false) Badge("Не запустится", Color(0xFFFCD34D))
+            Spacer(Modifier.height(4.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                StatusChip(if (item.inStore) "App Store" else "Не в Store", if (item.inStore) c.success else c.muted)
+                if (item.installedOnDevice) StatusChip("Установлено", c.info)
+                if (item.deviceCompatible == true) StatusChip("Подходит", c.success)
+                if (item.deviceCompatible == false) StatusChip("Не запустится", c.warning)
+            }
         }
     }
 }
 
+/** Строка версии: радиокнопка, номер и подпись; несовместимая — с предупреждением. */
 @Composable
-private fun Badge(text: String, color: Color) {
-    Text(
-        text,
-        color = color,
-        fontSize = 9.sp,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(top = 2.dp),
-    )
-}
-
-@Composable
-private fun VersionRow(title: String, subtitle: String, selected: Boolean, iosLoading: Boolean = false, onClick: () -> Unit) {
+private fun VersionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    incompatible: Boolean = false,
+    iosLoading: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val c = signumColors
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Brand500.copy(0.18f) else Color.Transparent)
-            .clickable(onClick = onClick)
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) c.brand.copy(0.14f) else Color.Transparent)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(18.dp)
-                .border(2.dp, if (selected) Brand300 else Color(0xFF94A3B8), CircleShape)
-                .padding(3.dp),
+                .size(20.dp)
+                .border(2.dp, if (selected) c.brandSoft else c.muted, CircleShape)
+                .padding(4.dp),
         ) {
             if (selected) {
-                Box(Modifier.fillMaxSize().clip(CircleShape).background(Brand300))
+                Box(Modifier.fillMaxSize().clip(CircleShape).background(c.brandSoft))
             }
         }
-        Spacer(Modifier.size(10.dp))
+        Spacer(Modifier.size(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color(0xFFF8FAFC), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, color = Color(0xFFCBD5E1), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, color = c.text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (incompatible) {
+                Text("Не запустится на этом iPhone", color = c.warning, style = MaterialTheme.typography.labelMedium)
+            }
         }
         if (iosLoading) {
             // Совместимость ещё уточняется — как «iOS…» на ПК.
             Spacer(Modifier.size(8.dp))
-            CircularProgressIndicator(Modifier.size(12.dp), color = Color(0xFF94A3B8), strokeWidth = 1.5.dp)
+            CircularProgressIndicator(Modifier.size(12.dp), color = c.muted, strokeWidth = 1.5.dp)
             Spacer(Modifier.size(4.dp))
-            Text("iOS…", color = Color(0xFF94A3B8), fontSize = 11.sp)
+            Text("iOS…", color = c.muted, style = MaterialTheme.typography.labelMedium)
         }
     }
-}
-
-@Composable
-private fun SolidCard(content: @Composable () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(max = 640.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Space800)
-            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
-            .padding(18.dp)
-            .verticalScroll(rememberScrollState()),
-    ) { content() }
 }
 
 private val RU_COLLATOR: java.text.Collator = java.text.Collator.getInstance(java.util.Locale.forLanguageTag("ru"))
@@ -1160,105 +1211,114 @@ private val RU_COLLATOR: java.text.Collator = java.text.Collator.getInstance(jav
 /** Тон чипа фильтра: обычный, «подходит» (зелёный), «не подходит» (янтарный) — как на ПК. */
 private enum class ChipTone { Brand, Good, Warn }
 
+private fun toneColor(c: SignumColors, tone: ChipTone): Color = when (tone) {
+    ChipTone.Brand -> c.brandSoft
+    ChipTone.Good -> c.success
+    ChipTone.Warn -> c.warning
+}
+
+/**
+ * Чип фильтра. Видимая высота 36 dp, зона касания — 48 dp; выбранный чип
+ * отмечен галочкой, чтобы его было видно и без цвета.
+ */
 @Composable
-private fun toneColor(tone: ChipTone): Color {
-    val dark = signumColors.isDark
-    return when (tone) {
-        ChipTone.Brand -> if (dark) Brand300 else Brand600
-        ChipTone.Good -> if (dark) Color(0xFF6EE7B7) else Color(0xFF047857)
-        ChipTone.Warn -> if (dark) Color(0xFFFCD34D) else Color(0xFFB45309)
+private fun FilterChip(label: String, selected: Boolean, tone: ChipTone = ChipTone.Brand, onClick: () -> Unit) {
+    val c = signumColors
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(12.dp)
+    val accent = toneColor(c, tone)
+    Row(
+        Modifier
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 36.dp)
+            .clip(shape)
+            .background(if (selected) accent.copy(alpha = 0.15f) else c.inset)
+            .border(1.dp, if (selected) accent.copy(alpha = 0.4f) else c.border, shape)
+            .selectable(selected = selected, role = Role.Tab) {
+                if (!selected) {
+                    haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    onClick()
+                }
+            }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selected) {
+            Icon(Icons.Filled.Check, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(
+            label,
+            color = if (selected) accent else c.muted,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+        )
     }
 }
 
 @Composable
-private fun FilterChip(label: String, selected: Boolean, tone: ChipTone = ChipTone.Brand, onClick: () -> Unit) {
-    val c = signumColors
-    val shape = RoundedCornerShape(12.dp)
-    val accent = toneColor(tone)
-    Text(
-        label,
-        color = if (selected) accent else c.muted,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) accent.copy(alpha = 0.15f) else c.text.copy(alpha = 0.04f))
-            .border(1.dp, if (selected) accent.copy(alpha = 0.3f) else Color.Transparent, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    )
-}
-
-@Composable
-private fun SectionHeader(title: String, count: Int, star: Boolean = false) {
+private fun GridSectionHeader(title: String, count: Int, star: Boolean = false) {
     val c = signumColors
     Row(
-        Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp),
+        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (star) {
-            Icon(Icons.Filled.Star, contentDescription = null, tint = Color(0xFFFCD34D), modifier = Modifier.size(18.dp))
+            Icon(Icons.Filled.Star, contentDescription = null, tint = c.star, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(6.dp))
         }
-        Text(title, color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        Text("$count", color = c.muted, fontSize = 11.sp)
+        Text(
+            title,
+            color = c.text,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() },
+        )
+        CountPill(count)
     }
 }
 
 /** Заглушка карточки, пока грузится каталог или идёт поиск. */
 @Composable
-private fun SkeletonCard() {
-    val c = signumColors
-    val pulse = rememberInfiniteTransition(label = "skeleton")
-    val alpha by pulse.animateFloat(
-        initialValue = 0.05f,
-        targetValue = 0.12f,
-        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
-        label = "skeleton-alpha",
-    )
-    val block = c.text.copy(alpha = alpha)
+private fun SkeletonCard(reduceMotion: Boolean) {
     Panel {
         Column(Modifier.fillMaxWidth().heightIn(min = CARD_MIN_HEIGHT)) {
-            Box(Modifier.size(ICON_SIZE).clip(RoundedCornerShape(ICON_CORNER)).background(block))
+            SkeletonBlock(Modifier.size(ICON_SIZE), height = ICON_SIZE, corner = ICON_CORNER, reduceMotion = reduceMotion)
             Spacer(Modifier.height(22.dp))
-            Box(Modifier.fillMaxWidth(0.8f).height(14.dp).clip(RoundedCornerShape(6.dp)).background(block))
+            SkeletonBlock(Modifier.fillMaxWidth(0.8f), height = 14.dp, corner = 6.dp, reduceMotion = reduceMotion)
             Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth(0.5f).height(10.dp).clip(RoundedCornerShape(6.dp)).background(block))
+            SkeletonBlock(Modifier.fillMaxWidth(0.5f), height = 10.dp, corner = 6.dp, reduceMotion = reduceMotion)
         }
     }
 }
 
 @Composable
-private fun EmptyState(title: String, text: String, extra: @Composable ColumnScope.() -> Unit = {}) {
+private fun EmptyState(
+    title: String,
+    text: String,
+    icon: ImageVector = Icons.Outlined.Search,
+    extra: @Composable ColumnScope.() -> Unit = {},
+) {
     val c = signumColors
     Panel {
         Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Outlined.Search, contentDescription = null, tint = c.muted.copy(alpha = 0.7f), modifier = Modifier.size(28.dp))
-            Spacer(Modifier.height(10.dp))
-            Text(title, color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(4.dp))
-            Text(text, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, textAlign = TextAlign.Center)
+            Box(
+                Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(c.brand.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(26.dp))
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(title, color = c.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+            Text(text, color = c.muted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
             extra()
         }
     }
-}
-
-@Composable
-private fun ErrorBox(text: String) {
-    val color = if (signumColors.isDark) Color(0xFFFDA4AF) else Color(0xFFBE123C)
-    Text(
-        text,
-        color = color,
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(color.copy(alpha = 0.08f))
-            .border(1.dp, color.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-    )
 }
 
 private val ICON_SIZE = 72.dp
@@ -1266,13 +1326,13 @@ private val ICON_CORNER = 18.dp
 private val CARD_MIN_HEIGHT = 196.dp
 
 /** `#5b6cf0` из каталога → цвет; без цвета — фирменный, как на ПК. */
-private fun accentColor(raw: String?): Color {
+private fun accentColor(raw: String?, fallback: Color): Color {
     val hex = raw?.trim()?.removePrefix("#").orEmpty()
     val value = when (hex.length) {
         6 -> hex.toLongOrNull(16)?.let { 0xFF000000 or it }
         8 -> hex.toLongOrNull(16)
         else -> null
-    } ?: return Brand500
+    } ?: return fallback
     return Color(value)
 }
 
@@ -1289,7 +1349,7 @@ private fun AppIcon(url: String?, title: String, accent: Color, size: Dp = ICON_
             Box(
                 Modifier
                     .size(size + 18.dp)
-                    .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.35f), Color.Transparent))),
+                    .background(Brush.radialGradient(listOf(accent.copy(alpha = if (c.isDark) 0.35f else 0.22f), Color.Transparent))),
             )
         }
         val shape = RoundedCornerShape(corner)
@@ -1298,7 +1358,7 @@ private fun AppIcon(url: String?, title: String, accent: Color, size: Dp = ICON_
                 Modifier.size(size).clip(shape).background(c.brandBrush),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(title.take(1), color = Color.White, fontWeight = FontWeight.Black, fontSize = (size.value * 0.36f).sp)
+                Text(title.take(1), color = c.onBrand, fontWeight = FontWeight.Black, fontSize = (size.value * 0.36f).sp)
             }
         } else {
             AsyncImage(
@@ -1308,7 +1368,8 @@ private fun AppIcon(url: String?, title: String, accent: Color, size: Dp = ICON_
                 modifier = Modifier
                     .size(size)
                     .clip(shape)
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), shape),
+                    .background(c.track)
+                    .border(1.dp, c.border, shape),
                 contentScale = ContentScale.Crop,
             )
         }
@@ -1319,11 +1380,11 @@ private enum class BadgeTone { Good, Warn, Violet }
 
 @Composable
 private fun CardBadge(text: String, icon: ImageVector, tone: BadgeTone) {
-    val dark = signumColors.isDark
+    val c = signumColors
     val color = when (tone) {
-        BadgeTone.Good -> if (dark) Color(0xFF6EE7B7) else Color(0xFF047857)
-        BadgeTone.Warn -> if (dark) Color(0xFFFCD34D) else Color(0xFFB45309)
-        BadgeTone.Violet -> if (dark) Color(0xFFC4B5FD) else Color(0xFF6D28D9)
+        BadgeTone.Good -> c.success
+        BadgeTone.Warn -> c.warning
+        BadgeTone.Violet -> c.violet
     }
     val shape = RoundedCornerShape(8.dp)
     Row(
@@ -1334,21 +1395,22 @@ private fun CardBadge(text: String, icon: ImageVector, tone: BadgeTone) {
             .padding(horizontal = 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(11.dp))
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(12.dp))
         Spacer(Modifier.width(4.dp))
         Text(
             text.uppercase(),
             color = color,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.6.sp,
+            style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** Квадратная кнопка в углу карточки: избранное, выбор, «открыть». */
+/**
+ * Квадратная кнопка в углу карточки: избранное, выбор, «открыть».
+ * Нажимаемая — с зоной касания 48 dp; декоративная — не фокусируется.
+ */
 @Composable
 private fun CornerButton(
     icon: ImageVector,
@@ -1359,13 +1421,14 @@ private fun CornerButton(
 ) {
     Box(
         Modifier
-            .size(32.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .then(if (onClick != null) Modifier.minimumInteractiveComponentSize() else Modifier)
+            .size(36.dp)
+            .clip(RoundedCornerShape(11.dp))
             .background(background)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -1377,6 +1440,7 @@ private fun CornerButton(
 @Composable
 private fun CatalogAppCard(
     app: CatalogApp,
+    modifier: Modifier = Modifier,
     favorite: Boolean = false,
     selectable: Boolean = false,
     selected: Boolean = false,
@@ -1386,9 +1450,13 @@ private fun CatalogAppCard(
 ) {
     val c = signumColors
     val store = app.in_store == true
-    val accent = remember(app.color) { accentColor(app.color) }
-    val ring = if (selected) Modifier.border(2.dp, Brand400, RoundedCornerShape(18.dp)) else Modifier
-    Panel(modifier = ring, onClick = onClick) {
+    val accent = remember(app.color, c.brand) { accentColor(app.color, c.brand) }
+    val ring = if (selected) Modifier.border(2.dp, c.brand, CardShape) else Modifier
+    Panel(
+        modifier = modifier.then(ring),
+        onClick = onClick,
+        onClickLabel = if (selectable) (if (selected) "Снять отметку" else "Отметить") else "Открыть",
+    ) {
         Column(Modifier.fillMaxWidth().heightIn(min = CARD_MIN_HEIGHT)) {
             Row(verticalAlignment = Alignment.Top) {
                 AppIcon(app.icon_url, app.title, accent)
@@ -1404,9 +1472,8 @@ private fun CatalogAppCard(
             Text(
                 app.title,
                 color = c.text,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1414,19 +1481,19 @@ private fun CatalogAppCard(
             Text(
                 CatalogSearch.formatVersion(app.version, app.min_ios),
                 color = c.muted,
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.weight(1f))
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onToggleFavorite != null) {
                     CornerButton(
                         icon = if (favorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        tint = if (favorite) Color(0xFFFCD34D) else c.muted,
-                        background = if (favorite) Color(0x26FBBF24) else c.text.copy(alpha = 0.05f),
-                        contentDescription = if (favorite) "Убрать из избранного" else "В избранное",
+                        tint = if (favorite) c.star else c.muted,
+                        background = if (favorite) c.star.copy(alpha = 0.15f) else c.inset,
+                        contentDescription = if (favorite) "Убрать ${app.title} из избранного" else "Добавить ${app.title} в избранное",
                         onClick = onToggleFavorite,
                     )
                 }
@@ -1434,15 +1501,15 @@ private fun CatalogAppCard(
                 if (selectable) {
                     CornerButton(
                         icon = if (selected) Icons.Filled.Check else Icons.Outlined.CheckBoxOutlineBlank,
-                        tint = if (selected) Color.White else c.muted,
-                        background = if (selected) Brand500 else c.text.copy(alpha = 0.05f),
-                        contentDescription = if (selected) "Выбрано" else "Выбрать",
+                        tint = if (selected) c.onBrand else c.muted,
+                        background = if (selected) c.brand else c.inset,
+                        contentDescription = null,
                     )
                 } else {
                     CornerButton(
                         icon = Icons.Outlined.NorthEast,
-                        tint = if (c.isDark) Brand300 else Brand600,
-                        background = c.text.copy(alpha = 0.05f),
+                        tint = c.brandSoft,
+                        background = c.brand.copy(alpha = 0.10f),
                         contentDescription = null,
                     )
                 }
@@ -1456,12 +1523,12 @@ private fun CatalogAppCard(
  * значок, «Есть на Apple ID» / «Нет в App Store», название и разработчик.
  */
 @Composable
-private fun StoreHitCard(hit: AppStoreSearchHit, onClick: () -> Unit) {
+private fun StoreHitCard(hit: AppStoreSearchHit, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = signumColors
-    Panel(onClick = onClick) {
+    Panel(modifier = modifier, onClick = onClick, onClickLabel = "Открыть") {
         Column(Modifier.fillMaxWidth().heightIn(min = CARD_MIN_HEIGHT)) {
             Row(verticalAlignment = Alignment.Top) {
-                AppIcon(hit.artwork, hit.name, Brand500)
+                AppIcon(hit.artwork, hit.name, c.brand)
                 Spacer(Modifier.weight(1f))
                 when {
                     hit.foundOnAccount -> CardBadge("Есть на Apple ID", Icons.Outlined.Restore, BadgeTone.Good)
@@ -1472,32 +1539,31 @@ private fun StoreHitCard(hit: AppStoreSearchHit, onClick: () -> Unit) {
             Text(
                 hit.name,
                 color = c.text,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             val sub = hit.artist?.trim().orEmpty()
             if (sub.isNotEmpty()) {
                 Spacer(Modifier.height(3.dp))
-                Text(sub, color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sub, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val meta = listOfNotNull(
                 hit.version?.takeIf { it.isNotBlank() }?.let { "v$it" },
                 hit.minIos?.takeIf { it.isNotBlank() }?.let { "iOS $it+" },
             ).joinToString(" · ")
             if (meta.isNotEmpty()) {
-                Text(meta, color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(meta, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.weight(1f))
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Row {
                 Spacer(Modifier.weight(1f))
                 CornerButton(
                     icon = Icons.Outlined.NorthEast,
-                    tint = if (c.isDark) Brand300 else Brand600,
-                    background = c.text.copy(alpha = 0.05f),
+                    tint = c.brandSoft,
+                    background = c.brand.copy(alpha = 0.10f),
                     contentDescription = null,
                 )
             }
@@ -1508,6 +1574,7 @@ private fun StoreHitCard(hit: AppStoreSearchHit, onClick: () -> Unit) {
 /** Три значка приложений разработчика внахлёст. */
 @Composable
 private fun StackedIcons(icons: List<String>, name: String, size: Dp = 32.dp) {
+    val c = signumColors
     val list = icons.ifEmpty { listOf("") }.take(3)
     Box(Modifier.width(size + (size * 0.6f) * (list.size - 1)).height(size)) {
         list.forEachIndexed { index, icon ->
@@ -1515,24 +1582,24 @@ private fun StackedIcons(icons: List<String>, name: String, size: Dp = 32.dp) {
                 Modifier
                     .padding(start = (size * 0.6f) * index)
                     .clip(RoundedCornerShape(9.dp))
-                    .border(2.dp, signumColors.surface, RoundedCornerShape(9.dp)),
+                    .border(2.dp, c.surface, RoundedCornerShape(9.dp)),
             ) {
-                AppIcon(icon.ifBlank { null }, name, Brand500, size = size, corner = 9.dp, glow = false)
+                AppIcon(icon.ifBlank { null }, name, c.brand, size = size, corner = 9.dp, glow = false)
             }
         }
     }
 }
 
 @Composable
-private fun DeveloperRow(dev: StoreDeveloper, onClick: () -> Unit) {
+private fun DeveloperRow(dev: StoreDeveloper, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = signumColors
-    Panel(onClick = onClick) {
+    Panel(modifier = modifier, onClick = onClick, onClickLabel = "Открыть разработчика") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             StackedIcons(dev.icons, dev.name)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(dev.name, color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${dev.appCount} ${pluralApps(dev.appCount)} в App Store", color = c.muted, fontSize = 11.sp)
+                Text(dev.name, color = c.text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${dev.appCount} ${pluralApps(dev.appCount)} в App Store", color = c.muted, style = MaterialTheme.typography.bodySmall)
             }
             Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = c.muted)
         }
@@ -1557,113 +1624,113 @@ private fun DeveloperDialog(
     onOpen: (AppStoreSearchHit) -> Unit,
     onClose: () -> Unit,
 ) {
-    val titleColor = Color(0xFFF8FAFC)
-    val muted = Color(0xFF94A3B8)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(max = 680.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Space800)
-            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
-            .padding(18.dp),
-    ) {
+    val c = signumColors
+    val list = remember(apps) { apps.distinctBy { it.adamId } }
+    DialogSurface(Modifier.heightIn(max = 700.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            StackedIcons(dev.icons.ifEmpty { apps.mapNotNull { it.artwork }.take(3) }, dev.name, size = 36.dp)
+            StackedIcons(dev.icons.ifEmpty { list.mapNotNull { it.artwork }.take(3) }, dev.name, size = 36.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(dev.name, color = titleColor, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
-                    if (loading) "Спрашиваем Apple…" else "${apps.size} ${pluralApps(apps.size)} в App Store",
-                    color = muted,
-                    fontSize = 12.sp,
+                    dev.name,
+                    color = c.text,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    if (loading) "Спрашиваем Apple…" else "${list.size} ${pluralApps(list.size)} в App Store",
+                    color = c.muted,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
-        if (error.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Text(error, color = Color(0xFFFDA4AF), fontSize = 12.sp, lineHeight = 17.sp)
-        }
-        if (!loading && apps.isNotEmpty()) {
+        StatusLine(error, error = true)
+        if (!loading && list.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton(if (picked.size == apps.size) "Снять все" else "Выбрать все", onClick = onToggleAll)
+                SecondaryButton(if (picked.size == list.size) "Снять все" else "Выбрать все", onClick = onToggleAll)
                 PrimaryButton(
-                    if (batchBusy) "Ставим в очередь…" else "Скачать отмеченные" + if (picked.isEmpty()) "" else " · ${picked.size}",
+                    if (batchBusy) "Ставим в очередь…" else "Скачать" + if (picked.isEmpty()) "" else " · ${picked.size}",
                     onClick = onDownloadPicked,
                     loading = batchBusy,
                     enabled = picked.isNotEmpty() && !batchBusy,
+                    icon = Icons.Outlined.Download,
                     modifier = Modifier.weight(1f),
                 )
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 "Apple отдаёт только то, что сейчас в магазине. Снятые с продажи ищите по названию или номеру.",
-                color = muted,
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
+                color = c.muted,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
         Spacer(Modifier.height(12.dp))
         if (loading) {
-            Row(Modifier.padding(vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(16.dp), color = Brand300, strokeWidth = 2.dp)
-                Spacer(Modifier.width(10.dp))
-                Text("Спрашиваем Apple…", color = muted, fontSize = 13.sp)
+            repeat(4) {
+                SkeletonBlock(Modifier.fillMaxWidth().padding(vertical = 4.dp), height = 56.dp, corner = 12.dp)
             }
         }
         // Высота ограничена: у крупной студии сотня приложений.
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(apps, key = { "d${it.adamId}" }) { hit ->
+            items(list, key = { "d${it.adamId}" }) { hit ->
                 val on = hit.adamId in picked
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (on) Brand500.copy(alpha = 0.14f) else Color(0x0DFFFFFF))
-                        .border(1.dp, if (on) Brand400.copy(alpha = 0.4f) else Color.Transparent, RoundedCornerShape(12.dp))
-                        .padding(8.dp),
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (on) c.brand.copy(alpha = 0.14f) else c.inset)
+                        .border(1.dp, if (on) c.brand.copy(alpha = 0.4f) else Color.Transparent, RoundedCornerShape(14.dp))
+                        .padding(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Отметка отдельной кнопкой: нажатие на строку открывает
                     // приложение, а не молча его отмечает.
                     Box(
                         Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onTogglePick(hit.adamId) },
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .toggleable(value = on, role = Role.Checkbox) { onTogglePick(hit.adamId) }
+                            .semantics { contentDescription = "Отметить ${hit.name}" },
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
                             Modifier
-                                .size(20.dp)
+                                .size(22.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (on) Brand500 else Color.Transparent)
-                                .border(1.5.dp, if (on) Brand400 else Color(0x55FFFFFF), RoundedCornerShape(6.dp)),
+                                .background(if (on) c.brand else Color.Transparent)
+                                .border(1.5.dp, if (on) c.brand else c.muted.copy(alpha = 0.6f), RoundedCornerShape(6.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (on) Icon(Icons.Filled.Check, contentDescription = "Отмечено", tint = Color.White, modifier = Modifier.size(14.dp))
+                            if (on) Icon(Icons.Filled.Check, contentDescription = null, tint = c.onBrand, modifier = Modifier.size(15.dp))
                         }
                     }
                     Row(
-                        Modifier.weight(1f).clickable { onOpen(hit) },
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button, onClickLabel = "Открыть") { onOpen(hit) }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AppIcon(hit.artwork, hit.name, Brand500, size = 44.dp, corner = 11.dp, glow = false)
+                        AppIcon(hit.artwork, hit.name, c.brand, size = 44.dp, corner = 11.dp, glow = false)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(hit.name, color = Color(0xFFE2E8F0), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(hit.name, color = c.text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 listOfNotNull(
                                     hit.version?.let { "v$it" },
                                     hit.minIos?.let { "iOS $it+" },
                                 ).joinToString(" · ").ifEmpty { hit.adamId },
-                                color = muted,
-                                fontSize = 11.sp,
+                                color = c.muted,
+                                style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                             )
                         }
-                        Icon(Icons.Outlined.Download, contentDescription = null, tint = muted, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = c.muted, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -1692,25 +1759,29 @@ private fun plural(count: Int, one: String, few: String, many: String): String {
 /** Строка «подпись — значение» с копированием: вводить это придётся на iPhone. */
 @Composable
 private fun CopyRow(label: String, value: String) {
-    val copy = pw.appbank.signum.ui.components.rememberCopyText()
+    val c = signumColors
+    val copy = rememberCopyText()
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable { copy(value) },
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.inset)
+            .clickable(role = Role.Button, onClickLabel = "Скопировать") { copy(value) }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = Color(0xFF94A3B8), fontSize = 11.sp)
+            Text(label, color = c.muted, style = MaterialTheme.typography.labelMedium)
             Text(
                 value,
-                color = Color(0xFFF8FAFC),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
+                color = c.text,
+                style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text("копировать", color = Brand400, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -1730,24 +1801,23 @@ private fun CatalogBannerCard(banner: CatalogBanner) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(CardShape)
             .background(brush)
             .padding(16.dp),
     ) {
         Text(
             banner.title,
             color = Color.White,
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            fontSize = 15.sp,
         )
         val text = banner.text?.trim().orEmpty()
         if (text.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
             Text(
                 text,
-                color = Color(0xCCFFFFFF),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
+                color = Color.White.copy(alpha = 0.86f),
+                style = MaterialTheme.typography.bodyMedium,
             )
         }
     }

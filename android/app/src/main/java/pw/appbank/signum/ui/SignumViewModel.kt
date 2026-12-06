@@ -626,6 +626,19 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         _state.update { it.copy(testFlightApp = null, testFlightUrl = "") }
     }
 
+    /** Подбор версии для открытого приложения — держим, чтобы его можно было отменить. */
+    private var offerJob: Job? = null
+
+    /**
+     * «Открываем приложение…» можно закрыть: раньше окно загрузки не
+     * закрывалось ничем, и при медленной сети человек ждал без выхода.
+     */
+    fun cancelOpenOffer() {
+        offerJob?.cancel()
+        offerJob = null
+        _state.update { it.copy(offerLoading = false) }
+    }
+
     fun openOffer(app: CatalogApp) {
         DiagLog.note("ui", "открыл приложение — ${app.title} · ${app.id}")
         // TestFlight-приложение нечего разрешать в версии и нечего покупать:
@@ -637,7 +650,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             _state.update { it.copy(testFlightApp = app, testFlightUrl = invite) }
             return
         }
-        viewModelScope.launch {
+        offerJob?.cancel()
+        offerJob = viewModelScope.launch {
             _state.update {
                 it.copy(
                     offerLoading = true,
@@ -668,6 +682,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     probeRestore(offer, force = false)
                 }
                 .onFailure { e ->
+                    // runCatching ловит и отмену: без этой проверки «Отмена» в окне
+                    // загрузки тут же открывала окно ошибки «Не удалось подобрать версию».
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     _state.update {
                         it.copy(offerLoading = false, offerError = Errors.localize(e.message ?: ""))
                     }
