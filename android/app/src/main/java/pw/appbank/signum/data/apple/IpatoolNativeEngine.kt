@@ -210,6 +210,7 @@ class IpatoolNativeEngine(
         adamId: String,
         dest: File,
         externalVersionId: String?,
+        checkCancelled: () -> Unit = {},
         onProgress: (Float, String) -> Unit,
     ): IpatoolOutput.Download {
         dest.parentFile?.mkdirs()
@@ -225,7 +226,7 @@ class IpatoolNativeEngine(
             if (before > 0) onProgress(35f, "Докачиваем IPA (ipatool)… ${before / MB} МБ")
             else onProgress(22f, "Запрашиваем IPA (ipatool)…")
             try {
-                val stdout = exec(email, args, idleTimeoutMs = DOWNLOAD_IDLE_MS) { line ->
+                val stdout = exec(email, args, idleTimeoutMs = DOWNLOAD_IDLE_MS, onTick = checkCancelled) { line ->
                     val pct = IpatoolOutput.progress(line) ?: return@exec
                     val have = partial.length().takeIf { it > 0 } ?: dest.length()
                     onProgress(IpatoolOutput.jobPercent(pct), "Скачиваем IPA (ipatool)… $pct% · ${have / MB} МБ")
@@ -241,6 +242,8 @@ class IpatoolNativeEngine(
                 onProgress(70f, "IPA скачан (ipatool)")
                 return result
             } catch (e: IpatoolException) {
+                // Отменили — не перезапускаем процесс ради докачки.
+                checkCancelled()
                 val grew = partial.length() > before
                 val retriable = e.kind == Kind.NETWORK || e.kind == Kind.DOWNLOAD_FAILED || e.kind == Kind.TIMEOUT
                 if (!retriable || !grew || attempt >= RESUME_RUNS) throw e
@@ -299,11 +302,14 @@ class IpatoolNativeEngine(
      * устарела, тихий перелогин ipatool попросит код 2FA и получит EOF —
      * команда завершится ошибкой «session expired», а не зависнет.
      * [onLine] вызывается в потоке вызывающего (там может вылететь отмена задачи).
+     * [onTick] — каждые ~250 мс, даже когда движок молчит: бросает, если задачу
+     * отменили, — тогда процесс убивается сразу, а не после следующей строки.
      */
     private fun exec(
         email: String,
         args: List<String>,
         idleTimeoutMs: Long = COMMAND_TIMEOUT_MS,
+        onTick: () -> Unit = {},
         onLine: ((String) -> Unit)? = null,
     ): String = lock.withLock {
         val started = System.currentTimeMillis()
@@ -311,6 +317,7 @@ class IpatoolNativeEngine(
         run.closeStdin()
         try {
             while (true) {
+                onTick()
                 run.drain { onLine?.invoke(it) }
                 if (run.proc.waitFor(250, TimeUnit.MILLISECONDS)) break
                 if (System.currentTimeMillis() - run.lastActivity > idleTimeoutMs) {

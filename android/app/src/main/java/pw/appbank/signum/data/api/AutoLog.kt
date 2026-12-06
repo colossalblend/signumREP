@@ -43,7 +43,7 @@ object AutoLog {
             append("ui-ru:\n").append(shown)
         }
         scope.launch {
-            runCatching { post(source, headline.take(800), log.take(4000)) }
+            suspendRunCatching { post(source, headline.take(800), log.take(4000)) }
         }
     }
 

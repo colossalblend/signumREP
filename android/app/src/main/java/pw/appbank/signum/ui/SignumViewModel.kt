@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import pw.appbank.signum.data.api.DiagLog
 import pw.appbank.signum.data.api.Errors
+import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.data.catalog.CatalogResolve
 import pw.appbank.signum.data.catalog.CatalogSearch
 import pw.appbank.signum.data.catalog.StoreSearch
@@ -316,7 +317,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     async {
                         val tb = item.tb_id?.trim().orEmpty()
                         if (tb.isEmpty()) return@async staticActivationItem(item)
-                        runCatching { engine.fetchTbActivation(tb, force) }.fold(
+                        suspendRunCatching { engine.fetchTbActivation(tb, force) }.fold(
                             { live ->
                                 ActivationItemView(
                                     item = item,
@@ -372,7 +373,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 val email = engine.settings.activeEmail() ?: return@collect
                 val status = coroutineScope {
                     async(Dispatchers.IO) {
-                        runCatching { engine.region.restoreOriginal(email) }.getOrNull()
+                        suspendRunCatching { engine.region.restoreOriginal(email) }.getOrNull()
                     }.await()
                 }
                 _state.update {
@@ -397,7 +398,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         viewModelScope.launch {
             val notes = coroutineScope {
                 async(Dispatchers.IO) {
-                    runCatching { engine.region.recoverInterruptedRegionChange() }
+                    suspendRunCatching { engine.region.recoverInterruptedRegionChange() }
                         .getOrDefault(emptyList())
                 }.await()
             }
@@ -417,7 +418,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun loadCatalog() {
         viewModelScope.launch {
             _state.update { it.copy(catalogLoading = true, catalogError = "") }
-            runCatching { engine.fetchCatalog() }
+            suspendRunCatching { engine.fetchCatalog() }
                 .onSuccess { feed ->
                     _state.update {
                         it.copy(
@@ -490,7 +491,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             }
             if (_state.value.search != q) return@launch
             _state.update { it.copy(storeHits = hits, storeSearching = false) }
-            val withIcons = runCatching { StoreSearch.fillIosIcons(hits) }.getOrNull() ?: return@launch
+            val withIcons = suspendRunCatching { StoreSearch.fillIosIcons(hits) }.getOrNull() ?: return@launch
             if (withIcons !== hits && _state.value.search == q) _state.update { it.copy(storeHits = withIcons) }
         }
     }
@@ -502,7 +503,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
      */
     private suspend fun ownedOnActiveAccount(adamId: String): Boolean {
         val owner = engine.settings.activeEmail() ?: return false
-        val owned = runCatching { engine.listVersionIds(adamId).isNotEmpty() }.getOrDefault(false)
+        val owned = suspendRunCatching { engine.listVersionIds(adamId).isNotEmpty() }.getOrDefault(false)
         return owned && engine.settings.activeEmail() == owner
     }
 
@@ -518,7 +519,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             )
         }
         viewModelScope.launch {
-            val result = runCatching { StoreSearch.developerApps(dev.artistId) }
+            val result = suspendRunCatching { StoreSearch.developerApps(dev.artistId) }
             if (_state.value.openedDeveloper?.artistId != dev.artistId) return@launch
             _state.update {
                 it.copy(
@@ -670,7 +671,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 )
             }
             val deviceIos = _state.value.selectedDevice?.productVersion
-            runCatching { engine.resolveCatalogInstall(app, deviceIos) }
+            suspendRunCatching { engine.resolveCatalogInstall(app, deviceIos) }
                 .onSuccess { offer ->
                     _state.update {
                         it.copy(
@@ -682,9 +683,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     probeRestore(offer, force = false)
                 }
                 .onFailure { e ->
-                    // runCatching ловит и отмену: без этой проверки «Отмена» в окне
-                    // загрузки тут же открывала окно ошибки «Не удалось подобрать версию».
-                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    // Отмена («Отмена» в окне загрузки) сюда не попадает — её пробрасывает
+                    // suspendRunCatching, иначе открывалось бы окно ошибки «Не удалось подобрать версию».
                     _state.update {
                         it.copy(offerLoading = false, offerError = Errors.localize(e.message ?: ""))
                     }
@@ -776,7 +776,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             _state.update { it.copy(versionFitBusy = true, versionsError = "") }
             val fit = coroutineScope {
                 async(Dispatchers.IO) {
-                    runCatching { engine.store.findVersionForDevice(adam, deviceIos) }.getOrNull()
+                    suspendRunCatching { engine.store.findVersionForDevice(adam, deviceIos) }.getOrNull()
                 }.await()
             }
             if (_state.value.offer?.appStoreId != adam) return@launch
@@ -841,7 +841,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         withInstallMethod(true) {
             viewModelScope.launch {
                 _state.update { it.copy(bulkBusy = true) }
-                val ok = runCatching { queueCatalogApp(app) }.getOrDefault(false)
+                val ok = suspendRunCatching { queueCatalogApp(app) }.getOrDefault(false)
                 _state.update {
                     it.copy(
                         bulkBusy = false,
@@ -860,7 +860,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             viewModelScope.launch {
                 _state.update { it.copy(bulkBusy = true) }
                 var queued = 0
-                for (app in apps) if (runCatching { queueCatalogApp(app) }.getOrDefault(false)) queued++
+                for (app in apps) if (suspendRunCatching { queueCatalogApp(app) }.getOrDefault(false)) queued++
                 _state.update { it.copy(bulkBusy = false) }
                 if (queued > 0) onDone()
             }
@@ -879,7 +879,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(regionBusy = true, regionMessage = "") }
             val status = coroutineScope {
-                async(Dispatchers.IO) { runCatching { engine.region.currentRegion(email) } }.await()
+                async(Dispatchers.IO) { suspendRunCatching { engine.region.currentRegion(email) } }.await()
             }
             _state.update {
                 it.copy(
@@ -909,7 +909,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             _state.update { it.copy(regionBusy = true, regionMessage = "") }
             val status = coroutineScope {
                 async(Dispatchers.IO) {
-                    runCatching {
+                    suspendRunCatching {
                         if (temporary) engine.region.switchTemporarily(email, iso3)
                         else engine.region.switchTo(email, iso3)
                     }
@@ -934,7 +934,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(regionBusy = true, regionMessage = "") }
             val status = coroutineScope {
-                async(Dispatchers.IO) { runCatching { engine.region.restoreOriginal(email) } }.await()
+                async(Dispatchers.IO) { suspendRunCatching { engine.region.restoreOriginal(email) } }.await()
             }
             _state.update {
                 it.copy(
@@ -981,7 +981,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 val failed = mutableListOf<String>()
                 for (appId in ids) {
                     val app = _state.value.catalog.firstOrNull { it.id == appId } ?: continue
-                    val ok = runCatching { queueCatalogApp(app) }.getOrDefault(false)
+                    val ok = suspendRunCatching { queueCatalogApp(app) }.getOrDefault(false)
                     if (ok) queued++ else failed += app.title
                 }
                 _state.update {
@@ -1003,7 +1003,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     private suspend fun queueCatalogApp(app: CatalogApp): Boolean {
         val deviceIos = _state.value.selectedDevice?.productVersion
-        val offer = runCatching { engine.resolveCatalogInstall(app, deviceIos) }.getOrNull() ?: return false
+        val offer = suspendRunCatching { engine.resolveCatalogInstall(app, deviceIos) }.getOrNull() ?: return false
         val adam = offer.appStoreId?.trim().orEmpty()
         if (adam.isEmpty()) return false
         engine.enqueueInstall(
@@ -1097,7 +1097,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.bankAltBusy) return
         _state.update { it.copy(bankAltBusy = true, bankAltMessage = "Отправляем SMS…") }
         viewModelScope.launch {
-            runCatching { engine.bankSendSms(bankKey, _state.value.bankAltPhone) }
+            suspendRunCatching { engine.bankSendSms(bankKey, _state.value.bankAltPhone) }
                 .onSuccess { (session, msg) ->
                     bankSession = session
                     _state.update {
@@ -1117,7 +1117,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.bankAltBusy) return
         _state.update { it.copy(bankAltBusy = true, bankAltMessage = "Проверяем код…") }
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 engine.bankValidate(session, _state.value.bankAltCode)
                 engine.bankCredentials(session)
             }
@@ -1262,7 +1262,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     versionsIosPending = emptySet(),
                 )
             }
-            val ids = runCatching { engine.listVersionIds(adamId, force) }
+            val ids = suspendRunCatching { engine.listVersionIds(adamId, force) }
                 .onFailure { e ->
                     if (_state.value.offer?.appStoreId == adamId) {
                         _state.update {
@@ -1288,7 +1288,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             }
             // То, что уже знаем, показываем сразу: значение неизменно, и
             // повторный заход по тому же приложению рисуется без ожидания.
-            val knownIos = runCatching { engine.store.cachedVersionMinIos(adamId, ids) }
+            val knownIos = suspendRunCatching { engine.store.cachedVersionMinIos(adamId, ids) }
                 .getOrDefault(emptyMap())
             var current = ids.mapIndexed { index, id ->
                 AppStoreVersion(id, id, isLatest = index == 0, alreadyOwned = true, minIos = knownIos[id])
@@ -1332,7 +1332,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             val pendingIos = ids.filter { knownIos[it].isNullOrBlank() }.toSet()
             _state.update { it.copy(versionsLoading = false, versionsIosPending = pendingIos) }
             withContext(Dispatchers.IO) {
-                runCatching {
+                suspendRunCatching {
                     engine.store.versionMinIosBatch(adamId, ids) { ext, value ->
                         if (request == storeVersionsRequest && _state.value.offer?.appStoreId == adamId) {
                             _state.update { state -> state.copy(
@@ -1366,7 +1366,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             _state.update { it.copy(restoreLoading = true) }
             val selected = offer.catalogVersions.firstOrNull { it.appStoreId == offer.appStoreId && it.bundleId == offer.bundleId }
                 ?: offer.catalogVersions.firstOrNull { it.appStoreId == offer.appStoreId }
-            runCatching {
+            suspendRunCatching {
                 engine.probeAccountRestore(
                     appId = offer.appId,
                     appTitle = offer.appTitle,
@@ -1411,7 +1411,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(loginBusy = true, loginMessage = "") }
             val s = _state.value
-            runCatching { engine.login(s.loginEmail, s.loginPassword, s.loginCode.takeIf { it.length >= 6 }) }
+            suspendRunCatching { engine.login(s.loginEmail, s.loginPassword, s.loginCode.takeIf { it.length >= 6 }) }
                 .onFailure { e ->
                     android.util.Log.e("SignumLogin", e.message ?: e.javaClass.simpleName, e)
                 }
@@ -1436,7 +1436,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun resendLoginCode() {
         viewModelScope.launch {
             _state.update { it.copy(loginBusy = true) }
-            runCatching { engine.resendCode() }
+            suspendRunCatching { engine.resendCode() }
                 .onSuccess { r ->
                     _state.update { it.copy(loginBusy = false, loginMessage = r.message.orEmpty(), loginStep = "two_factor") }
                 }
@@ -1474,7 +1474,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             engine.cachedHistory()?.let { cached ->
                 if (!force) _state.update { it.copy(history = cached.apps, historySource = cached.source) }
             }
-            runCatching { engine.fetchHistory(_state.value.history2fa.takeIf { it.length >= 6 }, false, null, force) }
+            suspendRunCatching { engine.fetchHistory(_state.value.history2fa.takeIf { it.length >= 6 }, false, null, force) }
                 .onSuccess { r ->
                     _state.update {
                         // Запрос кода приходит с пустым списком — уже показанную
@@ -1509,7 +1509,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.historyLibraryLoading) return
         viewModelScope.launch {
             _state.update { it.copy(historyLibraryLoading = true, historyMessage = "") }
-            runCatching { engine.fetchHistoryViaLibrary() }
+            suspendRunCatching { engine.fetchHistoryViaLibrary() }
                 .onSuccess { r ->
                     _state.update {
                         it.copy(
@@ -1624,7 +1624,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     deviceMessage = if (keepMessage) it.deviceMessage else "",
                 )
             }
-            runCatching { engine.listDevices() }
+            suspendRunCatching { engine.listDevices() }
                 .onSuccess { list ->
                     val saved = engine.settingsFlow.value.selectedDeviceUdid
                     val selected = list.find { it.udid == saved } ?: list.firstOrNull()
@@ -1644,7 +1644,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         DiagLog.note("ui", "нажал «Доверять»")
         viewModelScope.launch {
             _state.update { it.copy(deviceMessage = "Разблокируйте iPhone и нажмите «Доверять»…") }
-            runCatching { engine.trustDevice() }
+            suspendRunCatching { engine.trustDevice() }
                 .onSuccess { msg ->
                     _state.update { it.copy(deviceMessage = msg) }
                     refreshDevices(keepMessage = true)
@@ -1658,7 +1658,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.installedLoading) return
         viewModelScope.launch {
             _state.update { it.copy(installedLoading = true) }
-            runCatching { engine.installedApps() }
+            suspendRunCatching { engine.installedApps() }
                 .onSuccess { apps -> _state.update { it.copy(installed = apps, installedLoading = false) } }
                 .onFailure { e ->
                     _state.update { it.copy(installedLoading = false, deviceMessage = Errors.localize(e.message ?: "")) }
@@ -1698,7 +1698,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         // На главном потоке это NetworkOnMainThreadException: восстановление
         // сгруженного приложения не работало никогда, всегда падало с ошибкой.
         return withContext(Dispatchers.IO) {
-            runCatching {
+            suspendRunCatching {
                 if (owner.isNullOrBlank()) error("Сначала войдите в Apple ID на странице «Аккаунт».")
                 if (deviceIos.isNullOrBlank()) error("Не удалось определить версию iOS устройства.")
                 val adamId = app.appStoreId ?: engine.store.resolveAdamId(null, app.bundleId)
@@ -1761,7 +1761,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
      */
     private fun checkOta() {
         viewModelScope.launch {
-            val info = runCatching { engine.fetchOta() }.getOrNull() ?: return@launch
+            val info = suspendRunCatching { engine.fetchOta() }.getOrNull() ?: return@launch
             // Устаревший клиент закрываем окном обновления всегда — даже при
             // выключенной автопроверке: сервер его всё равно не примет.
             if (!info.clientSupported) {
@@ -1792,7 +1792,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.otaBusy) return
         _state.update { it.copy(otaBusy = true, otaPercent = 0f, otaMessage = "Загрузка…") }
         viewModelScope.launch {
-            runCatching { engine.downloadUpdate(info) { pct -> _state.update { s -> s.copy(otaPercent = pct) } } }
+            suspendRunCatching { engine.downloadUpdate(info) { pct -> _state.update { s -> s.copy(otaPercent = pct) } } }
                 .onSuccess { file ->
                     _state.update {
                         it.copy(otaBusy = false, otaPercent = 100f, otaFile = file.absolutePath, otaMessage = "")
@@ -1819,7 +1819,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         }
         viewModelScope.launch {
             _state.update { it.copy(otaChecking = true, otaMessage = "") }
-            val info = runCatching { engine.fetchOta() }.getOrNull()
+            val info = suspendRunCatching { engine.fetchOta() }.getOrNull()
             if (info == null || info.downloadUrl.isNullOrBlank()) {
                 _state.update {
                     it.copy(
@@ -1864,7 +1864,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.diagBusy) return
         _state.update { it.copy(diagBusy = true, diagMessage = "Отправляем…") }
         viewModelScope.launch {
-            val outcome = runCatching { withContext(Dispatchers.IO) { DiagLog.send() } }
+            val outcome = suspendRunCatching { withContext(Dispatchers.IO) { DiagLog.send() } }
             _state.update {
                 it.copy(
                     diagBusy = false,
@@ -2018,7 +2018,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(signBusy = true, signMessage = "Копируем файл…", signMeta = null) }
             val outcome = withContext(Dispatchers.IO) {
-                runCatching {
+                suspendRunCatching {
                     val name = queryDisplayName(ctx, uri)
                     val dest = java.io.File(ctx.cacheDir, "picked/${System.currentTimeMillis()}-${name.ifBlank { "app.ipa" }}")
                     dest.parentFile?.mkdirs()
@@ -2063,7 +2063,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.otaChecking) return
         viewModelScope.launch {
             _state.update { it.copy(otaChecking = true, otaCheckMessage = "") }
-            val result = runCatching { engine.fetchOta() }
+            val result = suspendRunCatching { engine.fetchOta() }
             _state.update { st ->
                 result.fold(
                     { info ->
