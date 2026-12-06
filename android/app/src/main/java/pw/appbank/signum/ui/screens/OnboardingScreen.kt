@@ -1,7 +1,7 @@
 package pw.appbank.signum.ui.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
@@ -36,10 +36,12 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,15 +52,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import pw.appbank.signum.ui.theme.signumColors
 
 private data class OnbSlide(
     val icon: ImageVector,
@@ -70,9 +71,15 @@ private data class OnbSlide(
 private val ONB_SLIDES = listOf(
     OnbSlide(
         Icons.Outlined.AutoAwesome,
-        "ЗНАКОМСТВО",
+        "ДОБРО ПОЖАЛОВАТЬ",
         "Добро пожаловать в Signum",
         "Устанавливай приложения из App Store на iPhone и iPad прямо с телефона — быстро и без лишних шагов.",
+    ),
+    OnbSlide(
+        Icons.Outlined.Lock,
+        "АККАУНТ Apple ID",
+        "Вход через Apple ID",
+        "Перейди в вкладку «Аккаунт» и нажми «Войти в Apple ID». Если включена двухфакторная аутентификация, на твоём iPhone появится запрос кода — введи его в Signum.",
     ),
     OnbSlide(
         Icons.Outlined.Apps,
@@ -84,7 +91,7 @@ private val ONB_SLIDES = listOf(
         Icons.Outlined.Search,
         "ВКЛАДКА «ПОИСК»",
         "Нет в Каталоге? Найди в Поиске",
-        "Если приложения нет в каталоге, введи название в той же строке поиска: Signum автоматически проверит AppMagic и iTunes и предложит установку.",
+        "Если приложения нет в каталоге, введи название в строке поиска: Signum автоматически проверит AppMagic и iTunes и предложит установку.",
     ),
     OnbSlide(
         Icons.Outlined.History,
@@ -94,15 +101,16 @@ private val ONB_SLIDES = listOf(
     ),
 )
 
-private val OnbViolet = Color(0xFF9A7BFF)
-private val OnbIndigo = Color(0xFF6545E8)
-
 @Composable
 fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
     var index by rememberSaveable { mutableIntStateOf(0) }
     val isLast = index == ONB_SLIDES.size - 1
+    val colors = signumColors
+    val brand = MaterialTheme.colorScheme.primary
+    val brandOnPrimary = MaterialTheme.colorScheme.onPrimary
 
-    // Gentle icon float (disabled under reduce-motion).
+    // Плавное поднятие/опускание иконки. Линейный easing заменён на EaseInOutSine:
+    // подъём и спуск стали симметричны.
     val floatY = if (reduceMotion) {
         0f
     } else {
@@ -110,7 +118,10 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
         val v by infinite.animateFloat(
             initialValue = -7f,
             targetValue = 7f,
-            animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(
+                tween(1800, easing = EaseInOutSine),
+                RepeatMode.Reverse,
+            ),
             label = "onb-floatY",
         )
         v
@@ -119,16 +130,16 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF160F2E), Color(0xFF0A0717)))),
+            .background(colors.spaceBrush),
     ) {
-        // Decorative glow blobs (radial gradients — no blur dependency).
+        // Декоративные световые пятна (без blur, только radial-градиент).
         Box(
             Modifier
                 .fillMaxSize()
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(Color(0x558B6DFF), Color(0x00000000)),
-                        center = Offset(160f, 220f),
+                        colors = listOf(brand.copy(alpha = 0.28f), brand.copy(alpha = 0f)),
+                        center = androidx.compose.ui.geometry.Offset(160f, 240f),
                         radius = 820f,
                     ),
                 ),
@@ -138,16 +149,17 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
                 .fillMaxSize()
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(Color(0x40D84FD8), Color(0x00000000)),
-                        center = Offset(1100f, 1900f),
+                        colors = listOf(brand.copy(alpha = 0.18f), brand.copy(alpha = 0f)),
+                        center = androidx.compose.ui.geometry.Offset(1200f, 1900f),
                         radius = 900f,
                     ),
                 ),
         )
 
+        // Кнопка «Пропустить»
         Text(
             "Пропустить",
-            color = Color(0x99E2E8F0),
+            color = colors.muted,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
@@ -159,6 +171,7 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
                 .padding(horizontal = 14.dp, vertical = 8.dp),
         )
 
+        // Слайд
         Column(
             Modifier
                 .align(Alignment.CenterStart)
@@ -166,36 +179,26 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
                 .padding(bottom = 40.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            AnimatedContent(
-                targetState = index,
-                transitionSpec = {
-                    (slideInHorizontally { full -> full / 3 } + fadeIn(tween(320))) togetherWith
-                        (slideOutHorizontally { full -> -full / 3 } + fadeOut(tween(220)))
-                },
-                label = "onb-slide",
-            ) { i ->
-                val s = ONB_SLIDES[i]
-                Column {
-                    Box(
-                        Modifier
-                            .size(84.dp)
-                            .graphicsLayer { translationY = floatY }
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(Brush.linearGradient(listOf(OnbViolet, OnbIndigo))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(s.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(40.dp))
-                    }
-                    Spacer(Modifier.height(22.dp))
-                    Text(s.tag, color = Color(0xFFB79BFF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-                    Spacer(Modifier.height(10.dp))
-                    Text(s.title, color = Color(0xFFF4F2FF), fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 29.sp)
-                    Spacer(Modifier.height(12.dp))
-                    Text(s.text, color = Color(0xDBD6D2F0), fontSize = 15.sp, lineHeight = 23.sp)
-                }
+            if (reduceMotion) {
+                // Без анимации: простой fade подходит лучше, чем полное отсутствие перехода.
+                AnimatedContent(
+                    targetState = index,
+                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+                    label = "onb-slide-reduced",
+                ) { i -> SlideContent(ONB_SLIDES[i], 0f) }
+            } else {
+                AnimatedContent(
+                    targetState = index,
+                    transitionSpec = {
+                        (slideInHorizontally { it / 3 } + fadeIn(tween(320))) togetherWith
+                            (slideOutHorizontally { -it / 3 } + fadeOut(tween(220)))
+                    },
+                    label = "onb-slide",
+                ) { i -> SlideContent(ONB_SLIDES[i], floatY) }
             }
         }
 
+        // Нижняя панель: точки + кнопка
         Row(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -206,20 +209,25 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             val dots = updateTransition(index, label = "onb-dots")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 ONB_SLIDES.indices.forEach { i ->
-                    val w by dots.animateDp(label = "onb-dot") { cur -> if (cur == i) 26.dp else 8.dp }
+                    val w by dots.animateDp(label = "onb-dot-$i") { cur -> if (cur == i) 26.dp else 8.dp }
                     val active = index == i
                     Box(
                         Modifier
                             .height(8.dp)
                             .width(w)
                             .clip(RoundedCornerShape(99.dp))
+                            // Нажатие по точке переключает на нужный слайд.
+                            .clickable(enabled = !active) { index = i }
                             .background(
                                 if (active) {
-                                    Brush.horizontalGradient(listOf(OnbViolet, OnbIndigo))
+                                    colors.brandBrush
                                 } else {
-                                    SolidColor(Color(if (i < index) 0x66936DFF else 0x30FFFFFF))
+                                    SolidColor(brand.copy(alpha = if (i < index) 0.4f else 0.2f))
                                 },
                             ),
                     )
@@ -227,18 +235,57 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
             }
             Button(
                 onClick = { if (isLast) onFinish() else index += 1 },
-                colors = ButtonDefaults.buttonColors(containerColor = OnbIndigo),
+                colors = ButtonDefaults.buttonColors(containerColor = brand, contentColor = brandOnPrimary),
                 shape = RoundedCornerShape(13.dp),
             ) {
-                Text(if (isLast) "Начать" else "Далее", color = Color.White, fontWeight = FontWeight.Bold)
+                Text(if (isLast) "Начать" else "Далее", fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(4.dp))
                 Icon(
                     if (isLast) Icons.Outlined.Check else Icons.Outlined.ChevronRight,
                     contentDescription = null,
-                    tint = Color.White,
                     modifier = Modifier.size(18.dp),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SlideContent(slide: OnbSlide, floatY: Float) {
+    val colors = signumColors
+    Column {
+        Box(
+            Modifier
+                .size(84.dp)
+                .graphicsLayer { translationY = floatY }
+                .clip(RoundedCornerShape(22.dp))
+                .background(colors.brandBrush),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(slide.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(40.dp))
+        }
+        Spacer(Modifier.height(22.dp))
+        Text(
+            slide.tag,
+            color = colors.brandSoft,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.2.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            slide.title,
+            color = colors.text,
+            fontSize = 25.sp,
+            fontWeight = FontWeight.ExtraBold,
+            lineHeight = 29.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            slide.text,
+            color = colors.text.copy(alpha = 0.72f),
+            fontSize = 15.sp,
+            lineHeight = 23.sp,
+        )
     }
 }

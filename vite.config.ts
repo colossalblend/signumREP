@@ -8,7 +8,7 @@ export default defineConfig({
     outDir: "frontend-dist",
     emptyOutDir: true,
     sourcemap: false,
-    minify: "esbuild",
+    minify: "oxc",
     cssMinify: true,
     reportCompressedSize: false,
   },

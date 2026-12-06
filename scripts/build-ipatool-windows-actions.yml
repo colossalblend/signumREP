@@ -1,12 +1,21 @@
 name: Build ipatool Windows source
 
+# Builds Sorvigolova/ipatool (ipatool-cpp, Signum engine v5) from source on a
+# Windows runner. Copy this file into the ipatool fork's .github/workflows/.
+#
+# Default ref = tag 1.3.6 (commit 1dc24ca1, "Corrected version in the
+# Metadata.plist"). Since 1.3.5 ("Moved to catalina") the embedded resources
+# live in binary_assets/ (AppleMediaServices, CoreADI, CoreFP, CoreFP.icxs) and
+# binary_resources.rc; the old sap_assets/ + sap_resources.rc are gone. The
+# vcpkg dependency set did not change.
+
 on:
   workflow_dispatch:
     inputs:
       source_ref:
         description: Commit, branch, or tag to build
         required: true
-        default: d5050b1604b8b8964061e59c789ba975b4a68691
+        default: 1dc24ca1896a5fba4a2492c9ecb44c3ceeedaa32
 
 permissions:
   contents: read
@@ -54,6 +63,12 @@ jobs:
           if ($peOffset -lt 0x40 -or $peOffset + 4 -gt $bytes.Length -or
               [Text.Encoding]::ASCII.GetString($bytes, $peOffset, 4) -ne "PE`0`0") {
             throw 'Windows PE signature is missing.'
+          }
+          # 1.3.6 removed `kbsync --refresh`; make sure we really built a
+          # post-race-fix engine and not an older checkout.
+          $help = & $exe --help 2>&1 | Out-String
+          if ($help -match '--refresh') {
+            throw 'Built engine still advertises kbsync --refresh: this is older than 1.3.6.'
           }
 
       - name: Upload executable
