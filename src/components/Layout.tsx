@@ -21,6 +21,7 @@ import { hasSeenOnboarding, isTourActive, onTourStartRequest } from "../lib/tour
 import TourBoundary from "./tour/TourBoundary";
 import TourOverlay from "./tour/TourOverlay";
 import Signing2faGate from "./Signing2faGate";
+import AutoResignBanner from "./AutoResignBanner";
 import UpdateBanners from "./UpdateBanners";
 
 const nav = [
@@ -211,6 +212,7 @@ export default function Layout() {
           </div>
         </header>
         <UpdateBanners />
+        <AutoResignBanner />
         <IcloudSetupGate />
         <main ref={mainRef} className="app-content min-h-0 flex-1 overflow-y-auto">
           <Suspense fallback={<PageSkeleton />}>

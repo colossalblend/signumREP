@@ -199,6 +199,19 @@ function localizeError(message: string): string {
   if (raw.startsWith("SIGN_IPA_AUTH_REQUIRED") || lower.includes("sign_ipa_auth_required")) {
     return "Войдите в Apple ID. Для подписи нужен сохранённый пароль — войдите снова на странице «Аккаунт».";
   }
+  // Фоновая переподпись: Apple попросила код, а ввести его было некому.
+  if (raw.startsWith("SIGN_IPA_NEEDS_2FA") || lower.includes("sign_ipa_needs_2fa")) {
+    return "Нужно подтвердить Apple ID для переподписи: нажмите «Переподписать сейчас» и введите код с iPhone.";
+  }
+  if (raw.startsWith("WIFI_SYNC_NEEDS_USB")) {
+    return "Подключите iPhone кабелем — включить подключение по Wi-Fi можно только по USB.";
+  }
+  if (raw.startsWith("WIFI_SYNC_NOT_PAIRED")) {
+    return "iPhone ещё не доверяет этому компьютеру. Разблокируйте его, нажмите «Доверять» и повторите.";
+  }
+  if (raw.startsWith("WIFI_SYNC_LOCKED")) {
+    return "Разблокируйте iPhone и повторите.";
+  }
   if (
     raw.startsWith("SIGN_IPA_DEVICE_REQUIRED")
     || raw.startsWith("SIGN_IPA_DEVICE_DISCONNECTED")

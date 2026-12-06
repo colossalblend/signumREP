@@ -1,15 +1,16 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  Check, CheckCircle2, ChevronDown, Clock, FileArchive, FolderOpen, LoaderCircle,
+  Check, CheckCircle2, ChevronDown, FileArchive, FolderOpen, LoaderCircle,
   Package, RefreshCw, Save, Settings2, ShieldCheck, Smartphone, Trash2, Upload, X, Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import AutoResignPanel from "../components/AutoResignPanel";
 import Checkbox from "../components/Checkbox";
 import PageHeader from "../components/PageHeader";
 import { command, errorMessage } from "../lib/tauri";
 import { tourIpaDecrypted, useTourDemo } from "../lib/tourStore";
-import type { AuthStatus, DeviceInfo, IpaInspect, SavedCertInfo, SignedAppRecord, SignOptions } from "../types";
+import type { AuthStatus, DeviceInfo, IpaInspect, SavedCertInfo, SignOptions } from "../types";
 
 const defaultOptions = (): SignOptions => ({
   lower_min_ios: false,
@@ -50,36 +51,12 @@ export default function IpaSigning() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function renewSignature(item: SignedAppRecord) {
-    if (renewing) return;
-    setRenewing(item.bundle_id);
-    setError("");
-    try {
-      await command<string>("renew_signed_app", { input: { bundleId: item.bundle_id } });
-      navigate("/installs");
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setRenewing("");
-    }
-  }
-
-  const loadSignedApps = useCallback(async () => {
-    try {
-      setSignedApps(await command<SignedAppRecord[]>("list_signed_apps"));
-    } catch {
-
-    }
-  }, []);
-
   const [certMode, setCertMode] = useState<"account" | "custom">("account");
   const [savedCerts, setSavedCerts] = useState<SavedCertInfo[]>([]);
   const [certName, setCertName] = useState("");
   const [customP12, setCustomP12] = useState("");
   const [customProv, setCustomProv] = useState("");
   const [certPassword, setCertPassword] = useState("");
-  const [signedApps, setSignedApps] = useState<SignedAppRecord[]>([]);
-  const [renewing, setRenewing] = useState("");
   const [certBusy, setCertBusy] = useState(false);
   const [certError, setCertError] = useState("");
 
@@ -118,8 +95,6 @@ export default function IpaSigning() {
   useEffect(() => {
     command<SavedCertInfo[]>("list_custom_certs").then(setSavedCerts).catch(() => setSavedCerts([]));
   }, [certBusy]);
-
-  useEffect(() => { void loadSignedApps(); }, [loadSignedApps]);
 
   // The walkthrough runs on demo data so the file card has something real to
   // show without the user having to find an IPA first.
@@ -249,43 +224,7 @@ export default function IpaSigning() {
         }
       />
 
-      {signedApps.length > 0 && (
-        <section className="panel mt-8 p-5">
-          <div className="flex items-center gap-2 font-bold">
-            <Clock size={18} className="text-brand-300" />
-            Подписано через Signum
-          </div>
-          <p className="mt-1.5 text-[11px] leading-5 text-slate-500">
-            Подпись бесплатного Apple ID живёт неделю, платного — до года, своим
-            сертификатом — пока действует профиль. Когда срок выйдет, приложение
-            перестанет открываться — подпишите заново той же кнопкой.
-          </p>
-          <div className="mt-4 space-y-2">
-            {signedApps.map(item => {
-              const left = signatureLeft(item);
-              return (
-                <div key={item.bundle_id} className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.06] bg-black/10 p-3.5">
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-theme">{item.title || item.bundle_id}</div>
-                    <div className={`mt-0.5 text-[11px] ${left?.soon ? "text-amber-300" : "text-slate-500"}`}>
-                      {left?.text ?? "Срок подписи неизвестен"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-secondary shrink-0 px-2.5 py-1.5 text-[11px]"
-                    disabled={renewing === item.bundle_id || busy}
-                    onClick={() => void renewSignature(item)}
-                  >
-                    {renewing === item.bundle_id ? <LoaderCircle size={13} className="animate-spin" /> : null}
-                    Подписать заново
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      <AutoResignPanel busy={busy} />
 
       <section data-tour="ipa-file" className="panel mt-8 p-5">
         <div className="flex items-center gap-2 font-bold">
@@ -919,27 +858,4 @@ function certValidity(expiresAt?: string | null): { text: string; soon: boolean 
   if (days === 0) return { text: "Профиль истекает сегодня", soon: true };
   if (days <= 3) return { text: `Профиль истекает через ${days} дн. (${date})`, soon: true };
   return { text: `Действует до ${date}`, soon: false };
-}
-
-/// Сколько осталось подписи. Бесплатный профиль живёт неделю от подписания,
-/// поэтому при неизвестном сроке считаем от даты подписи.
-function signatureLeft(item: SignedAppRecord): { text: string; soon: boolean } | null {
-  const until = item.expires_unix
-    ? item.expires_unix * 1000
-    : item.team_kind === "free"
-      ? (item.signed_at + 7 * 86_400) * 1000
-      : null;
-  if (!until) return null;
-  const left = until - Date.now();
-  const days = Math.floor(left / 86_400_000);
-  const date = new Date(until).toLocaleDateString("ru-RU");
-  if (left <= 0) return { text: `Подпись истекла ${date} — приложение не откроется`, soon: true };
-  if (days === 0) {
-    // «Сегодня» вводило в заблуждение, когда до конца оставалось 23 часа.
-    const hours = Math.max(1, Math.floor(left / 3_600_000));
-    const time = new Date(until).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-    return { text: `Подпись истекает через ${hours} ч (${date} ${time})`, soon: true };
-  }
-  if (days <= 2) return { text: `Подпись истекает через ${days} дн. (${date})`, soon: true };
-  return { text: `Подпись действует до ${date}`, soon: false };
 }

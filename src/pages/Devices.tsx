@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { deviceModel, deviceDisplayName, deviceSubtitle } from "../lib/deviceNames";
 import AppTransfer from "../components/AppTransfer";
+import DeviceWifiPanel from "../components/DeviceWifiPanel";
 import PageHeader from "../components/PageHeader";
 import { command, errorMessage } from "../lib/tauri";
 import type { BulkInstallResult, DeviceInfo, InstalledApp } from "../types";
@@ -243,6 +244,8 @@ export default function Devices() {
               </div>
             </section>
           )}
+
+          {device && !device.udid.startsWith("demo") && <DeviceWifiPanel udid={device.udid} />}
 
           {message && <p className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-xs text-slate-400">{message}</p>}
 
