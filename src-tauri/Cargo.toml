@@ -54,6 +54,12 @@ apple-codesign-quick = "0.1.0"
 p12-keystore = { package = "isideload-p12-keystore", version = "0.3.0-rc4" }
 x509-cert = "0.2.5"
 tracing = "0.1"
+# Резервные копии данных приложений (откат версии, файлы .signumapp):
+# mobilebackup2 и installation_proxy напрямую через idevice —
+# та же версия, что уже тянет isideload, только с нужными сервисами.
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "mobilebackup2", "installation_proxy"] }
+# Manifest.db резервной копии iPhone — база SQLite.
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [profile.release]
 debug = false

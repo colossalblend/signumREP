@@ -8,6 +8,7 @@ mod apple_signing;
 mod auto_resign;
 mod apple_store;
 mod app_transfer;
+mod app_data_backup;
 mod auth_cache;
 mod child_guard;
 mod bank_creds_page;
