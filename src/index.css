@@ -1620,10 +1620,6 @@ html.light .market-success-core { color: #047857; background: #d1fae5; }
   content-visibility: auto;
   contain-intrinsic-size: auto 74px;
 }
-.cv-row-sm {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 48px;
-}
 .cv-card {
   content-visibility: auto;
   contain-intrinsic-size: auto 264px;
