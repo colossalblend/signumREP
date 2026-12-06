@@ -145,9 +145,11 @@
   content: "";
   position: absolute;
   z-index: -1;
-  /* Вверх — до самого края экрана: под компактной шапкой не просвечивает список. */
-  inset: calc((var(--inset-top) + 64px) * -1) 0 0;
-  background: linear-gradient(180deg, var(--bg) 0%, var(--bg) 80%, transparent 100%);
+  /* Вверх — до самого края экрана: под компактной шапкой не просвечивает список.
+     Вниз — на 18 px за панель: плотно до её края (чипы без размытия, под ними не должны
+     просвечивать карточки), а мягкий переход — уже ниже. */
+  inset: calc((var(--inset-top) + 64px) * -1) 0 -18px;
+  background: linear-gradient(180deg, var(--bg) 0%, var(--bg) calc(100% - 18px), transparent 100%);
   opacity: 0;
   transition: opacity var(--dur-2) var(--ease-out);
   pointer-events: none;
@@ -166,9 +168,8 @@
   margin-bottom: 0;
 }
 
-/* На слабых устройствах — плотный фон без градиента. */
+/* На слабых устройствах подложка появляется без анимации. */
 :root[data-performance="lite"] .market-filters::before {
-  background: var(--bg);
   transition: none;
 }
 

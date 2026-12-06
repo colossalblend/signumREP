@@ -481,6 +481,13 @@
   overflow: hidden;
 }
 
+/* Мета-строка не должна обрываться посреди слова под капсулой цены. */
+.app-row__meta-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .app-row__sep,
 .offer-row__sep {
   width: 3px;

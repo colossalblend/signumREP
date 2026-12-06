@@ -68,8 +68,12 @@
   padding: 3px;
 }
 
+/* Демо-плашка занимает правый верхний угол — компактная шапка заканчивается левее неё. */
 :root[data-demo] .page-bar {
-  right: 84px;
+  left: var(--gutter);
+  right: auto;
+  margin: 0;
+  width: calc(100% - 2 * var(--gutter) - 84px);
 }
 
 .page-bar__title {
