@@ -390,4 +390,27 @@
     <string name="cat_ne_zapustitsya_na_ios">Не запустится на iOS %1$s</string>
     <string name="cat_ustroystva">устройства</string>
     <string name="cat_otmetit_app">Отметить %1$s</string>
+    <!-- SignumRoot -->
+    <string name="root_fayl">Файл</string>
+    <string name="root_ochered">Очередь</string>
+    <string name="root_otkryt_ochered">Открыть очередь</string>
+    <string name="root_v_rabote">В работе: %1$s</string>
+    <string name="root_gotov">Готов · %1$s</string>
+    <string name="root_prilozhenie_nedostupno">Приложение недоступно</string>
+    <string name="root_nuzhna_versiya_ili_novee">Нужна версия %1$s или новее</string>
+    <string name="root_aktualnaya">Актуальная: %1$s</string>
+    <string name="root_upravlenie_prilozheniem_zablokirovano_poka">Управление приложением заблокировано, пока Signum не обновлён.</string>
+    <string name="root_zagruzka">Загрузка… %1$s%%</string>
+    <string name="root_obnovit_signum">Обновить Signum</string>
+    <string name="root_novaya_versiya_signum">Новая версия Signum</string>
+    <string name="root_obyazatelnoe_obnovlenie">Обязательное обновление</string>
+    <string name="root_dostupno_obnovlenie">Доступно обновление</string>
+    <string name="root_pozzhe">Позже</string>
+    <string name="root_fayl_obnovleniya_ne_nayden">Файл обновления не найден. Повторите загрузку.</string>
+    <string name="root_razreshite_ustanovku_iz_signum">Разрешите установку из Signum и нажмите «Обновить» ещё раз.</string>
+    <string name="root_razreshite_ustanovku_prilozheniy_iz">Разрешите установку приложений из Signum в настройках телефона.</string>
+    <string name="root_ne_udalos_otkryt_fayl">Не удалось открыть файл обновления.</string>
+    <string name="root_ne_udalos_zapustit_ustanovku">Не удалось запустить установку обновления.</string>
+    <string name="root_iphone">iPhone</string>
+    <string name="root_v_rabote_badge">в работе: %1$s</string>
 </resources>
