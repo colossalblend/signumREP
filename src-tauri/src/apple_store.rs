@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -402,20 +402,27 @@ fn anisette_headers(anisette: Option<&str>) -> Result<HashMap<String, String>, S
         }
     }
     let mut cmd = Command::new(path);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     if let Some(dir) = path.parent() {
         cmd.current_dir(dir);
     }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Не удалось запустить anisette: {e}"))?;
+    // Без ограничения зависший anisette навсегда держал поток запроса к Store.
+    let output = match crate::child_guard::output_with_timeout(&mut cmd, None, ANISETTE_TIMEOUT) {
+        Ok(output) => output,
+        Err(crate::child_guard::WaitError::TimedOut) => {
+            store_debug(&format!("anisette timeout {}s", ANISETTE_TIMEOUT.as_secs()));
+            return Err(format!(
+                "Компонент anisette не ответил за {} с и был остановлен. \
+                 Перезапустите Signum и повторите попытку; если не поможет — переустановите приложение.",
+                ANISETTE_TIMEOUT.as_secs()
+            ));
+        }
+        Err(crate::child_guard::WaitError::Spawn(e)) => {
+            return Err(format!("Не удалось запустить anisette: {e}"))
+        }
+        Err(crate::child_guard::WaitError::Io(e)) => {
+            return Err(format!("Не удалось получить ответ anisette: {e}"))
+        }
+    };
     if !output.status.success() && output.stdout.is_empty() {
         // The local helper crashed or refused before Apple was ever asked —
         // this is not Apple rejecting the computer, so do not say it is.
@@ -680,6 +687,12 @@ fn resolve_url(base: &str, loc: &str) -> String {
 /// Apple rejects token-carrying requests (volumeStoreDownloadProduct, …) with
 /// an empty songList / AMD-Action when `X-Apple-ActionSignature` is missing.
 /// The helper location is remembered by anisette_headers() (same tools dir).
+/// Сколько ждём ответа SAP-подписанта: подпись одного тела — доли секунды,
+/// но первый запуск после установки/антивирусной проверки бывает долгим.
+const SAP_SIGN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Сколько ждём заголовков от anisette.
+const ANISETTE_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn sap_sign_body(body: &[u8]) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     let helper = sap_helper_path().ok_or_else(|| {
@@ -703,45 +716,39 @@ fn sap_sign_body(body: &[u8]) -> Result<String, String> {
     // Без него он падал с «запуск разрешён только из Signum», и подписи версий
     // в каталоге шли медленным путём через ipatool.
     cmd.env(crate::SEALED_ASSET_KEY_ENV, crate::sealed_asset_key());
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     if let Some(dir) = Path::new(&helper).parent() {
         cmd.current_dir(dir);
     }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(error) => {
+    // Запрос пишется в stdin отдельным потоком, пока stdout/stderr читаются
+    // (иначе обе стороны встали бы на полных трубах), а зависший подписант
+    // убивается по таймауту вместе со всем деревом процессов.
+    let output = match crate::child_guard::output_with_timeout(
+        &mut cmd,
+        Some(body.to_vec()),
+        SAP_SIGN_TIMEOUT,
+    ) {
+        Ok(output) => output,
+        Err(crate::child_guard::WaitError::Spawn(error)) => {
             // A bundled signer that lost its executable bit fails exactly here,
             // which is why macOS builds showed raw build numbers in the picker.
             crate::diag_log::note("app", &format!("sap signer not runnable: {helper}: {error}"));
             return Err(format!("Не удалось запустить Apple-подписант SAP: {error}"));
         }
+        Err(crate::child_guard::WaitError::TimedOut) => {
+            crate::diag_log::note(
+                "app",
+                &format!("sap signer timeout {}s helper={helper}", SAP_SIGN_TIMEOUT.as_secs()),
+            );
+            return Err(format!(
+                "Apple-подписант SAP не ответил за {} с и был остановлен. \
+                 Повторите попытку; если ошибка повторяется — перезапустите Signum.",
+                SAP_SIGN_TIMEOUT.as_secs()
+            ));
+        }
+        Err(crate::child_guard::WaitError::Io(error)) => {
+            return Err(format!("Не удалось получить ответ SAP-подписанта: {error}"));
+        }
     };
-    // Запрос пишем в отдельном потоке, а stdout/stderr тем временем читает
-    // wait_with_output: если подписант начнёт писать (например, длинную
-    // ошибку в stderr) раньше, чем дочитает запрос, обе стороны иначе
-    // встали бы на полных трубах навсегда.
-    let Some(mut stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("Apple-подписант SAP не открыл входной поток.".into());
-    };
-    let payload = body.to_vec();
-    let writer = std::thread::spawn(move || {
-        use std::io::Write as _;
-        // stdin закрывается в конце потока → EOF для подписанта.
-        stdin.write_all(&payload).is_ok()
-    });
-    let output = child.wait_with_output().map_err(|error| format!("Не удалось получить ответ SAP-подписанта: {error}"))?;
-    if !writer.join().unwrap_or(false) && output.stdout.is_empty() {
-        return Err("Не удалось передать запрос Apple-подписанту SAP.".into());
-    }
     if !output.status.success() || output.stdout.is_empty() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().chars().take(240).collect::<String>();
         crate::diag_log::note(
