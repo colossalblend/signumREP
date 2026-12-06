@@ -6,3 +6,4 @@ pub mod archive;
 pub mod keybag;
 pub mod mbfile;
 pub mod package;
+pub mod device;
