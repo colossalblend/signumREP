@@ -1,21 +1,18 @@
 package pw.appbank.signum.ui.screens
 
-import androidx.compose.animation.AnimatedContent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,12 +21,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -43,22 +45,28 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import pw.appbank.signum.ui.theme.signumColors
 
 private data class OnbSlide(
@@ -89,7 +97,8 @@ private val ONB_SLIDES = listOf(
     ),
     OnbSlide(
         Icons.Outlined.Search,
-        "ВКЛАДКА «ПОИСК»",
+        // Отдельной вкладки «Поиск» нет: строка поиска — вверху «Каталога».
+        "КАТАЛОГ → ПОИСК",
         "Нет в Каталоге? Найди в Поиске",
         "Если приложения нет в каталоге, введи название в строке поиска: Signum автоматически проверит AppMagic и iTunes и предложит установку.",
     ),
@@ -101,21 +110,40 @@ private val ONB_SLIDES = listOf(
     ),
 )
 
+/**
+ * Обучение поверх приложения.
+ *
+ * Слайды листаются свайпом (HorizontalPager) и кнопкой; «Назад» ведёт на
+ * предыдущий слайд, а не уводит экран под обучением. Касания и TalkBack до
+ * экрана под обучением не доходят. Раскладка — колонка с прокручиваемой
+ * серединой: при крупном шрифте текст больше не наезжает на кнопку.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
-    var index by rememberSaveable { mutableIntStateOf(0) }
+    val pager = rememberPagerState { ONB_SLIDES.size }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val index = pager.currentPage
     val isLast = index == ONB_SLIDES.size - 1
     val colors = signumColors
     val brand = MaterialTheme.colorScheme.primary
-    val brandOnPrimary = MaterialTheme.colorScheme.onPrimary
 
-    // Плавное поднятие/опускание иконки. Линейный easing заменён на EaseInOutSine:
-    // подъём и спуск стали симметричны.
+    fun goTo(page: Int) {
+        scope.launch {
+            if (reduceMotion) pager.scrollToPage(page) else pager.animateScrollToPage(page)
+        }
+    }
+
+    BackHandler(enabled = index > 0) { goTo(index - 1) }
+
+    // Плавное поднятие/опускание иконки. Значение читается в graphicsLayer —
+    // анимация идёт без перекомпоновки слайдов.
     val floatY = if (reduceMotion) {
-        0f
+        null
     } else {
         val infinite = rememberInfiniteTransition(label = "onb-float")
-        val v by infinite.animateFloat(
+        infinite.animateFloat(
             initialValue = -7f,
             targetValue = 7f,
             animationSpec = infiniteRepeatable(
@@ -124,13 +152,16 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
             ),
             label = "onb-floatY",
         )
-        v
     }
 
     Box(
         Modifier
             .fillMaxSize()
-            .background(colors.spaceBrush),
+            .background(colors.spaceBrush)
+            // Пустые места окна не пропускают касания к экрану под ним.
+            .pointerInput(Unit) {
+                awaitEachGesture { awaitFirstDown(requireUnconsumed = false) }
+            },
     ) {
         // Декоративные световые пятна (без blur, только radial-градиент).
         Box(
@@ -144,147 +175,137 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
                     ),
                 ),
         )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(brand.copy(alpha = 0.18f), brand.copy(alpha = 0f)),
-                        center = androidx.compose.ui.geometry.Offset(1200f, 1900f),
-                        radius = 900f,
-                    ),
-                ),
-        )
-
-        // Кнопка «Пропустить»
-        Text(
-            "Пропустить",
-            color = colors.muted,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 8.dp, end = 12.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onFinish)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-        )
-
-        // Слайд
         Column(
             Modifier
-                .align(Alignment.CenterStart)
-                .padding(horizontal = 28.dp)
-                .padding(bottom = 40.dp),
-            verticalArrangement = Arrangement.Center,
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
         ) {
-            if (reduceMotion) {
-                // Без анимации: простой fade подходит лучше, чем полное отсутствие перехода.
-                AnimatedContent(
-                    targetState = index,
-                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
-                    label = "onb-slide-reduced",
-                ) { i -> SlideContent(ONB_SLIDES[i], 0f) }
-            } else {
-                AnimatedContent(
-                    targetState = index,
-                    transitionSpec = {
-                        (slideInHorizontally { it / 3 } + fadeIn(tween(320))) togetherWith
-                            (slideOutHorizontally { -it / 3 } + fadeOut(tween(220)))
-                    },
-                    label = "onb-slide",
-                ) { i -> SlideContent(ONB_SLIDES[i], floatY) }
+            // Кнопка «Пропустить»
+            Box(Modifier.fillMaxWidth().padding(top = 4.dp, end = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                Text(
+                    "Пропустить",
+                    color = colors.muted,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button, onClick = onFinish)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
             }
-        }
 
-        // Нижняя панель: точки + кнопка
-        Row(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 28.dp, vertical = 26.dp)
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            val dots = updateTransition(index, label = "onb-dots")
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ONB_SLIDES.indices.forEach { i ->
-                    val w by dots.animateDp(label = "onb-dot-$i") { cur -> if (cur == i) 26.dp else 8.dp }
-                    val active = index == i
-                    Box(
-                        Modifier
-                            .height(8.dp)
-                            .width(w)
-                            .clip(RoundedCornerShape(99.dp))
-                            // Нажатие по точке переключает на нужный слайд.
-                            .clickable(enabled = !active) { index = i }
-                            .background(
-                                if (active) {
-                                    colors.brandBrush
-                                } else {
-                                    SolidColor(brand.copy(alpha = if (i < index) 0.4f else 0.2f))
-                                },
-                            ),
-                    )
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.weight(1f),
+                key = { it },
+                beyondViewportPageCount = 0,
+            ) { page ->
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 28.dp, vertical = 24.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    SlideContent(ONB_SLIDES[page], floatY?.let { state -> { state.value } })
                 }
             }
-            Button(
-                onClick = { if (isLast) onFinish() else index += 1 },
-                colors = ButtonDefaults.buttonColors(containerColor = brand, contentColor = brandOnPrimary),
-                shape = RoundedCornerShape(13.dp),
+
+            // Нижняя панель: точки + кнопка
+            Row(
+                Modifier
+                    .padding(horizontal = 28.dp, vertical = 20.dp)
+                    .fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(if (isLast) "Начать" else "Далее", fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    if (isLast) Icons.Outlined.Check else Icons.Outlined.ChevronRight,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = "Шаг ${index + 1} из ${ONB_SLIDES.size}"
+                    },
+                ) {
+                    ONB_SLIDES.indices.forEach { i ->
+                        val active = index == i
+                        val w by animateDpAsState(
+                            if (active) 26.dp else 8.dp,
+                            animationSpec = if (reduceMotion) tween(0) else tween(220),
+                            label = "onb-dot-$i",
+                        )
+                        Box(
+                            Modifier
+                                .height(8.dp)
+                                .width(w)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(
+                                    if (active) {
+                                        colors.brandBrush
+                                    } else {
+                                        SolidColor(brand.copy(alpha = if (i < index) 0.4f else 0.2f))
+                                    },
+                                ),
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                        if (isLast) onFinish() else goTo(index + 1)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = brand, contentColor = MaterialTheme.colorScheme.onPrimary),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(if (isLast) "Начать" else "Далее", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        if (isLast) Icons.Outlined.Check else Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SlideContent(slide: OnbSlide, floatY: Float) {
+private fun SlideContent(slide: OnbSlide, floatY: (() -> Float)?) {
     val colors = signumColors
     Column {
         Box(
             Modifier
-                .size(84.dp)
-                .graphicsLayer { translationY = floatY }
-                .clip(RoundedCornerShape(22.dp))
+                .size(88.dp)
+                .graphicsLayer { translationY = floatY?.invoke() ?: 0f }
+                .clip(RoundedCornerShape(24.dp))
                 .background(colors.brandBrush),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(slide.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(40.dp))
+            Icon(slide.icon, contentDescription = null, tint = colors.onBrand, modifier = Modifier.size(40.dp))
         }
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(24.dp))
         Text(
             slide.tag,
             color = colors.brandSoft,
-            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
             letterSpacing = 1.2.sp,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             slide.title,
             color = colors.text,
-            fontSize = 25.sp,
+            style = MaterialTheme.typography.headlineLarge,
             fontWeight = FontWeight.ExtraBold,
-            lineHeight = 29.sp,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(Modifier.height(12.dp))
         Text(
             slide.text,
-            color = colors.text.copy(alpha = 0.72f),
-            fontSize = 15.sp,
+            color = colors.text.copy(alpha = 0.76f),
+            style = MaterialTheme.typography.bodyLarge,
             lineHeight = 23.sp,
         )
     }
