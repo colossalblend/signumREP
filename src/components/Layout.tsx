@@ -114,6 +114,7 @@ export default function Layout() {
         <div className="mt-auto" data-no-drag>
           <NavLink
             to="/settings"
+            data-tour="nav-settings"
             className={({ isActive }) =>
               `flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition ${isActive ? "nav-link-active" : "nav-link hover:bg-black/5 dark:hover:bg-white/[0.04]"}`}
           >

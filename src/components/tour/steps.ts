@@ -35,7 +35,7 @@ export const STEPS: TourStep[] = [
     anchor: "catalog-demo-card",
     eyebrow: "Каталог",
     title: "Начните с Каталога",
-    text: "Здесь собраны популярные приложения. «Тест приложение» — демо для обучения, после него оно исчезнет.",
+    text: "Популярные приложения. «Тест приложение» — демо для обучения, потом оно исчезнет.",
     pad: 10,
     prefer: "right",
     state: ctx => catalog(ctx, false),
@@ -44,7 +44,7 @@ export const STEPS: TourStep[] = [
     anchor: "install-sheet",
     eyebrow: "Карточка",
     title: "Откройте приложение",
-    text: "Нажмите на карточку — Signum узнает у Apple доступные версии и откроет окно установки.",
+    text: "Нажмите на карточку — Signum спросит у Apple версии и откроет окно установки.",
     pad: 10,
     prefer: "left",
     state: ctx => catalog(ctx, true),
@@ -62,7 +62,7 @@ export const STEPS: TourStep[] = [
     anchor: "sheet-versions",
     eyebrow: "Выбор версии",
     title: "Любая версия из покупок",
-    text: "Здесь сборки, привязанные к вашему Apple ID. Справа — минимальная iOS; «Не запустится» значит, что ваш iPhone эту версию не потянет.",
+    text: "Сборки из покупок вашего Apple ID. Справа — минимальная iOS; «Не запустится» — ваш iPhone эту версию не потянет.",
     prefer: "left",
     state: ctx => catalog(ctx, true),
   },
@@ -90,7 +90,7 @@ export const STEPS: TourStep[] = [
     anchor: "sheet-other",
     eyebrow: "Ещё версии",
     title: "«Выбрать другую версию»",
-    text: "Полный список сборок из покупок с пометками совместимости с вашей iOS.",
+    text: "Все сборки из покупок, в том числе старые, с пометкой совместимости с вашей iOS.",
     pad: 7,
     radius: 14,
     prefer: "left",
@@ -146,10 +146,21 @@ export const STEPS: TourStep[] = [
     },
   },
   {
+    anchor: "find-hit",
+    eyebrow: "Покупка",
+    title: "«Купить на Apple ID»",
+    text: "Кнопка в окне приложения добавит его в покупки без установки. Отметьте несколько приложений разработчика — купите их сразу на нескольких Apple ID.",
+    prefer: "below",
+    state: ({ navigate, signal }) => {
+      navigate("/");
+      signal("find-results");
+    },
+  },
+  {
     anchor: "account-credentials",
     eyebrow: "Аккаунт",
     title: "Войдите в Apple ID",
-    text: "Нужны email и пароль от Apple ID. Пароль хранится в защищённом хранилище системы.",
+    text: "Email и пароль от Apple ID. Пароль лежит в защищённом хранилище системы. Можно добавить несколько аккаунтов.",
     prefer: "right",
     state: ({ navigate, signal }) => {
       navigate("/account");
@@ -189,7 +200,7 @@ export const STEPS: TourStep[] = [
     anchor: "account-history",
     eyebrow: "История покупок",
     title: "Не помните название?",
-    text: "Все приложения, когда-либо скачанные на этот Apple ID. Отметьте нужные и ставьте пачкой.",
+    text: "Всё, что когда-либо скачивали на этот Apple ID. Отметьте нужное и ставьте пачкой.",
     prefer: "right",
     state: ({ navigate, signal }) => {
       navigate("/account");
@@ -221,10 +232,23 @@ export const STEPS: TourStep[] = [
     anchor: "nav-devices",
     eyebrow: "Устройства",
     title: "Подключите iPhone",
-    text: "Подключите телефон кабелем и нажмите «Доверять». Здесь видно, какой iPhone выбран для установки.",
+    text: "Подключите кабелем и нажмите на iPhone «Доверять». Здесь видно, на какой iPhone пойдёт установка.",
     pad: 4,
     radius: 14,
     prefer: "right",
     state: ({ navigate }) => navigate("/ipa-signing"),
+  },
+  {
+    anchor: "settings-proxy",
+    eyebrow: "Настройки",
+    title: "Прокси для Apple",
+    text: "Если Apple недоступна напрямую, включите прокси здесь — VPN не нужен. Тут же можно пройти обучение заново.",
+    prefer: "left",
+    state: ({ navigate }) => navigate("/settings"),
+    async anim(ctx) {
+      await ctx.ghostTo("nav-settings");
+      ctx.navigate("/settings");
+      await ctx.wait(260);
+    },
   },
 ];

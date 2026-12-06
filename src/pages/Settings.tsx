@@ -506,7 +506,7 @@ export default function Settings() {
           </div>
         </div>
 
-        <div className="mt-5 border-t border-white/[0.06] pt-5">
+        <div data-tour="settings-proxy" className="mt-5 border-t border-white/[0.06] pt-5">
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="text-xs font-semibold text-slate-200">Прокси для Apple</div>

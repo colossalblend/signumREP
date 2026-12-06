@@ -39,8 +39,28 @@ async function waitForAnchor(name: string, sleep: (ms: number) => Promise<void>)
   return null;
 }
 
-function spotBox(el: HTMLElement, pad: number): Box {
+/** Видимая часть элемента: пересечение с прокручиваемыми предками. Иначе у
+ *  элемента, частично уехавшего за край прокручиваемой панели (окно установки,
+ *  список), рамка висела бы поверх соседних блоков. */
+function visibleRect(el: HTMLElement) {
   const r = el.getBoundingClientRect();
+  let { left, top, right, bottom } = r;
+  for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    const style = getComputedStyle(p);
+    if (!/(auto|scroll|hidden|clip)/.test(style.overflowX + style.overflowY)) continue;
+    const c = p.getBoundingClientRect();
+    left = Math.max(left, c.left);
+    top = Math.max(top, c.top);
+    right = Math.min(right, c.right);
+    bottom = Math.min(bottom, c.bottom);
+  }
+  // Элемент целиком скрыт — оставляем его собственную рамку, чтобы не схлопнуть подсветку.
+  if (right - left < 4 || bottom - top < 4) return r;
+  return { left, top, right, bottom };
+}
+
+function spotBox(el: HTMLElement, pad: number): Box {
+  const r = visibleRect(el);
   const margin = 12;
   // Обрезаем рамку по краю экрана, а не двигаем её. Сдвиг был исходной причиной
   // кривой подсветки: у элемента, который не помещается целиком, рамка уезжала
