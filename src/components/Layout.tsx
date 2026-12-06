@@ -17,7 +17,7 @@ import DragRegion from "./DragRegion";
 import IcloudSetupGate from "./IcloudSetupGate";
 import InstallMethodDialog from "./InstallMethodDialog";
 import InstallServerModal from "./InstallServerModal";
-import { hasSeenOnboarding } from "../lib/tourStore";
+import { hasSeenOnboarding, onTourStartRequest } from "../lib/tourStore";
 import TourBoundary from "./tour/TourBoundary";
 import TourOverlay from "./tour/TourOverlay";
 import Signing2faGate from "./Signing2faGate";
@@ -49,7 +49,14 @@ function WindowButton({ children, onClick, danger = false, label }: {
 export default function Layout() {
   const appWindow = getCurrentWindow();
   const [appVersion, setAppVersion] = useState("1.2.3");
-  const [showOnboarding, setShowOnboarding] = useState(() => !hasSeenOnboarding());
+  // key пересоздаёт оверлей при повторном запуске из Настроек или Каталога.
+  const [tour, setTour] = useState<{ key: number; from: number } | null>(() =>
+    hasSeenOnboarding() ? null : { key: 0, from: 0 },
+  );
+  useEffect(
+    () => onTourStartRequest(from => setTour(current => ({ key: (current?.key ?? 0) + 1, from }))),
+    [],
+  );
 
   useEffect(() => {
     command<AppSettings>("get_settings")
@@ -75,9 +82,9 @@ export default function Layout() {
 
   return (
     <div className={`app-shell flex h-full ${isMac ? 'is-mac' : ''}`}>
-      {showOnboarding && (
-        <TourBoundary onClose={() => setShowOnboarding(false)}>
-          <TourOverlay onClose={() => setShowOnboarding(false)} />
+      {tour && (
+        <TourBoundary key={tour.key} onClose={() => setTour(null)}>
+          <TourOverlay startAt={tour.from} onClose={() => setTour(null)} />
         </TourBoundary>
       )}
       <aside className="app-sidebar relative z-20 flex w-[236px] shrink-0 flex-col px-4 pb-4">

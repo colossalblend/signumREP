@@ -1,7 +1,13 @@
 import { Check, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { markOnboardingSeen, markTourCompleted, sendTourSignal, setTourActive } from "../../lib/tourStore";
+import {
+  markOnboardingSeen,
+  markTourCompleted,
+  saveTourStep,
+  sendTourSignal,
+  setTourActive,
+} from "../../lib/tourStore";
 import { STEPS, type TourStep } from "./steps";
 
 type Box = { top: number; left: number; width: number; height: number };
@@ -122,9 +128,20 @@ function coachPlacement(box: Box, prefer: TourStep["prefer"], coachH: number): P
   return best ?? clamp(at.below);
 }
 
-export default function TourOverlay({ onClose }: { onClose: () => void }) {
+/** Карточка по центру окна — когда подсвечивать нечего. */
+function centerPlacement(coachH: number): Placement {
+  return {
+    left: Math.max(EDGE, Math.round((window.innerWidth - coachWidth()) / 2)),
+    top: Math.max(EDGE, Math.round((window.innerHeight - coachH) / 2)),
+  };
+}
+
+export default function TourOverlay({ onClose, startAt = 0 }: { onClose: () => void; startAt?: number }) {
   const navigate = useNavigate();
-  const [index, setIndex] = useState(0);
+  const first = Math.min(Math.max(0, startAt), STEPS.length - 1);
+  const [index, setIndex] = useState(first);
+  const indexRef = useRef(first);
+  const nextRef = useRef<HTMLButtonElement>(null);
   const [box, setBox] = useState<Box | null>(null);
   const [place, setPlace] = useState<Placement>({ left: EDGE, top: EDGE });
   const [playing, setPlaying] = useState(false);
@@ -177,6 +194,8 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
       sendTourSignal("");
       setTourActive(false);
       markOnboardingSeen();
+      // Закрыли на середине — запоминаем шаг, чтобы потом продолжить с него.
+      if (!celebrate) saveTourStep(indexRef.current);
       if (celebrate) {
         markTourCompleted();
         setCelebrating(true);
@@ -204,6 +223,7 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
       if (next < 0) return;
       abortAll();
       setIndex(next);
+      indexRef.current = next;
       const step = STEPS[next];
       setGhost(null);
 
@@ -217,6 +237,9 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
         await wait(reduce ? 0 : 60);
         const el = await waitForAnchor(step.anchor, wait);
         if (!el) {
+          // Элемента нет на экране: не оставляем рамку от прошлого шага,
+          // а показываем подсказку по центру.
+          setBox(null);
           setPlaying(false);
           return;
         }
@@ -233,6 +256,7 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
         if (!reduce) await waitForScrollSettled(el, wait);
         const target = anchorOf(step.anchor);
         if (!target) {
+          setBox(null);
           setPlaying(false);
           return;
         }
@@ -248,14 +272,20 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
   // Position the card once its height is known, and keep both in step with
   // window resizes — the app window is freely resizable.
   useEffect(() => {
-    if (!box) return;
     const h = coachRef.current?.offsetHeight ?? 210;
-    setPlace(coachPlacement(box, STEPS[index].prefer, h));
+    setPlace(box ? coachPlacement(box, STEPS[index].prefer, h) : centerPlacement(h));
   }, [box, index]);
+
+  // Фокус на «Далее»: Enter и пробел сразу листают дальше, а экранный диктор
+  // читает новый шаг.
+  useEffect(() => {
+    if (!playing) nextRef.current?.focus({ preventScroll: true });
+  }, [index, playing]);
 
   useEffect(() => {
     setTourActive(true);
-    void go(0, 1);
+    // Продолжение с середины: без анимации перехода, сразу нужное состояние.
+    void go(first, first > 0 ? -1 : 1);
     return () => {
       setTourActive(false);
       sendTourSignal("");
@@ -285,13 +315,28 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "ArrowRight") void go(index + 1, 1);
-      else if (e.key === "ArrowLeft") void go(index - 1, -1);
-      else if (e.key === "Escape") finish(false);
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (celebrating) {
+        if (e.key === "Escape" || e.key === "Enter") {
+          e.preventDefault();
+          closeCelebration();
+        }
+        return;
+      }
+      if (e.key === "ArrowRight" || e.key === "PageDown") {
+        e.preventDefault();
+        if (!e.repeat) void go(index + 1, 1);
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        if (!e.repeat && index > 0) void go(index - 1, -1);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        finish(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [finish, go, index]);
+  }, [celebrating, closeCelebration, finish, go, index]);
 
   const step = STEPS[index];
   const isLast = index === STEPS.length - 1;
@@ -304,7 +349,8 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
             <Check size={32} strokeWidth={2.6} />
           </div>
           <h3>Готово — вы научились пользоваться Signum</h3>
-          <button type="button" className="btn-primary tour-done-btn" onClick={closeCelebration}>
+          <p className="tour-done-text">Пройти обучение ещё раз можно в Настройках.</p>
+          <button type="button" className="btn-primary tour-done-btn" autoFocus onClick={closeCelebration}>
             Перейти в Каталог
           </button>
         </div>
@@ -313,7 +359,13 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="tour-root" role="dialog" aria-modal="true" aria-label="Обучение">
+    <div
+      className="tour-root"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Обучение"
+      aria-describedby="tour-text"
+    >
       {/* Swallows clicks on the app underneath: a stray tap on a real catalog
           card during the tour would fire a real App Store request. */}
       <div className="tour-block" aria-hidden />
@@ -346,21 +398,33 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
             on top of whatever was being highlighted. */}
         <div className="tour-head">
           <span className="tour-eyebrow">{step.eyebrow}</span>
-          <button type="button" className="tour-skip" onClick={() => finish(false)}>
+          <button
+            type="button"
+            className="tour-skip"
+            title="Закрыть (Esc). Продолжить можно в Настройках"
+            onClick={() => finish(false)}
+          >
             Пропустить
           </button>
         </div>
-        <h4 className="tour-title">{step.title}</h4>
-        <p className="tour-text">{step.text}</p>
+        <h4 className="tour-title" id="tour-title">{step.title}</h4>
+        <p className="tour-text" id="tour-text">{step.text}</p>
 
         {/* A bar, not 16 dashes: at this length dashes overflowed the card and
             pushed the buttons outside it. */}
-        <div className="tour-progress" aria-hidden>
+        <div
+          className="tour-progress"
+          role="progressbar"
+          aria-label="Прогресс обучения"
+          aria-valuemin={1}
+          aria-valuemax={STEPS.length}
+          aria-valuenow={index + 1}
+        >
           <i style={{ width: `${((index + 1) / STEPS.length) * 100}%` }} />
         </div>
         <div className="tour-row">
-          <span className="tour-count">
-            {index + 1} из {STEPS.length}
+          <span className="tour-count" aria-live="polite" title="← → — листать, Esc — закрыть">
+            Шаг {index + 1} из {STEPS.length}
           </span>
           <div className="tour-actions">
             {index > 0 && (
@@ -368,7 +432,12 @@ export default function TourOverlay({ onClose }: { onClose: () => void }) {
                 Назад
               </button>
             )}
-            <button type="button" className="btn-primary tour-btn" onClick={() => void go(index + 1, 1)}>
+            <button
+              ref={nextRef}
+              type="button"
+              className="btn-primary tour-btn"
+              onClick={() => void go(index + 1, 1)}
+            >
               {isLast ? "Завершить" : "Далее"}
               {isLast ? <Check size={15} strokeWidth={2.4} /> : <ChevronRight size={15} strokeWidth={2.4} />}
             </button>

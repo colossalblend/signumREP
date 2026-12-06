@@ -1057,7 +1057,8 @@ html.light .tour-done { background: rgba(244, 246, 251, 0.92); }
   text-wrap: balance;
   color: var(--app-text);
 }
-.tour-done-btn { margin-top: 26px; }
+.tour-done-text { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--app-muted); }
+.tour-done-btn { margin-top: 22px; }
 
 @media (prefers-reduced-motion: reduce) {
   .tour-progress i, .tour-done, .tour-done-mark { transition: none; animation: none; }
