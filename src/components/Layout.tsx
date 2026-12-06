@@ -3,8 +3,8 @@ import {
   BadgeCheck, LayoutGrid, Maximize2, Minus, MonitorSmartphone, Settings,
   Smartphone, UserRound, X,
 } from "lucide-react";
-import { Suspense, useEffect, useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import signumIcon from "../../assets/signum-icon.png";
 import { applyAppearance } from "../lib/appearance";
 import { command, setDetailedErrors } from "../lib/tauri";
@@ -49,6 +49,13 @@ function WindowButton({ children, onClick, danger = false, label }: {
 export default function Layout() {
   const appWindow = getCurrentWindow();
   const [appVersion, setAppVersion] = useState("1.2.3");
+  // Прокручивается <main>, а не window: без сброса новая страница открывалась
+  // на прокрутке предыдущей (например, «О приложении» снизу Настроек — в самом низу).
+  const { pathname } = useLocation();
+  const mainRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    mainRef.current?.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  }, [pathname]);
   // key пересоздаёт оверлей при повторном запуске из Настроек или Каталога.
   const [tour, setTour] = useState<{ key: number; from: number } | null>(() =>
     hasSeenOnboarding() ? null : { key: 0, from: 0 },
@@ -166,7 +173,7 @@ export default function Layout() {
         </header>
         <UpdateBanners />
         <IcloudSetupGate />
-        <main className="min-h-0 flex-1 overflow-y-auto">
+        <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto">
           <Suspense fallback={<PageSkeleton />}>
             <Outlet />
           </Suspense>
