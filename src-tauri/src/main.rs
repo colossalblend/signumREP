@@ -16084,6 +16084,18 @@ async fn run_process_inner(
     } else {
         args
     };
+    // Свой прокси из настроек Signum проверяем до запуска ipatool: мёртвый
+    // прокси иначе выглядел как минутное зависание и невнятная сетевая ошибка.
+    // Системный прокси проверяется отдельно и при отказе просто обходится.
+    if program_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().contains("ipatool"))
+    {
+        if let Some(proxy) = child_proxy_url().filter(|proxy| !proxy.system) {
+            system_proxy::preflight_configured_proxy(&proxy.url).await?;
+        }
+    }
     #[cfg(unix)]
     let mut command = if low_priority {
         let mut command = Command::new("/usr/bin/nice");
@@ -17158,7 +17170,11 @@ async fn purchase_apps_on_accounts(
             }
             match purchase_store_app(&app, &tools, &keychain, &input).await {
                 Ok(Some(_)) => row.failed.push(format!("{}: Покупка не подтверждена магазином.", item.title)),
-                Ok(None) => row.ok += 1,
+                Ok(None) => {
+                    row.ok += 1;
+                    // Установка с этого Apple ID уже не будет повторять покупку.
+                    remember_prefetched_license(email, &item.app_store_id);
+                }
                 Err(error) => row.failed.push(format!("{}: {error}", item.title)),
             }
         }
