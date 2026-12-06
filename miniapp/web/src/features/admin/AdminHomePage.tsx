@@ -26,11 +26,14 @@ export default function AdminHomePage() {
       {stats.error && !d ? (
         <ErrorBlock error={stats.error} onRetry={() => void stats.reload()} />
       ) : !d ? (
-        <div className="stat-grid">
-          <Skeleton h={150} r="xl" style={{ gridColumn: "1 / -1" }} />
+        // Та же сетка, что у загруженных карточек (широкая, 6 обычных, широкая) и их высоты —
+        // без сдвига раскладки при загрузке (было CLS ≈ 0,19).
+        <div className="stat-grid" aria-hidden="true">
+          <Skeleton h={158} r="xl" style={{ gridColumn: "1 / -1" }} />
           {[0, 1, 2, 3, 4, 5].map((i) => (
-            <Skeleton key={i} h={112} r="xl" />
+            <Skeleton key={i} h={123} r="xl" />
           ))}
+          <Skeleton h={118} r="xl" style={{ gridColumn: "1 / -1" }} />
         </div>
       ) : (
         <div className="stat-grid">

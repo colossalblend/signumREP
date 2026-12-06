@@ -43,14 +43,16 @@ export default function SellerHomePage() {
       <PageHeader eyebrow="Продажи" title={d?.seller.display_name ?? "Кабинет"} subtitle={d ? `Комиссия площадки ${d.commission_percent}% — уже учтена в балансе` : " "} />
 
       {!d ? (
-        <div className="stack">
-          <Skeleton h={212} r="xl" />
-          <Skeleton h={96} r="xl" />
+        // Высоты — как у настоящих блоков (баланс, счётчики, быстрые действия): иначе при
+        // загрузке весь экран прыгал вниз (CLS ≈ 0,29).
+        <div className="stack" aria-hidden="true">
+          <Skeleton h={368} r="xl" />
           <div className="sp-counters">
-            <Skeleton h={92} r="lg" />
-            <Skeleton h={92} r="lg" />
-            <Skeleton h={92} r="lg" />
+            <Skeleton h={118} r="lg" />
+            <Skeleton h={118} r="lg" />
+            <Skeleton h={118} r="lg" />
           </div>
+          <Skeleton h={56} r="pill" />
         </div>
       ) : (
         <div className="stack">
