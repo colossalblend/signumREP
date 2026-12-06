@@ -3823,6 +3823,7 @@ fn start_background_refresh(app: &AppHandle) {
                 continue;
             }
             let state = app.state::<AppState>();
+            if pty_login::live_login_session() { continue; }
             let Ok(_tool_guard) = state.ipatool_lock.try_lock() else { continue; };
             let _holder = mark_ipatool_holder("обновления KBSync", false);
             if state.jobs.lock().await.values().any(|job| matches!(job.status, JobStatus::Queued | JobStatus::Running)) {
@@ -3896,6 +3897,7 @@ fn warm_kbsync_cache(app: &AppHandle, email: &str) {
         tokio::time::sleep(Duration::from_secs(2)).await;
         if !load_settings(&app).map(|s| s.background_enabled).unwrap_or(false) { return; }
         let state = app.state::<AppState>();
+        if pty_login::live_login_session() { return; }
         let Ok(_tool_guard) = state.ipatool_lock.try_lock() else { return; };
         let _holder = mark_ipatool_holder("обновления KBSync", false);
         warm_kbsync_now(&app, &email, KbsyncWarm::RefreshIfStale).await;
@@ -13175,12 +13177,14 @@ async fn lock_ipatool_background<'a>(
     lock: &'a Mutex<()>,
     label: &'static str,
 ) -> Result<IpatoolLease<'a>, String> {
-    if login_priority_requested() {
+    // Вход ждёт замок или живёт на подсказке 2FA (его cookies в ~/.ipatool
+    // ещё пишутся) — фоновый движок сейчас не запускаем.
+    if login_priority_requested() || pty_login::live_login_session() {
         return Err(YIELDED_TO_LOGIN.into());
     }
     let guard = lock.lock().await;
     // Встали в очередь раньше входа — всё равно пропускаем его вперёд.
-    if login_priority_requested() {
+    if login_priority_requested() || pty_login::live_login_session() {
         return Err(YIELDED_TO_LOGIN.into());
     }
     Ok(IpatoolLease {
@@ -14517,7 +14521,13 @@ async fn resolve_session_state(
     // прямо сейчас пользуются: отвечаем «сохранена», не трогая файлы.
     let state = app.state::<AppState>();
     let lock = Arc::clone(&state.ipatool_lock);
-    let guard = if is_active { lock.try_lock().ok() } else { None };
+    // Вход на подсказке 2FA держит ~/.ipatool без замка (замок свободен
+    // между «нужен код» и вводом кода) — его файлы тоже не трогаем.
+    let guard = if is_active && !pty_login::live_login_session() {
+        lock.try_lock().ok()
+    } else {
+        None
+    };
     if is_active && guard.is_some() {
         sanitize_ipatool_session_files();
     }

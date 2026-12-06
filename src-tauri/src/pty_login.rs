@@ -228,6 +228,16 @@ mod imp {
         Some(parked)
     }
 
+    /// Движок входа жив и ждёт код (или проверяет его): его cookies и файл
+    /// аккаунта в ~/.ipatool сейчас пишутся, хотя ipatool_lock не занят.
+    pub(super) fn live_session() -> bool {
+        parked_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|parked| !parked.task.is_finished())
+    }
+
     fn put_parked(parked: ParkedLogin) {
         let mut slot = parked_slot()
             .lock()
@@ -988,6 +998,15 @@ pub(crate) async fn catalog_login_pty(
     resending: bool,
 ) -> Option<Result<(), String>> {
     imp::catalog_login_pty(program, args, password, email, engine, code, resending).await
+}
+
+/// Вход на подсказке 2FA жив: ~/.ipatool принадлежит ему, хотя замок ipatool
+/// между вызовами login_apple свободен. Проверки статуса и фон файлы не трогают.
+pub(crate) fn live_login_session() -> bool {
+    #[cfg(any(target_os = "windows", unix))]
+    return imp::live_session();
+    #[cfg(not(any(target_os = "windows", unix)))]
+    false
 }
 
 /// Живая сессия входа больше не нужна. На других платформах живых сессий нет.
