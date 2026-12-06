@@ -1829,7 +1829,13 @@ fn restore_ipatool_session_for_account(app: &AppHandle, email: &str) -> Result<(
             let _ = fs::remove_file(ipatool_dir.join("account"));
         }
     }
-    copy_file_if_exists(&source.join("cookies"), &ipatool_dir.join("cookies"))?;
+    if source.join("cookies").is_file() {
+        copy_file_if_exists(&source.join("cookies"), &ipatool_dir.join("cookies"))?;
+    } else {
+        // Без своего jar у восстановленного аккаунта не должны остаться
+        // cookies предыдущего Apple ID: смесь двух сессий Apple не принимает.
+        let _ = fs::remove_file(ipatool_dir.join("cookies"));
+    }
     // Jars parked for the other engine family belong to whatever was here
     // before; the restored account brought its own.
     let _ = fs::remove_file(ipatool_dir.join(LIBCURL_JAR_BACKUP));
@@ -16288,15 +16294,24 @@ pub(crate) fn apply_ipatool_child_env(
     if ENGINE_NO_PIN.load(Ordering::Relaxed) {
         command.env("IPATOOL_NO_PIN", "1");
     }
+    // ipatool-cpp (v5) не читает IPATOOL_UA/IPATOOL_MAC (getenv в upstream —
+    // только IPATOOL_NO_PIN, IPATOOL_ADI_EAGER_FP и *_PROXY). Как и
+    // IPA_Downloader, лишнего окружению v5 не даём; SAPSIGNER_MAC оставляем —
+    // его читают спутники-подписчики.
+    let cpp = is_cpp_ipatool(program);
     if let Ok(guard) = v6_slot().lock() {
         if let Some(id) = guard.as_ref() {
-            command.env("IPATOOL_UA", apple_store::CONFIGURATOR_UA);
+            if !cpp {
+                command.env("IPATOOL_UA", apple_store::CONFIGURATOR_UA);
+            }
             command.env("SAPSIGNER_MAC", &id.mac);
         }
     }
     if let Ok(guard) = process_account_mac().lock() {
         if let Some(mac) = guard.as_ref() {
-            command.env("IPATOOL_MAC", mac);
+            if !cpp {
+                command.env("IPATOOL_MAC", mac);
+            }
             command.env("SAPSIGNER_MAC", mac);
         }
     }
