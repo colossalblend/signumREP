@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, ChevronDown, Download, FolderOpen, GraduationCap, History, ListChecks, LoaderCircle, QrCode, RefreshCw, RotateCcw, Search, ShoppingBag, Smartphone, Star, Store, Wand2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import ActivationModal from "../components/ActivationModal";
 import AppCard from "../components/AppCard";
@@ -804,9 +804,12 @@ export default function Catalog() {
     });
   }, [compatibilityFilter, deviceIos, filteredByGroup]);
 
+  // Поле поиска обновляется сразу, а пересчёт сетки каталога идёт с низким приоритетом
+  // (useDeferredValue) — набор не подтормаживает на больших каталогах.
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const foundApps = useMemo(
     () => {
-      const result = searchCatalogApps(filteredByCompatibility, searchQuery);
+      const result = searchCatalogApps(filteredByCompatibility, deferredSearchQuery);
       if (catalogSort === "name") return [...result].sort((a, b) => a.title.localeCompare(b.title, "ru"));
       if (catalogSort === "ios") return [...result].sort((a, b) => {
         if (!a.min_ios) return b.min_ios ? -1 : 0;
@@ -815,7 +818,7 @@ export default function Catalog() {
       });
       return result;
     },
-    [catalogSort, filteredByCompatibility, searchQuery],
+    [catalogSort, filteredByCompatibility, deferredSearchQuery],
   );
 
   // The walkthrough puts its own card first so the very first thing the user
@@ -1369,7 +1372,7 @@ export default function Catalog() {
                           }}
                         >
                           {item.icon_url ? (
-                            <img key={item.icon_url} className="h-12 w-12 rounded-xl object-cover" src={item.icon_url} alt="" />
+                            <img key={item.icon_url} className="h-12 w-12 rounded-xl object-cover" src={item.icon_url} alt="" loading="lazy" decoding="async" />
                           ) : (
                             <div className="grid h-12 w-12 place-items-center rounded-xl bg-brand-gradient text-lg font-black">{(item.app_title || item.title || "?").slice(0, 1)}</div>
                           )}
