@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apple_errors;
 mod apple_history;
 mod apple_http;
 mod apple_region;
@@ -544,6 +545,10 @@ struct InstallJob {
     message: String,
     status: JobStatus,
     error: Option<String>,
+    /// «Что сделать» для ошибки: `apple_errors::action_hint`. Пусто — UI
+    /// подбирает общую подсказку сам.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_hint: Option<String>,
     created_at: u64,
     #[serde(default = "default_job_kind")]
     kind: String,
@@ -622,6 +627,8 @@ struct ProgressEvent {
     message: String,
     status: JobStatus,
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_hint: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -8740,7 +8747,15 @@ struct PendingJobRecord {
     #[serde(default)]
     sign_input: Option<apple_signing::SignAndInstallInput>,
     created_at: u64,
+    /// Сколько раз задачу уже возобновляли после перезапуска Signum. Если
+    /// задача роняет приложение или каждый раз прерывается, она не должна
+    /// запускаться сама по кругу: после MAX_PENDING_JOB_RESUMES её показываем
+    /// как неудачную с кнопкой «Повторить».
+    #[serde(default)]
+    resume_attempts: u32,
 }
+
+const MAX_PENDING_JOB_RESUMES: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ActionHistoryEntry {
@@ -15104,6 +15119,7 @@ async fn enqueue_sign_and_install(
         message: "Добавлено в очередь".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: true,
@@ -15122,6 +15138,7 @@ async fn enqueue_sign_and_install(
             local_path: None,
             sign_input: Some(input.clone()),
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -15652,6 +15669,7 @@ async fn update_job(
     error: Option<String>,
 ) {
     let state = app.state::<AppState>();
+    let error_hint = error.as_deref().and_then(apple_errors::action_hint);
     let mut jobs = state.jobs.lock().await;
     if let Some(job) = jobs.get_mut(id) {
         job.phase = phase.into();
@@ -15659,6 +15677,7 @@ async fn update_job(
         job.message = message.into();
         job.status = status.clone();
         job.error = error.clone();
+        job.error_hint = error_hint.clone();
     }
     drop(jobs);
     if matches!(status, JobStatus::Failed) {
@@ -15677,6 +15696,7 @@ async fn update_job(
             message: message.into(),
             status,
             error,
+            error_hint,
         },
     );
 }
@@ -19519,6 +19539,7 @@ async fn bank_alt_confirm_and_install(
         message: "Скачиваем IPA и ставим на iPhone…".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: false,
@@ -19611,6 +19632,7 @@ async fn bank_alt_resume_from_cache(
         message: "Скачиваем IPA и ставим на iPhone…".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: false,
@@ -19706,6 +19728,7 @@ async fn enqueue_catalog_install_inner(
         message: "Добавлено в очередь".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: true,
@@ -19724,6 +19747,7 @@ async fn enqueue_catalog_install_inner(
             local_path: None,
             sign_input: None,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -19765,6 +19789,7 @@ async fn enqueue_catalog_export(
         message: "Добавлено в очередь загрузки".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "export".into(),
         retryable: true,
@@ -19783,6 +19808,7 @@ async fn enqueue_catalog_export(
             local_path: None,
             sign_input: None,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -19812,6 +19838,7 @@ async fn enqueue_open_exports_folder(
         message: "Добавлено в очередь".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "open_exports".into(),
         retryable: false,
@@ -19830,6 +19857,7 @@ async fn enqueue_open_exports_folder(
             local_path: None,
             sign_input: None,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -19904,6 +19932,7 @@ async fn cancel_install_job(
     updated.message = "Установка отменена".into();
     updated.percent = 0.0;
     updated.error = None;
+    updated.error_hint = None;
     jobs.insert(job_id.clone(), updated);
     drop(jobs);
     remove_pending_job(&app, &job_id);
@@ -19920,6 +19949,7 @@ async fn cancel_install_job(
             message: "Установка отменена".into(),
             status: JobStatus::Cancelled,
             error: None,
+            error_hint: None,
         },
     );
     Ok(())
@@ -19963,6 +19993,7 @@ async fn retry_install_job(
         message: "Задача запущена повторно".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: original.created_at,
         kind: original.kind.clone(),
         retryable: original.retryable,
@@ -20039,6 +20070,7 @@ async fn retry_install_job(
             local_path,
             sign_input,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -20080,6 +20112,7 @@ async fn enqueue_local_install(
         message: "Добавлено в очередь".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: true,
@@ -20098,6 +20131,7 @@ async fn enqueue_local_install(
             local_path: Some(path.to_string_lossy().into_owned()),
             sign_input: None,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -20207,10 +20241,25 @@ async fn clear_finished_install_jobs(state: State<'_, AppState>) -> Result<usize
 }
 
 async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>) {
-    let cache = load_cache(&app);
+    let mut cache = load_cache(&app);
+    let records = std::mem::take(&mut cache.pending_jobs);
+    // Сначала записываем счётчик возобновлений и убираем то, что сами не
+    // запустим: если Signum упадёт на этой задаче, при следующем запуске она
+    // не пойдёт по кругу.
+    cache.pending_jobs = records
+        .iter()
+        .filter(|record| record.resume_attempts < MAX_PENDING_JOB_RESUMES)
+        .cloned()
+        .map(|mut record| {
+            record.resume_attempts += 1;
+            record
+        })
+        .collect();
+    let _ = save_cache(&app, &cache);
     let state = app.state::<AppState>();
-    for record in cache.pending_jobs {
-        let job = InstallJob {
+    for record in records {
+        let exhausted = record.resume_attempts >= MAX_PENDING_JOB_RESUMES;
+        let mut job = InstallJob {
             id: record.id.clone(),
             title: record.title.clone(),
             subtitle: record.subtitle.clone(),
@@ -20219,6 +20268,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             message: "Возобновление после перезапуска…".into(),
             status: JobStatus::Queued,
             error: None,
+            error_hint: None,
             created_at: record.created_at,
             kind: record.kind.clone(),
             retryable: matches!(record.kind.as_str(), "install" | "export" | "sign_install"),
@@ -20235,6 +20285,21 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
                 _ => None,
             },
         };
+        if exhausted {
+            job.status = JobStatus::Failed;
+            job.phase = "failed".into();
+            job.message = "Установка не выполнена".into();
+            job.retryable = job.retry_payload.is_some();
+            job.error = Some(
+                "Задача прерывалась перезапуском Signum несколько раз подряд, поэтому сама больше не запускается.\n\n\
+                 Что сделать: нажмите «Повторить», когда iPhone подключён и вход в Apple ID выполнен."
+                    .into(),
+            );
+            diag_log::note("queue", &format!("{}: не возобновлена — {} перезапуска подряд", record.id, record.resume_attempts));
+            state.jobs.lock().await.insert(record.id.clone(), job);
+            continue;
+        }
+        let failed_copy = job.clone();
         state.jobs.lock().await.insert(record.id.clone(), job);
         register_cancel_flag(&state, &record.id);
         let queued = match record.kind.as_str() {
@@ -20265,6 +20330,22 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
         };
         if let Some(item) = queued {
             let _ = queue.send(item).await;
+        } else {
+            // Запись без входных данных (старый формат или повреждённый кэш):
+            // раньше задача навсегда висела «В очереди».
+            clear_cancel_flag(&state, &record.id);
+            remove_pending_job(&app, &record.id);
+            let mut failed = failed_copy;
+            failed.status = JobStatus::Failed;
+            failed.phase = "failed".into();
+            failed.message = "Установка не выполнена".into();
+            failed.retryable = false;
+            failed.error = Some(
+                "Не удалось восстановить задачу после перезапуска Signum — её данные не сохранились.\n\n\
+                 Что сделать: запустите установку заново из Каталога или «IPA-файла»."
+                    .into(),
+            );
+            state.jobs.lock().await.insert(record.id.clone(), failed);
         }
     }
 }
