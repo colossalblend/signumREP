@@ -1604,6 +1604,45 @@ pub async fn version_display(
     })
 }
 
+/// Фоновые подсказки (подписи версий, минимальная iOS) не повторяют вход
+/// собственного Store-клиента, который только что не удался.
+///
+/// Каждая попытка — это ~15 с (fast-auth → authenticate → 403 у части
+/// аккаунтов), и платил их человек при каждом открытии приложения в Каталоге,
+/// хотя ответ заранее известен, а подписи всё равно приходят через ipatool.
+/// Действия человека (скачать, купить) запрет не трогают; новый вход в Apple ID
+/// его снимает.
+const BACKGROUND_AUTH_COOLDOWN: Duration = Duration::from_secs(600);
+
+fn background_auth_failures() -> &'static Mutex<HashMap<String, Instant>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn background_auth_cooling(email: &str) -> bool {
+    if load_session(email).is_some_and(|session| session.is_ready()) {
+        return false;
+    }
+    let key = normalize_email(email);
+    background_auth_failures()
+        .lock()
+        .map(|map| map.get(&key).is_some_and(|at| at.elapsed() < BACKGROUND_AUTH_COOLDOWN))
+        .unwrap_or(false)
+}
+
+fn note_background_auth_failure(email: &str) {
+    if let Ok(mut map) = background_auth_failures().lock() {
+        map.insert(normalize_email(email), Instant::now());
+    }
+}
+
+/// Новый вход в Apple ID: фоновым подсказкам снова можно заводить сессию.
+pub fn reset_background_auth_cooldown() {
+    if let Ok(mut map) = background_auth_failures().lock() {
+        map.clear();
+    }
+}
+
 /// The same native-session failure is reported once per ten minutes, not once
 /// per picker row: the fallback (ipatool) labels the rows anyway.
 fn should_report_label_failure(error: &str) -> bool {
@@ -1659,6 +1698,10 @@ pub async fn version_displays(
     if missing.is_empty() {
         return labels;
     }
+    if background_auth_cooling(email) {
+        store_debug("version-labels: native session failed recently, ipatool only");
+        return labels;
+    }
 
     // Establish the session once; everything after this is read-only as far as
     // the stored session is concerned.
@@ -1670,6 +1713,7 @@ pub async fn version_displays(
                 session
             }
             Err(error) => {
+                note_background_auth_failure(email);
                 // Silent here used to mean «every version shows as «sborka»» with
                 // nothing in the logs to say why. Record it once per page.
                 store_debug(&format!("version-labels session failed: {error}"));
@@ -2522,6 +2566,10 @@ pub async fn version_min_ios_batch(
     if missing.is_empty() {
         return known;
     }
+    if background_auth_cooling(email) {
+        store_debug("min-ios: native session failed recently, ipatool only");
+        return known;
+    }
 
     let base = {
         let _guard = session_lock().lock().await;
@@ -2531,6 +2579,7 @@ pub async fn version_min_ios_batch(
                 session
             }
             Err(error) => {
+                note_background_auth_failure(email);
                 store_debug(&format!("min-ios session failed: {error}"));
                 return known;
             }

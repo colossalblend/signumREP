@@ -7637,6 +7637,17 @@ async fn resolve_app_store_versions_labels(
     for id in ids.into_iter().filter(|id| !labels.contains_key(id)).collect::<Vec<_>>() {
         let state = app.state::<AppState>();
         let _guard = lock_ipatool_background(&state.ipatool_lock, "подписей версий").await?;
+        // Параллельный проход минимальной iOS (resolve_build_min_ios) читает
+        // тот же get-version-metadata и попутно кладёт подпись в кэш. Пока ждали
+        // замок, подпись могла появиться — второй раз движок не спрашиваем.
+        if let Some(label) = apple_store::cached_version_labels(&adam_id, std::slice::from_ref(&id))
+            .remove(&id)
+            .filter(|label| usable(&id, label))
+        {
+            labels.insert(id.clone(), label.clone());
+            let _ = on_update.send(HashMap::from([(id, label)]));
+            continue;
+        }
         let actual = ensure_active_ipatool_session(&app).await?;
         if actual != expected { return Err("Apple ID изменился. Откройте приложение заново.".into()); }
         let found = ipatool_version_labels(&app, &adam_id, std::slice::from_ref(&id)).await;
@@ -13898,6 +13909,7 @@ async fn login_catalog_with_fallback(
                 // A fresh login: the owner check below must ask the engine,
                 // never answer from a cached `auth info`.
                 auth_cache::invalidate_all();
+                apple_store::reset_background_auth_cooldown();
                 if !current_ipatool_session_exists() {
                     tokio::time::sleep(Duration::from_millis(400)).await;
                 }
