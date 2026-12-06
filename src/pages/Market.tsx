@@ -722,22 +722,41 @@ function SellerChip({ seller, active, index, onToggle }: { seller: MarketSellerS
   );
 }
 
+/** Заглушка на время первой загрузки: та же раскладка, что у готовой
+ *  страницы (витрина, шаги, панель фильтров, продавцы, сетка), чтобы при
+ *  появлении данных ничего не прыгало. */
 function MarketSkeleton() {
   return (
     <div role="status" aria-label="Загрузка Маркета">
-      <div className="panel mt-7 flex items-center gap-6 p-6">
-        <Skeleton className="h-24 w-24 rounded-[25px]" />
-        <div className="flex-1">
-          <Skeleton className="h-3 w-32" />
-          <Skeleton className="mt-3 h-6 w-56" />
-          <Skeleton className="mt-2 h-3 w-40" />
-          <Skeleton className="mt-5 h-10 w-52 rounded-xl" />
+      <div className="panel mt-7 grid items-center gap-6 p-6 lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)]">
+        <div className="flex items-center gap-6">
+          <Skeleton className="hidden h-24 w-24 shrink-0 rounded-[25px] sm:block" />
+          <div className="flex-1">
+            <Skeleton className="h-3 w-32" />
+            <Skeleton className="mt-3 h-6 w-56" />
+            <Skeleton className="mt-2 h-3 w-40" />
+            <Skeleton className="mt-5 h-10 w-60 rounded-xl" />
+          </div>
+        </div>
+        <Skeleton className="h-[150px] rounded-2xl" />
+      </div>
+      <HowItWorks />
+      <div className="mt-8 pt-3">
+        <div className="flex gap-2">
+          <Skeleton className="h-[58px] flex-1 rounded-xl" />
+          <Skeleton className="hidden h-[58px] w-[200px] rounded-xl xl:block" />
+          <Skeleton className="hidden h-[58px] w-[250px] rounded-xl xl:block" />
+        </div>
+        <div className="mt-3 flex gap-2">
+          {["w-16", "w-24", "w-28", "w-24", "w-20", "w-20"].map((w, i) => <Skeleton key={i} className={`h-8 rounded-xl ${w}`} />)}
         </div>
       </div>
-      <div className="mt-10 grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-3">
-        {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-[66px] rounded-2xl" />)}
+      <Skeleton className="mt-7 h-6 w-36" />
+      <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
+        {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-[66px] rounded-2xl" />)}
       </div>
-      <div className="mt-8"><CardGridSkeleton count={8} /></div>
+      <Skeleton className="mb-4 mt-9 h-6 w-40" />
+      <CardGridSkeleton count={8} />
     </div>
   );
 }
