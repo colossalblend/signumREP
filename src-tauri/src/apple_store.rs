@@ -723,16 +723,25 @@ fn sap_sign_body(body: &[u8]) -> Result<String, String> {
             return Err(format!("Не удалось запустить Apple-подписант SAP: {error}"));
         }
     };
-    {
+    // Запрос пишем в отдельном потоке, а stdout/stderr тем временем читает
+    // wait_with_output: если подписант начнёт писать (например, длинную
+    // ошибку в stderr) раньше, чем дочитает запрос, обе стороны иначе
+    // встали бы на полных трубах навсегда.
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Apple-подписант SAP не открыл входной поток.".into());
+    };
+    let payload = body.to_vec();
+    let writer = std::thread::spawn(move || {
         use std::io::Write as _;
-        let mut stdin = child.stdin.take().ok_or_else(|| "Apple-подписант SAP не открыл входной поток.".to_string())?;
-        if stdin.write_all(body).is_err() {
-            let _ = child.kill();
-            return Err("Не удалось передать запрос Apple-подписанту SAP.".into());
-        }
-        // stdin dropped here → EOF for the helper.
-    }
+        // stdin закрывается в конце потока → EOF для подписанта.
+        stdin.write_all(&payload).is_ok()
+    });
     let output = child.wait_with_output().map_err(|error| format!("Не удалось получить ответ SAP-подписанта: {error}"))?;
+    if !writer.join().unwrap_or(false) && output.stdout.is_empty() {
+        return Err("Не удалось передать запрос Apple-подписанту SAP.".into());
+    }
     if !output.status.success() || output.stdout.is_empty() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().chars().take(240).collect::<String>();
         crate::diag_log::note(
