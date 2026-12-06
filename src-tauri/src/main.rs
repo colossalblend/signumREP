@@ -11825,10 +11825,26 @@ fn clear_auth_state(app: &AppHandle) {
     clear_active_auth_state(app);
 }
 
+/// `--keychain-passphrase` передаётся всем командам ipatool — и входу, и всему,
+/// что идёт после него. IPA_Downloader по умолчанию флаг не передаёт, но у нас
+/// сохранённые сессии (~/.ipatool/account и бэкапы по email) уже зашифрованы
+/// этим ключом: вход без флага записал бы новый аккаунт открытым, а
+/// старые сессии при переключении аккаунта перестали бы читаться. Поэтому флаг
+/// остаётся, а ключ один на процесс: resolve_ipatool_keychain →
+/// get_or_create_random_passphrase кэширует его в CACHED_IPATOOL_PASSPHRASE,
+/// и все вызовы получают одну и ту же строку.
 fn append_ipatool_keychain_args(args: &mut Vec<String>, keychain: &IpatoolKeychain) {
     let IpatoolKeychain::Passphrase(passphrase) = keychain;
     args.push("--keychain-passphrase".into());
     args.push(passphrase.clone());
+}
+
+/// Короткий отпечаток ключа для журнала: по нему видно, что вход и
+/// последующий `auth info` шли с одним и тем же ключом, а сам ключ в журнал
+/// не попадает.
+fn keychain_fingerprint(keychain: &IpatoolKeychain) -> String {
+    let IpatoolKeychain::Passphrase(passphrase) = keychain;
+    hex::encode(Sha256::digest(passphrase.as_bytes()))[..8].to_string()
 }
 
 pub(crate) fn ipatool_args(keychain: &IpatoolKeychain) -> Vec<String> {
@@ -12473,6 +12489,7 @@ async fn run_auth_info_uncached(
         "auth".into(),
         "info".into(),
     ]);
+    ipatool_debug_log(&format!("auth-info keychain={}", keychain_fingerprint(keychain)));
     let run = || run_process_raw_error(program, &args, Duration::from_secs(30), None);
     let output = match run().await {
         Ok(output) => output,
@@ -13127,7 +13144,8 @@ async fn login_catalog_with_fallback(
     let keychain = resolve_ipatool_keychain(app)?;
     let mut last_error = "Сейчас не получается подтвердить вход. Попробуйте позже.".to_string();
     ipatool_debug_log(&format!(
-        "login-catalog start engines={} 2fa={} resend={} {}",
+        "login-catalog start keychain={} engines={} 2fa={} resend={} {}",
+        keychain_fingerprint(&keychain),
         candidates
             .iter()
             .map(|(engine, _)| engine.as_str())
