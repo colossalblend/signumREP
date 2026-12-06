@@ -9175,6 +9175,9 @@ struct PurchaseHistoryResult {
     /// Result came from local disk cache (instant reopen).
     #[serde(default)]
     from_cache: bool,
+    /// Когда список был получен от Apple (unix-секунды) — UI пишет «История от …».
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached_at_unix: Option<u64>,
     /// Temporary HTTP debug log path (for diagnosing history login).
     #[serde(skip_serializing_if = "Option::is_none")]
     debug_log_path: Option<String>,
@@ -9302,6 +9305,34 @@ async fn resolve_catalog_bundle_id(input: &mut CatalogInstallInput) {
     }
 }
 
+/// Сохранённая история покупок с диска — без сети, без замка ipatool и без 2FA.
+/// Страница «Аккаунт» показывает её сразу при открытии; `None`, если кэша нет.
+#[tauri::command(async)]
+fn get_cached_purchase_history(
+    app: AppHandle,
+    email: Option<String>,
+) -> Result<Option<PurchaseHistoryResult>, String> {
+    if DEMO_MODE {
+        return Ok(None);
+    }
+    let Some(email) = email
+        .as_deref()
+        .map(normalize_account_email)
+        .filter(|s| !s.is_empty())
+        .or_else(|| active_account_email(&app))
+    else {
+        return Ok(None);
+    };
+    let Some(cache) = history_secrets::load_history_apps_cache(&email) else {
+        return Ok(None);
+    };
+    if cache.apps.is_empty() {
+        return Ok(None);
+    }
+    let detailed = load_settings(&app).map(|s| s.detailed_errors).unwrap_or(false);
+    Ok(Some(history_result_from_cache(email, cache, detailed)))
+}
+
 /// Full Apple ID purchase history — pure HTTP (no browser).
 #[tauri::command]
 async fn fetch_purchase_history(
@@ -9327,6 +9358,7 @@ async fn fetch_purchase_history(
             next_batch_id: None,
             session_saved: true,
             from_cache: false,
+            cached_at_unix: None,
             debug_log_path: None,
             source: HISTORY_SOURCE_REPORTPROBLEM.into(),
         });
@@ -9400,6 +9432,20 @@ async fn fetch_purchase_history(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    // ---- Instant reopen: local apps cache (no network, no 2FA) ----
+    // Читается до замка ipatool: пока идёт вход («Отложено: идёт вход…»), кэш всё равно открывается.
+    // `load_all` is an explicit pagination action. It must bypass this early
+    // return and continue at Path 0 with the persisted nextBatchId.
+    if two_factor.is_none() && !resend && !load_more && !load_all && !force_refresh {
+        if let Some(cache) = history_secrets::load_history_apps_cache(&email) {
+            if !cache.apps.is_empty() {
+                let result = history_result_from_cache(email.clone(), cache, detailed);
+                // Best-effort: replace app.store.* / empty with real bundle ids via iTunes.
+                return Ok(enrich_history_cache_bundle_ids(&email, result).await);
+            }
+        }
+    }
+
     // Serialize with ipatool ops so we don't hammer Apple from two places.
     let _guard = lock_ipatool_background(&state.ipatool_lock, "обновления истории покупок").await?;
 
@@ -9435,6 +9481,7 @@ async fn fetch_purchase_history(
                             next_batch_id: None,
                             session_saved,
                             from_cache: false,
+                            cached_at_unix: None,
                             debug_log_path: debug_path,
                             source: HISTORY_SOURCE_REPORTPROBLEM.into(),
                         });
@@ -9450,19 +9497,6 @@ async fn fetch_purchase_history(
             }
         }
         // No living pending → full SRP below will request a fresh code once.
-    }
-
-    // ---- Instant reopen: local apps cache (no network, no 2FA) ----
-    // `load_all` is an explicit pagination action. It must bypass this early
-    // return and continue at Path 0 with the persisted nextBatchId.
-    if two_factor.is_none() && !resend && !load_more && !load_all && !force_refresh {
-        if let Some(cache) = history_secrets::load_history_apps_cache(&email) {
-            if !cache.apps.is_empty() {
-                let result = history_result_from_cache(email.clone(), cache, detailed);
-                // Best-effort: replace app.store.* / empty with real bundle ids via iTunes.
-                return Ok(enrich_history_cache_bundle_ids(&email, result).await);
-            }
-        }
     }
 
     // ---- «Попробовать без кода»: библиотека ipatool (list-purchases, DAAP) ----
@@ -9622,6 +9656,7 @@ async fn fetch_purchase_history(
                     next_batch_id: None,
                     session_saved,
                     from_cache: false,
+                    cached_at_unix: None,
                     debug_log_path: None,
                     source: HISTORY_SOURCE_REPORTPROBLEM.into(),
                 });
@@ -9675,6 +9710,7 @@ async fn fetch_purchase_history(
                 next_batch_id: None,
                 session_saved,
                 from_cache: false,
+                cached_at_unix: None,
                 debug_log_path: debug_path,
                 source: HISTORY_SOURCE_REPORTPROBLEM.into(),
             });
@@ -9694,6 +9730,7 @@ async fn fetch_purchase_history(
                     next_batch_id: None,
                     session_saved,
                     from_cache: false,
+                    cached_at_unix: None,
                     debug_log_path: debug_path,
                     source: HISTORY_SOURCE_REPORTPROBLEM.into(),
                 });
@@ -10361,6 +10398,7 @@ fn history_result_from_cache(
     detailed: bool,
 ) -> PurchaseHistoryResult {
     let next_batch_id = cache.next_batch_id.clone();
+    let updated_unix = cache.updated_unix;
     let source = cache
         .source
         .clone()
@@ -10383,6 +10421,7 @@ fn history_result_from_cache(
         next_batch_id: if has_more { next_batch_id } else { None },
         session_saved,
         from_cache: true,
+        cached_at_unix: (updated_unix > 0).then_some(updated_unix),
         debug_log_path: if detailed {
             apple_history::last_debug_log_path()
         } else {
@@ -10576,6 +10615,7 @@ async fn finalize_purchase_history_result(
         next_batch_id: if has_more { next_batch_id } else { None },
         session_saved,
         from_cache: false,
+        cached_at_unix: (cache.updated_unix > 0).then_some(cache.updated_unix),
         debug_log_path: if detailed {
             apple_history::last_debug_log_path()
         } else {
@@ -21079,6 +21119,9 @@ fn delete_cached_ipa(app: AppHandle, input: CachedIpaInput) -> Result<(), String
 
 #[tauri::command(async)]
 fn clear_cache(app: AppHandle) -> Result<(), String> {
+    // Сохранённые списки истории покупок — тоже кэш: после очистки страница
+    // «Аккаунт» запросит историю у Apple заново.
+    history_secrets::delete_all_history_apps_caches();
     let dir = PathBuf::from(load_settings(&app)?.downloads_dir);
     if !dir.exists() {
         return Ok(());
@@ -25953,6 +25996,7 @@ fn main() {
             enqueue_catalog_installs,
             find_app_store_version_for_device,
             fetch_purchase_history,
+            get_cached_purchase_history,
             list_store_regions,
             preview_store_region_address,
             list_store_region_addresses,
