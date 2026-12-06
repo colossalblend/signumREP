@@ -1,10 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { open, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { ChevronRight, ClipboardCopy, Cloud, Database, FileText, FolderOpen, GraduationCap, Info, KeyRound, LoaderCircle, Monitor, Moon, PackageOpen, Play, RefreshCw, Save, Square, Sun, Trash2, Wrench, Zap } from "lucide-react";
+import { ArrowLeftRight, ChevronRight, ClipboardCopy, Cloud, Database, FileText, FolderOpen, GraduationCap, Info, KeyRound, LoaderCircle, Monitor, Moon, PackageOpen, Play, RefreshCw, Save, Square, Sun, Trash2, Wrench, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate } from "react-router-dom";
 import BonjourNotice from "../components/BonjourNotice";
 import PageHeader from "../components/PageHeader";
+import SettingsTransfer from "../components/SettingsTransfer";
 import ToggleSwitch from "../components/ToggleSwitch";
 import { applyAppearance } from "../lib/appearance";
 import { command, errorMessage, setDetailedErrors } from "../lib/tauri";
@@ -871,6 +872,15 @@ export default function Settings() {
           {isWindowsClient() && <BonjourNotice />}
         </section>
       </div>
+
+      <section className="panel mt-5 p-6">
+        <SectionTitle icon={<ArrowLeftRight />} title="Перенос на другой компьютер" />
+        <p className="mt-3 text-xs leading-5 text-slate-500">
+          Сохраните все Apple ID с их входами, ключ входа и настройки в один зашифрованный файл,
+          а на новом компьютере откройте его — входить заново и вводить коды не придётся.
+        </p>
+        <SettingsTransfer disabled={busy} />
+      </section>
 
       <section className="panel mt-5 p-6">
         <SectionTitle icon={<FileText />} title="Запись для поддержки" />
