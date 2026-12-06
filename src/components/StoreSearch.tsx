@@ -1,8 +1,9 @@
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Download, LoaderCircle, RotateCcw, Search, ShoppingBag, Smartphone, Store, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Download, History, LoaderCircle, RotateCcw, Search, ShoppingBag, Smartphone, Store, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppCard from "./AppCard";
 import Checkbox from "./Checkbox";
+import RollbackDialog from "./RollbackDialog";
 import { isTwoFactorError } from "../lib/auth";
 import { formatMinIos, formatVersionWithIos } from "../lib/format";
 import {
@@ -215,6 +216,8 @@ export default function StoreSearch({
   const [storeError, setStoreError] = useState("");
 
   const [offer, setOffer] = useState<CatalogInstallOffer | null>(null);
+  const [rollbackOpen, setRollbackOpen] = useState(false);
+  useEffect(() => { setRollbackOpen(false); }, [offer]);
   const [appStoreVersions, setAppStoreVersions] = useState<AppStoreVersion[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [versionsLoadingMore, setVersionsLoadingMore] = useState(false);
@@ -1251,6 +1254,12 @@ export default function StoreSearch({
                 {busy ? <LoaderCircle size={15} className="animate-spin" /> : <Smartphone size={15} />}
                 Установить на iPhone
               </button>
+              {!versionsLoading && appStoreVersions.length > 1 && regionPlan?.action !== "switch" && regionPlan?.action !== "unavailable" && (
+                <button className="btn-secondary w-full" disabled={busy} onClick={() => setRollbackOpen(true)}>
+                  <History size={15} />
+                  Откат версии
+                </button>
+              )}
               <button className="btn-secondary w-full" disabled={busy} onClick={() => void queueExport(offer)}>
                 <Download size={15} />
                 Скачать файл
@@ -1276,6 +1285,31 @@ export default function StoreSearch({
             </div>
           </div>
         </div>
+      )}
+
+      {rollbackOpen && offer && (
+        <RollbackDialog
+          appTitle={offer.title}
+          installedVersion={offer.installed_on_device ? offer.installed_version : null}
+          versions={appStoreVersions}
+          initialVersionId={chosenVersion?.externalVersionId}
+          buildInput={version => ({
+            title: offer.title,
+            bundle_id: offer.bundle_id,
+            app_store_id: offer.app_store_id,
+            in_store: offer.in_store,
+            already_owned: offer.source === "restore" || version.alreadyOwned === true,
+            min_ios: version.minIos ?? offer.min_ios ?? null,
+            version: version.version,
+            external_version_id: version.externalVersionId,
+          })}
+          onClose={() => setRollbackOpen(false)}
+          onQueued={() => {
+            setRollbackOpen(false);
+            setOffer(null);
+            navigate("/installs");
+          }}
+        />
       )}
 
       {purchaseDialog && (

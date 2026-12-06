@@ -6,6 +6,7 @@ import AppCard from "../components/AppCard";
 import BankAltInstallModal from "../components/BankAltInstallModal";
 import LoadingSteps from "../components/LoadingSteps";
 import PageHeader from "../components/PageHeader";
+import RollbackDialog from "../components/RollbackDialog";
 import StatusMessage from "../components/StatusMessage";
 import StoreSearch from "../components/StoreSearch";
 import TestFlightModal from "../components/TestFlightModal";
@@ -124,6 +125,8 @@ export default function Catalog() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [offer, setOffer] = useState<CatalogInstallOffer | null>(null);
+  const [rollbackOpen, setRollbackOpen] = useState(false);
+  useEffect(() => { setRollbackOpen(false); }, [offer]);
   const [testFlightApp, setTestFlightApp] = useState<CatalogApp | null>(null);
   const [resolveError, setResolveError] = useState("");
   const [detailLoading, setDetailLoading] = useState(false);
@@ -1728,6 +1731,16 @@ export default function Catalog() {
                       ? "Переустановить на iPhone"
                       : "Установить на iPhone"}
               </button>
+              {!versionsLoading && appStoreVersions.length > 1 && (
+                <button
+                  type="button"
+                  className="btn-secondary w-full"
+                  disabled={queueBusy}
+                  onClick={() => setRollbackOpen(true)}
+                >
+                  <History size={15} />Откат версии
+                </button>
+              )}
               <button
                 data-tour="sheet-export"
                 className="btn-secondary w-full"
@@ -1806,6 +1819,30 @@ export default function Catalog() {
         </div>
       )}
 
+      {rollbackOpen && offer && (
+        <RollbackDialog
+          appTitle={offer.title}
+          installedVersion={offer.installed_on_device ? offer.installed_version : null}
+          versions={appStoreVersions}
+          initialVersionId={chosenVersion?.externalVersionId}
+          buildInput={version => ({
+            title: offer.title,
+            bundle_id: offer.bundle_id,
+            app_store_id: offer.app_store_id,
+            in_store: offer.in_store,
+            min_ios: version.minIos ?? offer.min_ios,
+            version: version.version,
+            external_version_id: version.externalVersionId,
+            already_owned: offer.source === "restore" || version.alreadyOwned === true,
+          })}
+          onClose={() => setRollbackOpen(false)}
+          onQueued={() => {
+            setRollbackOpen(false);
+            setOffer(null);
+            navigate("/installs");
+          }}
+        />
+      )}
       {activation && (
         <ActivationModal
           appTitle={activation.appTitle}
