@@ -43,7 +43,7 @@ export default function MarketPage() {
   const { data, loading, error, reload } = useAsync((signal) => api.catalog.list({ query: q, category, seller, sort }, { signal }), [q, category, seller, sort]);
 
   // Лента продавцов и категории не должны мигать при смене фильтра: держим последние.
-  const lastFull = useRef<CatalogResponse | undefined>();
+  const lastFull = useRef<CatalogResponse | undefined>(undefined);
   if (data) lastFull.current = data;
   const view = data ?? lastFull.current;
   const sellers = view?.sellers ?? [];

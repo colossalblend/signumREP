@@ -531,18 +531,56 @@ export async function namedAppStoreVersions(adamId: string, versions: AppStoreVe
     ? { ...version, version: labels[version.externalVersionId] } : version).filter(named);
 }
 
+/**
+ * Кэш ответов поиска App Store/iTunes: повторный ввод того же запроса,
+ * возврат к разработчику и т. п. не ходят в сеть. Одинаковые запросы «в полёте»
+ * объединяются. Ошибки и пустые ответы не кэшируются.
+ */
+const STORE_CACHE_TTL_MS = 10 * 60 * 1000;
+const STORE_CACHE_MAX = 200;
+const storeCache = new Map<string, { at: number; value: Promise<unknown> }>();
+
+function cachedStoreCall<T>(
+  key: string, load: () => Promise<T>, cacheable: (value: T) => boolean = () => true,
+): Promise<T> {
+  const now = Date.now();
+  const hit = storeCache.get(key);
+  if (hit && now - hit.at < STORE_CACHE_TTL_MS) return hit.value as Promise<T>;
+  const value = load().then(result => {
+    if (!cacheable(result) || (Array.isArray(result) && result.length === 0)) storeCache.delete(key);
+    return result;
+  }, error => {
+    storeCache.delete(key);
+    throw error;
+  });
+  storeCache.set(key, { at: now, value });
+  if (storeCache.size > STORE_CACHE_MAX) {
+    const oldest = storeCache.keys().next().value;
+    if (oldest !== undefined) storeCache.delete(oldest);
+  }
+  return value;
+}
+
+const storeQueryKey = (query: string) => query.trim().toLowerCase().replace(/\s+/g, " ");
+
 export function searchStoreApps(query: string): Promise<StoreSearchApp[]> {
-  return command<StoreSearchApp[]>("search_store_apps", { input: { query } });
+  // Числовой App Store ID проверяется по текущему аккаунту — такой ответ не кэшируем.
+  const load = () => command<StoreSearchApp[]>("search_store_apps", { input: { query } });
+  if (/^\s*\d+\s*$/.test(query)) return load();
+  return cachedStoreCall(`apps:${storeQueryKey(query)}`, load,
+    apps => !apps.some(app => app.foundOnAccount));
 }
 
 /** Разработчики, чьё имя похоже на запрос. */
 export function searchStoreDevelopers(query: string): Promise<StoreDeveloper[]> {
-  return command<StoreDeveloper[]>("search_store_developers", { input: { query } });
+  return cachedStoreCall(`devs:${storeQueryKey(query)}`,
+    () => command<StoreDeveloper[]>("search_store_developers", { input: { query } }));
 }
 
 /** Все приложения одного разработчика. */
 export function developerApps(artistId: string): Promise<StoreSearchApp[]> {
-  return command<StoreSearchApp[]>("developer_apps", { input: { artistId } });
+  return cachedStoreCall(`artist:${artistId}`,
+    () => command<StoreSearchApp[]>("developer_apps", { input: { artistId } }));
 }
 
 export function errorMessage(error: unknown): string {

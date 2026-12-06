@@ -13174,8 +13174,10 @@ async fn login_apple(
 
     let _kbsync_cancel = KbsyncCancelGuard::new();
     let _guard = state.ipatool_lock.lock().await;
-    // A failed update check never blocks sign-in: the last verified or bundled tool remains active.
-    let _ = refresh_managed_tools(&app).await;
+    // Проверку обновлений движка здесь больше не ждём: это сетевой запрос к
+    // tools.php (до 20 с таймаута, а при новой версии — ещё и скачивание),
+    // который выполнялся под ipatool_lock прямо перед входом. Обновление уже
+    // проверяется при старте приложения (startup_managed_tool_update).
     cleanup_stale_cookie_lock(false);
 
     let previous_active = active_account_email(&app);

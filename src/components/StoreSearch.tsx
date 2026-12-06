@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Download, LoaderCircle, RotateCcw, Search, ShoppingBag, Smartphone, Store, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Download, LoaderCircle, RotateCcw, Search, ShoppingBag, Smartphone, Store, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppCard from "./AppCard";
@@ -1067,20 +1067,40 @@ export default function StoreSearch({
                   Загружаем список версий…
                 </div>
               ) : versionsError ? (
-                <div className="mt-2 space-y-2">
-                  <p className="text-xs leading-5 text-rose-300 whitespace-pre-line">{versionsError}</p>
-                  <p className="text-[11px] leading-4 text-slate-500">
-                    {versionsNeedsAuth
-                      ? "Apple запросила вход или код подтверждения. Поле кода находится на странице аккаунта."
-                      : "Проверьте вход в Apple ID и повторите запрос."}
-                  </p>
-                  <button
-                    type="button"
-                    className="text-[11px] font-medium text-brand-300 hover:text-white"
-                    onClick={() => navigate("/account")}
-                  >
-                    {versionsNeedsAuth ? "Ввести код в «Аккаунте»" : "Открыть «Аккаунт»"}
-                  </button>
+                <div
+                  role="alert"
+                  className="mt-3 flex gap-2.5 rounded-lg border border-rose-400/25 bg-rose-500/[0.08] p-3"
+                >
+                  <TriangleAlert size={16} className="mt-0.5 shrink-0 text-rose-300" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-rose-100">Не удалось загрузить список версий</p>
+                    <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-line break-words text-xs leading-5 text-rose-200/90">
+                      {versionsError}
+                    </p>
+                    <p className="mt-1.5 text-[11px] leading-4 text-slate-400">
+                      {versionsNeedsAuth
+                        ? "Apple запросила вход или код подтверждения. Поле кода находится на странице аккаунта."
+                        : "Проверьте вход в Apple ID и повторите запрос."}
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="btn-secondary px-3 py-1.5 text-xs"
+                        onClick={() => navigate("/account")}
+                      >
+                        {versionsNeedsAuth ? "Ввести код в «Аккаунте»" : "Открыть «Аккаунт»"}
+                      </button>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-brand-200 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400/60 disabled:opacity-50"
+                        disabled={!offer.app_store_id}
+                        onClick={() => void loadVersions(offer, true)}
+                      >
+                        <RotateCcw size={12} aria-hidden="true" />
+                        Повторить
+                      </button>
+                    </div>
+                  </div>
                 </div>
               ) : appStoreVersions.length === 0 ? (
                 // An empty list has two very different causes, and "пусто"
