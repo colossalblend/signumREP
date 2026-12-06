@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pw.appbank.signum.data.models.DeviceInfo
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import com.appbank.signum.R
 
 /**
  * Красивый выбор способа установки на iPhone: USB/Wi-Fi или Wi-Fi сервер.
@@ -90,7 +92,7 @@ fun InstallMethodSheet(
                 .padding(20.dp),
         ) {
             Text(
-                "Установка на iPhone",
+                stringResource(R.string.im_ustanovka_na_iphone),
                 color = c.text,
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() },
@@ -98,9 +100,9 @@ fun InstallMethodSheet(
             Spacer(Modifier.height(6.dp))
             Text(
                 when {
-                    detecting -> "Ищем iPhone…"
-                    found -> "iPhone найден — выберите, как поставить приложение."
-                    else -> "iPhone не найден — доступен Wi-Fi сервер, кабель не нужен."
+                    detecting -> stringResource(R.string.im_ischem_iphone)
+                    found -> stringResource(R.string.im_iphone_nayden_vyberite_kak)
+                    else -> stringResource(R.string.im_iphone_ne_nayden_dostupen)
                 },
                 color = c.muted,
                 fontSize = 12.sp,
@@ -110,12 +112,12 @@ fun InstallMethodSheet(
             MethodCard(
                 title = "USB / Wi-Fi",
                 hint = when {
-                    detecting -> "Проверяем подключение…"
+                    detecting -> stringResource(R.string.im_proveryaem_podklyuchenie)
                     found -> (device.deviceName ?: "iPhone") + " · " + connectionLabel(device.connection)
-                    else -> "iPhone не найден — подключите кабель и попробуйте снова"
+                    else -> stringResource(R.string.im_iphone_ne_nayden_podklyuchite)
                 },
                 recommended = found && !detecting,
-                badge = if (found && !detecting) "iPhone найден" else "",
+                badge = if (found && !detecting) stringResource(R.string.im_iphone_nayden) else "",
                 icon = {
                     Icon(Icons.Filled.Usb, contentDescription = null, tint = c.brand, modifier = Modifier.size(20.dp))
                 },
@@ -124,10 +126,10 @@ fun InstallMethodSheet(
             )
             Spacer(Modifier.height(10.dp))
             MethodCard(
-                title = "Wi-Fi сервер",
-                hint = "QR-код и ссылка: iPhone скачает и установит приложение сам",
+                title = stringResource(R.string.im_wi_fi_server),
+                hint = stringResource(R.string.im_qr_kod_i_ssylka),
                 recommended = !found && !detecting,
-                badge = if (!found && !detecting) "Кабель не нужен" else "",
+                badge = if (!found && !detecting) stringResource(R.string.im_kabel_ne_nuzhen) else "",
                 icon = {
                     Icon(Icons.Filled.QrCode2, contentDescription = null, tint = c.brand, modifier = Modifier.size(20.dp))
                 },
@@ -151,13 +153,13 @@ fun InstallMethodSheet(
                 )
                 Spacer(Modifier.width(5.dp))
                 Text(
-                    if (detecting) "Ищем iPhone…" else "Повторить поиск",
+                    if (detecting) stringResource(R.string.im_ischem_iphone) else stringResource(R.string.im_povtorit_poisk),
                     color = c.muted,
                     fontSize = 12.sp,
                 )
             }
             Spacer(Modifier.height(8.dp))
-            SecondaryButton("Отмена", onClick = onCancel, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.acc_otmena), onClick = onCancel, modifier = Modifier.fillMaxWidth())
         }
     }
 }

@@ -64,6 +64,8 @@ import pw.appbank.signum.ui.components.StatusChip
 import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import com.appbank.signum.R
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,9 +101,9 @@ fun DevicesScreen(vm: SignumViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                PageHeader("Устройства", "iPhone и iPad, подключённые к телефону кабелем") {
+                PageHeader(stringResource(R.string.dev_ustroystva), stringResource(R.string.dev_iphone_i_ipad_podklyuchennye)) {
                     SecondaryButton(
-                        "Обновить",
+                        stringResource(R.string.dev_obnovit),
                         onClick = { vm.refreshDevices() },
                         icon = Icons.Outlined.Refresh,
                         loading = s.devicesLoading,
@@ -118,18 +120,17 @@ fun DevicesScreen(vm: SignumViewModel) {
                 item {
                     EmptyState(
                         icon = Icons.Outlined.Usb,
-                        title = "iPhone не найден",
-                        text = "Подключите разблокированный iPhone кабелем (USB-C или через переходник OTG). " +
-                            "Разрешите Signum доступ к устройству на этом телефоне, затем на iPhone нажмите «Доверять».",
+                        title = stringResource(R.string.dev_iphone_ne_nayden),
+                        text = stringResource(R.string.dev_podklyuchite_razblokirovannyy_iphone_kabelem),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PrimaryButton("Разрешить доступ", onClick = vm::requestUsb, modifier = Modifier.fillMaxWidth())
-                            SecondaryButton("Доверять устройству", onClick = vm::trust, modifier = Modifier.fillMaxWidth())
+                            PrimaryButton(stringResource(R.string.dev_razreshit_dostup), onClick = vm::requestUsb, modifier = Modifier.fillMaxWidth())
+                            SecondaryButton(stringResource(R.string.dev_doveryat_ustroystvu), onClick = vm::trust, modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
             } else {
-                item { SectionHeader("Подключённые · ${s.devices.size}") }
+                item { SectionHeader(stringResource(R.string.dev_podklyuchennye, s.devices.size)) }
                 items(s.devices.distinctBy { it.udid }, key = { "d-" + it.udid }) { d ->
                     DeviceCard(
                         d = d,
@@ -144,9 +145,9 @@ fun DevicesScreen(vm: SignumViewModel) {
 
             if (s.devices.isNotEmpty()) {
                 item {
-                    SectionHeader("Установленные приложения") {
+                    SectionHeader(stringResource(R.string.dev_ustanovlennye_prilozheniya)) {
                         if (s.installed.isNotEmpty()) {
-                            TextAction("Обновить", onClick = vm::loadInstalled, enabled = !s.installedLoading)
+                            TextAction(stringResource(R.string.dev_obnovit), onClick = vm::loadInstalled, enabled = !s.installedLoading)
                         }
                     }
                 }
@@ -157,14 +158,14 @@ fun DevicesScreen(vm: SignumViewModel) {
                         } else {
                             Panel {
                                 Text(
-                                    "Список приложений не загружается автоматически — это ускоряет открытие страницы.",
+                                    stringResource(R.string.dev_spisok_prilozheniy_ne_zagruzhaetsya),
                                     color = c.muted,
                                     fontSize = 13.sp,
                                     lineHeight = 18.sp,
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 SecondaryButton(
-                                    "Показать приложения",
+                                    stringResource(R.string.dev_pokazat_prilozheniya),
                                     onClick = vm::loadInstalled,
                                     icon = Icons.Outlined.Apps,
                                     modifier = Modifier.fillMaxWidth(),
@@ -177,15 +178,15 @@ fun DevicesScreen(vm: SignumViewModel) {
                         SearchField(
                             appSearch,
                             { appSearch = it },
-                            placeholder = "Поиск по установленным приложениям",
+                            placeholder = stringResource(R.string.dev_poisk_po_ustanovlennym_prilozheniyam),
                         )
                     }
                     item {
                         Column {
                             FilterPills(
                                 options = listOf(
-                                    Triple("all", "Все", s.installed.size),
-                                    Triple("offloaded", "Сгруженные", offloadedCount),
+                                    Triple("all", stringResource(R.string.dev_vse), s.installed.size),
+                                    Triple("offloaded", stringResource(R.string.dev_sgruzhennye), offloadedCount),
                                 ),
                                 selected = appFilter,
                                 onSelect = { appFilter = it },
@@ -193,14 +194,14 @@ fun DevicesScreen(vm: SignumViewModel) {
                             // Отдельной строкой: рядом с фильтрами при крупном шрифте
                             // кнопка сжимала их до нечитаемого.
                             if (offloadedCount > 0) {
-                                TextAction("Восстановить все", onClick = vm::restoreAllOffloaded)
+                                TextAction(stringResource(R.string.dev_vosstanovit_vse), onClick = vm::restoreAllOffloaded)
                             }
                         }
                     }
                     if (apps.isEmpty()) {
                         item(key = "apps-nothing") {
                             Text(
-                                "Ничего не найдено",
+                                stringResource(R.string.dev_nichego_ne_naydeno),
                                 color = c.muted,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(vertical = 8.dp),
@@ -253,34 +254,34 @@ private fun DeviceCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusChip(if (d.paired) "Доверие есть" else "Нет доверия", if (d.paired) c.success else c.warning)
+                    StatusChip(if (d.paired) stringResource(R.string.dev_doverie_est) else stringResource(R.string.dev_net_doveriya), if (d.paired) c.success else c.warning)
                     if (selected && multiple) {
                         Spacer(Modifier.width(6.dp))
-                        StatusChip("Выбрано", c.brandSoft)
+                        StatusChip(stringResource(R.string.dev_vybrano), c.brandSoft)
                     }
                 }
             }
         }
         Spacer(Modifier.height(10.dp))
-        d.productVersion?.let { InfoRow("Система", "iOS $it") }
-        d.productType?.takeIf { it.isNotBlank() }?.let { InfoRow("Модель", it) }
-        d.battery?.let { InfoRow("Заряд", "$it%") }
-        InfoRow("Подключение", if (d.connection == "usb") "Кабель" else d.connection)
+        d.productVersion?.let { InfoRow(stringResource(R.string.dev_sistema), "iOS $it") }
+        d.productType?.takeIf { it.isNotBlank() }?.let { InfoRow(stringResource(R.string.dev_model), it) }
+        d.battery?.let { InfoRow(stringResource(R.string.dev_zaryad), "$it%") }
+        InfoRow(stringResource(R.string.dev_podklyuchenie), if (d.connection == "usb") stringResource(R.string.dev_kabel) else d.connection)
         if (!d.paired) {
             Spacer(Modifier.height(10.dp))
             Text(
-                "Разблокируйте iPhone и нажмите «Доверять устройству». На iPhone появится запрос — подтвердите его кодом-паролем.",
+                stringResource(R.string.dev_razblokiruyte_iphone_i_nazhmite),
                 color = c.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
             Spacer(Modifier.height(10.dp))
-            PrimaryButton("Доверять устройству", onClick = onTrust, icon = Icons.Outlined.VerifiedUser, modifier = Modifier.fillMaxWidth())
+            PrimaryButton(stringResource(R.string.dev_doveryat_ustroystvu), onClick = onTrust, icon = Icons.Outlined.VerifiedUser, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
-            SecondaryButton("Разрешить доступ к USB", onClick = onAccess, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.dev_razreshit_dostup_k_usb), onClick = onAccess, modifier = Modifier.fillMaxWidth())
         } else {
             Spacer(Modifier.height(4.dp))
-            TextAction("Переподключить доверие", onClick = onTrust, color = c.muted)
+            TextAction(stringResource(R.string.dev_perepodklyuchit_doverie), onClick = onTrust, color = c.muted)
         }
     }
 }
@@ -324,8 +325,8 @@ private fun InstalledRow(app: InstalledApp, onRestore: () -> Unit) {
             if (app.isPlaceholder) {
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
-                    StatusChip("Сгружено", c.warning)
-                    TextAction("Восстановить", onClick = onRestore)
+                    StatusChip(stringResource(R.string.dev_sgruzheno), c.warning)
+                    TextAction(stringResource(R.string.dev_vosstanovit), onClick = onRestore)
                 }
             }
         }

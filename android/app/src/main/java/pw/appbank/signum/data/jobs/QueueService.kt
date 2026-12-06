@@ -129,8 +129,8 @@ class QueueService : Service() {
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
         if (job == null) {
             return builder
-                .setContentTitle("Signum работает")
-                .setContentText("Заканчиваем дела")
+                .setContentTitle(getString(R.string.qs_signum_rabotaet))
+                .setContentText(getString(R.string.qs_zakanchivaem_dela))
                 .setProgress(0, 0, true)
                 .build()
         }
@@ -147,17 +147,17 @@ class QueueService : Service() {
         val export = job.kind == JobKind.export
         val title = job.title.trim()
         val text = when {
-            success && export -> "$title: файл сохранён"
-            success -> "$title: установлено на iPhone"
-            export -> "$title: загрузка файла не удалась"
-            else -> "$title: установка на iPhone не удалась"
+            success && export -> getString(R.string.qs_fayl_sohranen, title)
+            success -> getString(R.string.qs_ustanovleno_na_iphone, title)
+            export -> getString(R.string.qs_zagruzka_fayla_ne_udalas, title)
+            else -> getString(R.string.qs_ustanovka_na_iphone_ne, title)
         }
         val detail = if (success) null else job.error?.takeIf { it.isNotBlank() }
         val note = NotificationCompat.Builder(this, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_stat_queue)
             .setContentIntent(openQueueIntent())
             .setAutoCancel(true)
-            .setContentTitle(if (success) "Готово" else "Не получилось")
+            .setContentTitle(if (success) getString(R.string.qs_gotovo) else getString(R.string.qs_ne_poluchilos))
             .setContentText(text)
             .apply {
                 if (detail != null) {
@@ -171,15 +171,15 @@ class QueueService : Service() {
     }
 
     private fun headline(job: InstallJob): String = when (job.kind) {
-        JobKind.export -> "Скачиваем " + job.title
-        JobKind.sign -> "Готовим " + job.title
-        JobKind.install -> "Ставим " + job.title + " на iPhone"
+        JobKind.export -> getString(R.string.qs_skachivaem, job.title)
+        JobKind.sign -> getString(R.string.qs_gotovim, job.title)
+        JobKind.install -> getString(R.string.qs_stavim_na_iphone, job.title)
     }
 
     private fun waitingLabel(rest: Int): String = when {
-        rest == 1 -> "Ещё одно приложение ждёт"
-        rest in 2..4 -> "Ещё $rest приложения ждут"
-        else -> "Ещё $rest приложений ждут"
+        rest == 1 -> getString(R.string.qs_esche_odno_prilozhenie_zhdet)
+        rest in 2..4 -> getString(R.string.qs_esche_prilozheniya_zhdut, rest)
+        else -> getString(R.string.qs_esche_prilozheniy_zhdut, rest)
     }
 
     private fun openQueueIntent(): PendingIntent {
@@ -205,20 +205,20 @@ class QueueService : Service() {
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_PROGRESS,
-                "Идёт установка",
+                getString(R.string.qs_idet_ustanovka),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Показывает, чем Signum занят прямо сейчас"
+                description = getString(R.string.qs_pokazyvaet_chem_signum_zanyat)
                 setShowBadge(false)
             },
         )
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_DONE,
-                "Установка завершена",
+                getString(R.string.qs_ustanovka_zavershena),
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
-                description = "Сообщает, что приложение поставилось или что не получилось"
+                description = getString(R.string.qs_soobschaet_chto_prilozhenie_postavilos)
             },
         )
     }

@@ -47,6 +47,8 @@ import kotlinx.coroutines.delay
 import pw.appbank.signum.ui.ActivationItemView
 import pw.appbank.signum.ui.ActivationView
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import com.appbank.signum.R
 
 /**
  * QR активации приложения — как ActivationModal на ПК.
@@ -76,9 +78,9 @@ fun ActivationSheet(
     LaunchedEffect(anyExpired, view.loading) {
         if (anyExpired && !view.loading) onRefresh(true)
     }
-    val title = view.source.title?.trim()?.takeIf { it.isNotEmpty() } ?: "Активация после установки"
+    val title = view.source.title?.trim()?.takeIf { it.isNotEmpty() } ?: stringResource(R.string.act_aktivatsiya_posle_ustanovki)
     val message = view.source.message?.trim()?.takeIf { it.isNotEmpty() }
-        ?: "Для входа нужно активировать приложение. Отсканируйте QR камерой iPhone."
+        ?: stringResource(R.string.act_dlya_vhoda_nuzhno_aktivirovat)
     val minTtl = view.items.mapNotNull { it.expiresAt }.minOrNull()?.let { ((it - now) / 1000).coerceAtLeast(0) }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = true)) {
@@ -106,7 +108,7 @@ fun ActivationSheet(
                         append(view.appTitle)
                         if (view.items.size == 1) append(" · ").append(view.items.first().item.title)
                         else append(" · ").append(view.items.size).append(" QR")
-                        if (view.source.provider == "tb") append(" · код на 10 минут")
+                        if (view.source.provider == "tb") append(stringResource(R.string.act_kod_na_10_minut))
                     }
                     Text(sub, color = c.muted, fontSize = 12.sp, maxLines = 2)
                 }
@@ -115,7 +117,7 @@ fun ActivationSheet(
             Text(message, color = c.text, fontSize = 13.sp, lineHeight = 19.sp)
             if (minTtl != null && !view.loading) {
                 Spacer(Modifier.height(4.dp))
-                Text("Следующая смена QR через ${formatTtl(minTtl)}", color = c.muted, fontSize = 11.sp)
+                Text(stringResource(R.string.act_sleduyuschaya_smena_qr_cherez, formatTtl(minTtl)), color = c.muted, fontSize = 11.sp)
             }
             StatusLine(view.error, error = true)
             Spacer(Modifier.height(12.dp))
@@ -126,7 +128,7 @@ fun ActivationSheet(
                 ) {
                     CircularProgressIndicator(color = c.brandSoft, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.height(10.dp))
-                    Text("Готовим QR-код…", color = c.muted, fontSize = 13.sp)
+                    Text(stringResource(R.string.act_gotovim_qr_kod), color = c.muted, fontSize = 13.sp)
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -136,7 +138,7 @@ fun ActivationSheet(
             Spacer(Modifier.height(14.dp))
             if (view.items.any { it.live }) {
                 SecondaryButton(
-                    "Обновить QR",
+                    stringResource(R.string.act_obnovit_qr),
                     onClick = { onRefresh(true) },
                     icon = Icons.Outlined.Refresh,
                     loading = view.loading,
@@ -144,7 +146,7 @@ fun ActivationSheet(
                 )
                 Spacer(Modifier.height(8.dp))
             }
-            SecondaryButton("Закрыть", onClick = onClose, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.cat_zakryt), onClick = onClose, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -175,17 +177,17 @@ private fun QrBlock(entry: ActivationItemView, now: Long) {
     ) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
-                Text(entry.item.title.ifBlank { "QR-код" }, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(entry.item.title.ifBlank { stringResource(R.string.act_qr_kod) }, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 entry.item.subtitle?.takeIf { it.isNotBlank() }?.let {
                     Text(it, color = c.muted, fontSize = 11.sp)
                 }
             }
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                StatusChip(if (entry.inApp) "В приложении" else "Камера iPhone", if (entry.inApp) c.violet else c.info)
+                StatusChip(if (entry.inApp) stringResource(R.string.act_v_prilozhenii) else stringResource(R.string.act_kamera_iphone), if (entry.inApp) c.violet else c.info)
                 if (ttlLeft != null) {
                     StatusChip(
-                        if (expired) "истёк" else "ещё ${formatTtl(ttlLeft)}",
+                        if (expired) stringResource(R.string.act_istek) else stringResource(R.string.act_esche, formatTtl(ttlLeft)),
                         when {
                             expired -> c.danger
                             ttlLeft < 60 -> c.warning
@@ -197,7 +199,7 @@ private fun QrBlock(entry: ActivationItemView, now: Long) {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            if (expired) "Срок QR истёк — сейчас появится новый код." else entry.hint,
+            if (expired) stringResource(R.string.act_srok_qr_istek_seychas) else entry.hint,
             color = c.muted,
             fontSize = 12.sp,
             lineHeight = 17.sp,
@@ -214,10 +216,10 @@ private fun QrBlock(entry: ActivationItemView, now: Long) {
             contentAlignment = Alignment.Center,
         ) {
             if (qr != null) {
-                Image(qr, contentDescription = "QR-код активации ${entry.item.title}", Modifier.size(220.dp))
+                Image(qr, contentDescription = stringResource(R.string.act_qr_kod_aktivatsii, entry.item.title), Modifier.size(220.dp))
             } else {
                 Text(
-                    if (payload.isEmpty()) "QR ещё не сгенерирован." else "Не удалось построить QR. Скопируйте данные вручную.",
+                    if (payload.isEmpty()) stringResource(R.string.act_qr_esche_ne_sgenerirovan) else stringResource(R.string.act_ne_udalos_postroit_qr),
                     color = Color(0xFF475569),
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
@@ -238,9 +240,9 @@ private fun QrBlock(entry: ActivationItemView, now: Long) {
         Spacer(Modifier.height(8.dp))
         SecondaryButton(
             when {
-                copied -> "Скопировано"
-                entry.inApp -> "Скопировать данные QR"
-                else -> "Скопировать ссылку"
+                copied -> stringResource(R.string.w_skopirovano)
+                entry.inApp -> stringResource(R.string.act_skopirovat_dannye_qr)
+                else -> stringResource(R.string.wifi_skopirovat_ssylku)
             },
             onClick = {
                 copy(payload)

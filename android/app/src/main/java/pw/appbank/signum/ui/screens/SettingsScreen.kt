@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pw.appbank.signum.data.models.APP_BUILD
@@ -56,6 +57,8 @@ import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.ToggleRow
 import pw.appbank.signum.ui.theme.dynamicColorAvailable
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import com.appbank.signum.R
 
 /** Сколько нажатий на версию открывают меню разработчика — как на ПК. */
 private const val DEV_MENU_TAPS = 7
@@ -69,6 +72,7 @@ fun SettingsScreen(
     val full by vm.state.collectAsStateWithLifecycle()
     val s = full.settings
     val c = signumColors
+    val ctx = LocalContext.current
     LaunchedEffect(Unit) {
         vm.loadStoreRegion()
         // Размер кэша считаем в фоне: обход папок с IPA на главном потоке
@@ -94,21 +98,20 @@ fun SettingsScreen(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        PageHeader("Настройки", "Оформление, загрузки и обслуживание")
+        PageHeader(stringResource(R.string.about_nastroyki), stringResource(R.string.set_oformlenie_zagruzki_i_obsluzhivanie))
 
         Panel {
-            SectionTitle("Обучение")
+            SectionTitle(stringResource(R.string.set_obuchenie))
             Spacer(Modifier.height(6.dp))
             Text(
-                "Покажем, как пользоваться Signum: где найти нужное приложение и как поставить его " +
-                    "на iPhone. Ничего менять не придётся — просто пройдём по шагам.",
+                stringResource(R.string.set_pokazhem_kak_polzovatsya_signum),
                 color = c.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
             Spacer(Modifier.height(10.dp))
             SecondaryButton(
-                "Пройти заново",
+                stringResource(R.string.set_proyti_zanovo),
                 onClick = onReplayOnboarding,
                 icon = Icons.Outlined.School,
                 modifier = Modifier.fillMaxWidth(),
@@ -116,10 +119,10 @@ fun SettingsScreen(
         }
 
         Panel {
-            SectionTitle("Оформление")
+            SectionTitle(stringResource(R.string.set_oformlenie))
             Spacer(Modifier.height(10.dp))
             SegmentedControl(
-                options = listOf("light" to "Светлая", "dark" to "Тёмная", "system" to "Системная"),
+                options = listOf("light" to stringResource(R.string.set_svetlaya), "dark" to stringResource(R.string.set_temnaya), "system" to stringResource(R.string.set_sistemnaya)),
                 selected = s.theme,
                 onSelect = { vm.saveSettings(s.copy(theme = it)) },
             )
@@ -128,48 +131,48 @@ fun SettingsScreen(
             // переключатель не показываем — там всегда фирменные цвета.
             if (dynamicColorAvailable) {
                 ToggleRow(
-                    "Цвета обоев",
+                    stringResource(R.string.set_tsveta_oboev),
                     s.dynamicColor,
-                    hint = "Material You: акцент и фон подстраиваются под обои телефона. Выключено — фирменные цвета Signum.",
+                    hint = stringResource(R.string.set_material_you_aktsent_i),
                 ) { vm.saveSettings(s.copy(dynamicColor = it)) }
                 RowDivider()
             }
             ToggleRow(
-                "Упрощённое оформление",
+                stringResource(R.string.set_uproschennoe_oformlenie),
                 s.liteDesign,
-                hint = "Меньше анимаций и эффектов — быстрее на слабых телефонах. Перезапуск не нужен.",
+                hint = stringResource(R.string.set_menshe_animatsiy_i_effektov),
             ) { vm.saveSettings(s.copy(liteDesign = it)) }
             if (s.liteDesign) {
                 RowDivider()
                 ToggleRow(
-                    "Без анимаций",
+                    stringResource(R.string.set_bez_animatsiy),
                     s.liteReduceMotion,
-                    hint = "Экраны и окна открываются сразу, без плавных переходов.",
+                    hint = stringResource(R.string.set_ekrany_i_okna_otkryvayutsya),
                 ) { vm.saveSettings(s.copy(liteReduceMotion = it)) }
                 ToggleRow(
-                    "Статичные заглушки",
+                    stringResource(R.string.set_statichnye_zaglushki),
                     s.liteStaticLoaders,
-                    hint = "Серые блоки на время загрузки не мерцают.",
+                    hint = stringResource(R.string.set_serye_bloki_na_vremya),
                 ) { vm.saveSettings(s.copy(liteStaticLoaders = it)) }
                 ToggleRow(
-                    "Однотонный фон",
+                    stringResource(R.string.set_odnotonnyy_fon),
                     s.liteFlatBackgrounds,
-                    hint = "Ровный цвет вместо мягкого перехода.",
+                    hint = stringResource(R.string.set_rovnyy_tsvet_vmesto_myagkogo),
                 ) { vm.saveSettings(s.copy(liteFlatBackgrounds = it)) }
             }
         }
 
         Panel {
-            SectionTitle("Обновления Signum")
+            SectionTitle(stringResource(R.string.set_obnovleniya_signum))
             Spacer(Modifier.height(2.dp))
             ToggleRow(
-                "Автопроверка обновлений",
+                stringResource(R.string.set_avtoproverka_obnovleniy),
                 s.autoUpdate,
-                hint = "При запуске Signum сам узнает о новой версии и покажет баннер.",
+                hint = stringResource(R.string.set_pri_zapuske_signum_sam),
             ) { vm.saveSettings(s.copy(autoUpdate = it)) }
             Spacer(Modifier.height(6.dp))
             SecondaryButton(
-                "Проверить сейчас",
+                stringResource(R.string.set_proverit_seychas),
                 onClick = vm::checkUpdatesNow,
                 icon = Icons.Outlined.Refresh,
                 loading = full.otaChecking,
@@ -179,26 +182,24 @@ fun SettingsScreen(
         }
 
         Panel {
-            SectionTitle("Вход и загрузка приложений")
+            SectionTitle(stringResource(R.string.set_vhod_i_zagruzka_prilozheniy))
             Spacer(Modifier.height(6.dp))
             Text(
-                "Рекомендуем «Авто»: Signum сам выбирает безопасную схему входа. " +
-                    "«V6» принудительно включает профиль Apple Configurator — попробуйте его, " +
-                    "если не удаётся войти или загрузить приложение.",
+                stringResource(R.string.set_rekomenduem_avto_signum_sam),
                 color = c.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
             Spacer(Modifier.height(10.dp))
             SegmentedControl(
-                options = listOf("auto" to "Авто", "v6" to "V6"),
+                options = listOf("auto" to stringResource(R.string.set_avto), "v6" to "V6"),
                 selected = s.ipatoolEngine,
                 onSelect = { vm.saveSettings(s.copy(ipatoolEngine = it)) },
             )
             Spacer(Modifier.height(10.dp))
             RowDivider()
             Spacer(Modifier.height(8.dp))
-            Text("Движок", color = c.text, fontSize = 14.sp)
+            Text(stringResource(R.string.set_dvizhok), color = c.text, fontSize = 14.sp)
             Spacer(Modifier.height(4.dp))
             // Файл движка есть не в каждой сборке (его кладёт CI, в git его нет):
             // без него «нативный» всё равно работал бы на Kotlin.
@@ -206,14 +207,11 @@ fun SettingsScreen(
             Text(
                 when {
                     !nativeAvailable ->
-                        "В этой сборке нет нативного движка — всё работает на Kotlin-клиенте."
+                        stringResource(R.string.set_v_etoy_sborke_net)
                     s.storeEngine == "native" ->
-                        "ipatool-cpp (как на компьютере): вход, версии и загрузка идут через него. " +
-                            "Если он не справится, Signum сам повторит на Kotlin. Экспериментально — " +
-                            "после смены движка войдите в Apple ID заново."
+                        stringResource(R.string.set_ipatool_cpp_kak_na)
                     else ->
-                        "Kotlin — встроенный клиент Signum, проверен на телефонах. " +
-                            "ipatool (нативный) — тот же движок, что на компьютере, экспериментально."
+                        stringResource(R.string.set_kotlin_vstroennyy_klient_signum)
                 },
                 color = c.muted,
                 fontSize = 12.sp,
@@ -221,17 +219,16 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(8.dp))
             SegmentedControl(
-                options = listOf("kotlin" to "Kotlin", "native" to "ipatool (нативный)"),
+                options = listOf("kotlin" to "Kotlin", "native" to stringResource(R.string.set_ipatool_nativnyy)),
                 selected = if (nativeAvailable) s.storeEngine else "kotlin",
                 onSelect = { if (nativeAvailable) vm.saveSettings(s.copy(storeEngine = it)) },
             )
             Spacer(Modifier.height(8.dp))
             RowDivider()
             ToggleRow(
-                "Прокси для Apple",
+                stringResource(R.string.set_proksi_dlya_apple),
                 s.proxyEnabled,
-                hint = "Нужен там, где Apple недоступна напрямую. Работает и для загрузок — " +
-                    "VPN на весь телефон включать не требуется.",
+                hint = stringResource(R.string.set_nuzhen_tam_gde_apple),
             ) { vm.saveSettings(s.copy(proxyEnabled = it)) }
             if (s.proxyEnabled) {
                 Spacer(Modifier.height(8.dp))
@@ -244,8 +241,8 @@ fun SettingsScreen(
                 SettingsTextField(
                     value = s.proxyHost,
                     onCommit = { vm.saveSettings(vm.state.value.settings.copy(proxyHost = it.trim())) },
-                    label = "Адрес",
-                    placeholder = "например, 127.0.0.1",
+                    label = stringResource(R.string.set_adres),
+                    placeholder = stringResource(R.string.set_naprimer_127_0_0),
                     keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 )
                 Spacer(Modifier.height(6.dp))
@@ -254,7 +251,7 @@ fun SettingsScreen(
                     onCommit = { text ->
                         vm.saveSettings(vm.state.value.settings.copy(proxyPort = text.toIntOrNull() ?: 0))
                     },
-                    label = "Порт",
+                    label = stringResource(R.string.set_port),
                     keyboard = KeyboardOptions(keyboardType = KeyboardType.Number),
                     filter = { raw -> raw.filter { it.isDigit() }.take(5) },
                 )
@@ -262,20 +259,19 @@ fun SettingsScreen(
                 SettingsTextField(
                     value = s.proxyUser,
                     onCommit = { vm.saveSettings(vm.state.value.settings.copy(proxyUser = it.trim())) },
-                    label = "Логин (если нужен)",
+                    label = stringResource(R.string.set_login_esli_nuzhen),
                 )
                 Spacer(Modifier.height(6.dp))
                 SettingsTextField(
                     value = s.proxyPassword,
                     onCommit = { vm.saveSettings(vm.state.value.settings.copy(proxyPassword = it)) },
-                    label = "Пароль (если нужен)",
+                    label = stringResource(R.string.set_parol_esli_nuzhen),
                     visual = PasswordVisualTransformation(),
                     keyboard = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Логин и пароль заполняйте, только если прокси их требует. Для socks5 обычно " +
-                        "хватает адреса и порта. Применяется сразу.",
+                    stringResource(R.string.set_login_i_parol_zapolnyayte),
                     color = c.muted,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
@@ -284,13 +280,13 @@ fun SettingsScreen(
         }
 
         Panel {
-            SectionTitle("Страна магазина")
+            SectionTitle(stringResource(R.string.set_strana_magazina))
             Spacer(Modifier.height(6.dp))
             Text(
                 when {
-                    full.regionBusy -> "Проверяем…"
-                    full.regionName.isNotBlank() -> "Сейчас: ${full.regionName}"
-                    else -> "Войдите в Apple ID, чтобы увидеть страну"
+                    full.regionBusy -> stringResource(R.string.set_proveryaem)
+                    full.regionName.isNotBlank() -> stringResource(R.string.set_seychas, full.regionName)
+                    else -> stringResource(R.string.set_voydite_v_apple_id)
                 },
                 color = c.muted,
                 fontSize = 13.sp,
@@ -301,7 +297,7 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Меняйте страну, только если приложение не продаётся в вашей. Если на счету Apple ID есть деньги, сменить не получится.",
+                stringResource(R.string.set_menyayte_stranu_tolko_esli),
                 color = c.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
@@ -309,7 +305,7 @@ fun SettingsScreen(
             if (full.regionPendingRestore) {
                 Spacer(Modifier.height(8.dp))
                 SecondaryButton(
-                    "Вернуть мою страну",
+                    stringResource(R.string.set_vernut_moyu_stranu),
                     onClick = { vm.restoreStoreRegion() },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -320,20 +316,20 @@ fun SettingsScreen(
             var regionsOpen by rememberSaveable { mutableStateOf(false) }
             SelectField(
                 value = currentRegion?.name.orEmpty(),
-                placeholder = "Выбрать другую страну",
-                hint = if (currentRegion != null) "сейчас" else null,
+                placeholder = stringResource(R.string.set_vybrat_druguyu_stranu),
+                hint = if (currentRegion != null) stringResource(R.string.set_seychas_2) else null,
                 enabled = !full.regionBusy,
                 onClick = { regionsOpen = true },
             )
             if (regionsOpen) {
                 PickerDialog(
-                    title = "Страна магазина",
-                    searchPlaceholder = "Найти страну…",
+                    title = stringResource(R.string.set_strana_magazina),
+                    searchPlaceholder = stringResource(R.string.set_nayti_stranu),
                     options = regions.map {
                         PickerOption(
                             it.code,
                             it.name,
-                            if (it.code == currentRegion?.code) "сейчас" else null,
+                            if (it.code == currentRegion?.code) stringResource(R.string.set_seychas_2) else null,
                         )
                     },
                     selected = currentRegion?.code,
@@ -347,12 +343,12 @@ fun SettingsScreen(
         }
 
         Panel {
-            SectionTitle("Папка для скачанных файлов")
+            SectionTitle(stringResource(R.string.set_papka_dlya_skachannyh_faylov))
             Spacer(Modifier.height(6.dp))
             Text(
                 if (folderLabel.isBlank()) {
-                    if (vm.engine.settings.canExportToDownloads()) "Downloads/Signum — папка по умолчанию."
-                    else "Выберите папку, чтобы сохранять IPA в файловый менеджер."
+                    if (vm.engine.settings.canExportToDownloads()) stringResource(R.string.set_downloads_signum_papka_po)
+                    else stringResource(R.string.set_vyberite_papku_chtoby_sohranyat)
                 } else {
                     folderLabel
                 },
@@ -362,7 +358,7 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(8.dp))
             SecondaryButton(
-                if (folderLabel.isBlank()) "Выбрать папку" else "Другая папка",
+                if (folderLabel.isBlank()) stringResource(R.string.set_vybrat_papku) else stringResource(R.string.set_drugaya_papka),
                 onClick = { folderPicker.launch(null) },
                 icon = Icons.Outlined.FolderOpen,
                 modifier = Modifier.fillMaxWidth(),
@@ -370,25 +366,25 @@ fun SettingsScreen(
         }
 
         Panel {
-            SectionTitle("Обслуживание")
+            SectionTitle(stringResource(R.string.set_obsluzhivanie))
             Spacer(Modifier.height(6.dp))
-            Text("Временные файлы", color = c.muted, fontSize = 12.sp)
+            Text(stringResource(R.string.set_vremennye_fayly), color = c.muted, fontSize = 12.sp)
             Text(
-                if (full.cacheBytes < 0) "Считаем…" else formatBytes(full.cacheBytes),
+                if (full.cacheBytes < 0) stringResource(R.string.set_schitaem) else formatBytes(full.cacheBytes),
                 color = c.text,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "Скачанные и подготовленные IPA. Файлы дел, которые сейчас в очереди, не удаляются.",
+                stringResource(R.string.set_skachannye_i_podgotovlennye_ipa),
                 color = c.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
             Spacer(Modifier.height(8.dp))
             SecondaryButton(
-                "Очистить",
+                stringResource(R.string.inst_ochistit),
                 onClick = vm::clearCacheNow,
                 icon = Icons.Outlined.CleaningServices,
                 enabled = full.cacheBytes != 0L,
@@ -397,31 +393,29 @@ fun SettingsScreen(
         }
 
         Panel {
-            SectionTitle("Запись для поддержки")
+            SectionTitle(stringResource(R.string.set_zapis_dlya_podderzhki))
             Spacer(Modifier.height(2.dp))
             ToggleRow(
-                "Отправлять журнал работы",
+                stringResource(R.string.set_otpravlyat_zhurnal_raboty),
                 full.diagAuto,
-                hint = "Запись идёт всё время работы Signum и уходит разработчику, когда вы её закрываете — " +
-                    "по ней находят ошибки, которые иначе видны только у вас. Личное вырезается до отправки: " +
-                    "Apple ID, имя, пароли, коды из SMS и токены.",
+                hint = stringResource(R.string.set_zapis_idet_vse_vremya),
             ) { vm.setDiagAuto(it) }
             ToggleRow(
-                "Записывать прямо сейчас",
+                stringResource(R.string.set_zapisyvat_pryamo_seychas),
                 full.diagRecording,
-                hint = "Включите, повторите проблему и отправьте отчёт.",
+                hint = stringResource(R.string.set_vklyuchite_povtorite_problemu_i),
             ) { vm.setDiagRecording(it) }
             if (full.diagRecording || full.diagMessage.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 PrimaryButton(
-                    "Отправить отчёт",
+                    stringResource(R.string.set_otpravit_otchet),
                     onClick = vm::sendDiagReport,
                     loading = full.diagBusy,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
                 SecondaryButton(
-                    "Очистить запись",
+                    stringResource(R.string.set_ochistit_zapis),
                     onClick = vm::clearDiagLog,
                     enabled = !full.diagBusy,
                     modifier = Modifier.fillMaxWidth(),
@@ -433,8 +427,8 @@ fun SettingsScreen(
         Panel {
             NavRow(
                 icon = Icons.Outlined.Info,
-                title = "О приложении",
-                subtitle = "Telegram-канал, сайт и библиотеки",
+                title = stringResource(R.string.set_o_prilozhenii),
+                subtitle = stringResource(R.string.set_telegram_kanal_sayt_i),
                 onClick = onOpenAbout,
             )
             RowDivider()
@@ -455,9 +449,9 @@ fun SettingsScreen(
                             left <= 0 -> {
                                 devUnlocked = true
                                 vm.engine.settings.setDevMenuUnlocked(true)
-                                devNote = "Меню разработчика открыто."
+                                devNote = ctx.getString(R.string.set_menyu_razrabotchika_otkryto)
                             }
-                            left <= 3 -> devNote = "Ещё $left — и откроется меню разработчика."
+                            left <= 3 -> devNote = ctx.getString(R.string.set_esche_i_otkroetsya_menyu, left)
                         }
                     }
                     .padding(vertical = 8.dp),
@@ -467,18 +461,18 @@ fun SettingsScreen(
 
         if (devUnlocked || s.detailedErrors) {
             Panel {
-                SectionTitle("Меню разработчика")
+                SectionTitle(stringResource(R.string.set_menyu_razrabotchika))
                 Spacer(Modifier.height(8.dp))
                 Notice(
-                    title = "Для диагностики",
-                    text = "Подробные ошибки показывают служебные данные. Включайте, только если об этом попросила поддержка.",
+                    title = stringResource(R.string.set_dlya_diagnostiki),
+                    text = stringResource(R.string.set_podrobnye_oshibki_pokazyvayut_sluzhebnye),
                     tone = NoticeTone.Warning,
                 )
                 Spacer(Modifier.height(4.dp))
-                ToggleRow("Подробные ошибки", s.detailedErrors) { vm.saveSettings(s.copy(detailedErrors = it)) }
+                ToggleRow(stringResource(R.string.set_podrobnye_oshibki), s.detailedErrors) { vm.saveSettings(s.copy(detailedErrors = it)) }
                 Spacer(Modifier.height(4.dp))
                 SecondaryButton(
-                    "Скрыть меню разработчика",
+                    stringResource(R.string.set_skryt_menyu_razrabotchika),
                     onClick = {
                         if (s.detailedErrors) vm.saveSettings(s.copy(detailedErrors = false))
                         vm.engine.settings.setDevMenuUnlocked(false)
@@ -493,9 +487,13 @@ fun SettingsScreen(
     }
 }
 
+@Composable
 private fun formatBytes(n: Long): String = when {
-    n < 1024 -> "$n Б"
-    n < 1024 * 1024 -> "${n / 1024} КБ"
-    n < 1024L * 1024 * 1024 -> "${n / (1024 * 1024)} МБ"
-    else -> String.format(java.util.Locale.forLanguageTag("ru"), "%.1f ГБ", n / (1024.0 * 1024 * 1024))
+    n < 1024 -> stringResource(R.string.size_bytes, n)
+    n < 1024 * 1024 -> stringResource(R.string.size_kb, n / 1024)
+    n < 1024L * 1024 * 1024 -> stringResource(R.string.size_mb, n / (1024 * 1024))
+    else -> stringResource(
+        R.string.size_gb,
+        String.format(java.util.Locale.forLanguageTag("ru"), "%.1f", n / (1024.0 * 1024 * 1024)),
+    )
 }

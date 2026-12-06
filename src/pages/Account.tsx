@@ -498,7 +498,15 @@ export default function Account() {
     });
   }, []);
 
-  const applyHistoryResult = useCallback((result: PurchaseHistoryResult, opts?: { forceRefresh?: boolean; silent?: boolean }) => {
+  // Плашка «может быть устаревшей» держится, пока список из кэша не обновлён
+  // целиком. Догрузка страниц («Загрузить ещё», «Загрузить всё») дописывает
+  // хвост к старым строкам — это не обновление, поэтому признак кэша и время
+  // первой страницы сохраняются.
+  const historyFromCacheRef = useRef(historyFromCache);
+  historyFromCacheRef.current = historyFromCache;
+  const historyFetchedAtRef = useRef(historyFetchedAt);
+  historyFetchedAtRef.current = historyFetchedAt;
+  const applyHistoryResult = useCallback((result: PurchaseHistoryResult, opts?: { forceRefresh?: boolean; silent?: boolean; append?: boolean }) => {
     const resultEmail = (result.email || "").trim().toLocaleLowerCase();
     const currentEmail = activeEmail.trim().toLocaleLowerCase();
                                                                                   
@@ -512,8 +520,17 @@ export default function Account() {
     setHistoryNeeds2fa(false);
     setHistory2fa("");
     setHistoryItems(apps);
-    setHistoryFetchedAt(result.cachedAtUnix ?? Math.floor(Date.now() / 1000));
-    setHistoryFromCache(!!result.fromCache);
+    const resultFetchedAt = result.cachedAtUnix ?? Math.floor(Date.now() / 1000);
+    const keepStale = !!opts?.append && historyFromCacheRef.current;
+    const nextFromCache = keepStale || !!result.fromCache;
+    const prevFetchedAt = historyFetchedAtRef.current;
+    const nextFetchedAt = keepStale && prevFetchedAt != null
+      ? Math.min(prevFetchedAt, resultFetchedAt)
+      : resultFetchedAt;
+    historyFromCacheRef.current = nextFromCache;
+    historyFetchedAtRef.current = nextFetchedAt;
+    setHistoryFetchedAt(nextFetchedAt);
+    setHistoryFromCache(nextFromCache);
     setHistorySource(result.source ?? "reportproblem");
     setHistoryLoaded(true);
     setHistoryError("");
@@ -527,7 +544,7 @@ export default function Account() {
     } else if (backendMsg) {
       setHistoryMessage(backendMsg);
       setMessage(backendMsg);
-    } else if (result.fromCache) {
+    } else if (nextFromCache) {
                                                                  
       setHistoryMessage("");
       setMessage("");
@@ -594,7 +611,10 @@ export default function Account() {
         });
         return;
       }
-      applyHistoryResult(result, { forceRefresh: forceRefresh && !loadMore });
+      applyHistoryResult(result, {
+        forceRefresh: forceRefresh && !loadMore,
+        append: loadMore || !!opts?.loadAll,
+      });
       void load();
     } catch (e) {
       const msg = errorMessage(e);

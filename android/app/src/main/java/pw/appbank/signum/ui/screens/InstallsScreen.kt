@@ -71,6 +71,8 @@ import pw.appbank.signum.ui.theme.signumColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.ui.res.stringResource
+import com.appbank.signum.R
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -109,11 +111,11 @@ fun InstallsScreen(vm: SignumViewModel) {
     ) {
         item {
             PageHeader(
-                "Установки",
+                stringResource(R.string.inst_ustanovki),
                 when {
-                    active > 0 -> "В работе и в очереди: $active"
-                    updates.isNotEmpty() -> "Можно обновить приложений: ${updates.size}"
-                    else -> "Очередь загрузок и установок"
+                    active > 0 -> stringResource(R.string.inst_v_rabote_i_v, active)
+                    updates.isNotEmpty() -> stringResource(R.string.inst_mozhno_obnovit_prilozheniy, updates.size)
+                    else -> stringResource(R.string.inst_ochered_zagruzok_i_ustanovok)
                 },
             )
         }
@@ -121,12 +123,12 @@ fun InstallsScreen(vm: SignumViewModel) {
         if (paused) {
             item {
                 Notice(
-                    title = "Очередь на паузе",
-                    text = "Текущая операция завершится, остальные будут ждать нажатия «Продолжить очередь».",
+                    title = stringResource(R.string.inst_ochered_na_pauze),
+                    text = stringResource(R.string.inst_tekuschaya_operatsiya_zavershitsya_ostalnye),
                     tone = NoticeTone.Warning,
                 ) {
                     SecondaryButton(
-                        "Продолжить очередь",
+                        stringResource(R.string.inst_prodolzhit_ochered),
                         onClick = { queue.setPaused(false) },
                         icon = Icons.Outlined.PlayArrow,
                         modifier = Modifier.fillMaxWidth(),
@@ -139,9 +141,9 @@ fun InstallsScreen(vm: SignumViewModel) {
         // в очередь тут же появляется ниже, без перехода между экранами.
         if (updates.isNotEmpty()) {
             item {
-                SectionHeader("Доступны обновления · ${updates.size}") {
+                SectionHeader(stringResource(R.string.inst_dostupny_obnovleniya, updates.size)) {
                     TextAction(
-                        if (s.bulkBusy) "Ставим…" else "Обновить всё",
+                        if (s.bulkBusy) stringResource(R.string.inst_stavim) else stringResource(R.string.inst_obnovit_vse),
                         onClick = { vm.queueAllUpdates {} },
                         enabled = !s.bulkBusy,
                     )
@@ -164,7 +166,7 @@ fun InstallsScreen(vm: SignumViewModel) {
                             Spacer(Modifier.height(2.dp))
                             Text("${have.version} → ${app.version}", color = c.muted, fontSize = 12.sp)
                         }
-                        TextAction("Обновить", onClick = { vm.queueUpdate(app) {} }, enabled = !s.bulkBusy)
+                        TextAction(stringResource(R.string.dev_obnovit), onClick = { vm.queueUpdate(app) {} }, enabled = !s.bulkBusy)
                     }
                 }
             }
@@ -174,19 +176,18 @@ fun InstallsScreen(vm: SignumViewModel) {
             item {
                 EmptyState(
                     icon = Icons.Outlined.InstallMobile,
-                    title = "Очередь пуста",
-                    text = "Установки из каталога, истории покупок и своего файла появятся здесь. " +
-                        "Можно свернуть Signum — работа продолжится в фоне.",
+                    title = stringResource(R.string.inst_ochered_pusta),
+                    text = stringResource(R.string.inst_ustanovki_iz_kataloga_istorii),
                 )
             }
         } else {
             item {
                 FilterPills(
                     options = listOf(
-                        Triple("all", "Все", null),
-                        Triple("active", "Активные", active),
-                        Triple("failed", "Ошибки", failed),
-                        Triple("done", "Завершённые", finished),
+                        Triple("all", stringResource(R.string.dev_vse), null),
+                        Triple("active", stringResource(R.string.inst_aktivnye), active),
+                        Triple("failed", stringResource(R.string.inst_oshibki), failed),
+                        Triple("done", stringResource(R.string.inst_zavershennye), finished),
                     ),
                     selected = filter,
                     onSelect = { filter = it },
@@ -203,25 +204,25 @@ fun InstallsScreen(vm: SignumViewModel) {
                 ) {
                     if (active > 0 || paused) {
                         TextAction(
-                            if (paused) "Продолжить" else "Пауза после текущей",
+                            if (paused) stringResource(R.string.inst_prodolzhit) else stringResource(R.string.inst_pauza_posle_tekuschey),
                             onClick = { queue.setPaused(!paused) },
                         )
                     }
                     if (pendingCount > 0) {
-                        TextAction("Отменить ожидающие", onClick = queue::cancelPending, color = c.danger)
+                        TextAction(stringResource(R.string.inst_otmenit_ozhidayuschie), onClick = queue::cancelPending, color = c.danger)
                     }
                     if (failed > 0) {
-                        TextAction("Повторить ошибки", onClick = { queue.retryFailed() })
+                        TextAction(stringResource(R.string.inst_povtorit_oshibki), onClick = { queue.retryFailed() })
                     }
                     if (failed + finished > 0) {
-                        TextAction("Очистить завершённые", onClick = queue::clearFinished, color = c.muted)
+                        TextAction(stringResource(R.string.inst_ochistit_zavershennye), onClick = queue::clearFinished, color = c.muted)
                     }
                 }
             }
             if (visibleJobs.isEmpty()) {
                 item(key = "filter-empty") {
                     Text(
-                        "Для этого фильтра задач нет.",
+                        stringResource(R.string.inst_dlya_etogo_filtra_zadach),
                         color = c.muted,
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
@@ -248,8 +249,8 @@ fun InstallsScreen(vm: SignumViewModel) {
 
         if (history.isNotEmpty()) {
             item {
-                SectionHeader("История действий") {
-                    TextAction("Очистить", onClick = queue::clearHistory, color = c.muted)
+                SectionHeader(stringResource(R.string.inst_istoriya_deystviy)) {
+                    TextAction(stringResource(R.string.inst_ochistit), onClick = queue::clearHistory, color = c.muted)
                 }
             }
             item {
@@ -332,19 +333,19 @@ private fun JobCard(
             }
             if (queued) {
                 IconButton(onClick = { onMove(-1) }, enabled = position > 0) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Выше", tint = if (position > 0) c.text else c.muted.copy(0.4f))
+                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = stringResource(R.string.inst_vyshe), tint = if (position > 0) c.text else c.muted.copy(0.4f))
                 }
                 IconButton(onClick = { onMove(1) }, enabled = position in 0 until lastPosition) {
                     Icon(
                         Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = "Ниже",
+                        contentDescription = stringResource(R.string.inst_nizhe),
                         tint = if (position in 0 until lastPosition) c.text else c.muted.copy(0.4f),
                     )
                 }
             }
             if (canStop) {
                 IconButton(onClick = onCancel) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Отменить", tint = c.muted)
+                    Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.inst_otmenit), tint = c.muted)
                 }
             }
         }
@@ -367,7 +368,7 @@ private fun JobCard(
         } else if (queued) {
             Spacer(Modifier.height(8.dp))
             Text(
-                if (position == 0) "Следующее · ${job.message}" else job.message,
+                if (position == 0) stringResource(R.string.inst_sleduyuschee, job.message) else job.message,
                 color = c.muted,
                 fontSize = 12.sp,
             )
@@ -395,10 +396,10 @@ private fun JobCard(
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (job.retryable) {
-                    TextAction("Повторить", onClick = onRetry)
+                    TextAction(stringResource(R.string.inst_povtorit), onClick = onRetry)
                 }
                 if (job.error != null) {
-                    TextAction("Копировать", onClick = onCopy, color = c.muted)
+                    TextAction(stringResource(R.string.inst_kopirovat), onClick = onCopy, color = c.muted)
                 }
             }
         }
@@ -429,36 +430,39 @@ private fun timeLabel(ms: Long): String {
     return SimpleDateFormat(pattern, Locale.forLanguageTag("ru")).format(Date(ms))
 }
 
+@Composable
 private fun historyStatus(status: String, kind: String): String = when (status) {
-    "done" -> if (kind == JobKind.export.name) "сохранено" else "готово"
-    "failed" -> "ошибка"
-    else -> "отменено"
+    "done" -> if (kind == JobKind.export.name) stringResource(R.string.inst_sohraneno) else stringResource(R.string.inst_gotovo)
+    "failed" -> stringResource(R.string.inst_oshibka)
+    else -> stringResource(R.string.inst_otmeneno)
 }
 
+@Composable
 private fun errorHint(message: String): String {
     val value = message.lowercase()
     val next = when {
-        "iphone" in value || "устройств" in value || "подключ" in value -> "Разблокируйте iPhone, проверьте кабель и нажмите «Доверять»."
-        "apple id" in value || "сесс" in value || "войдите" in value || "2fa" in value -> "Откройте «Аккаунт», обновите вход и повторите задачу."
-        "мест" in value || "space" in value || "disk" in value -> "Освободите место на телефоне или iPhone и повторите."
-        "сеть" in value || "network" in value || "timeout" in value || "интернет" in value -> "Проверьте интернет и повторите задачу."
-        "верси" in value || "ios" in value || "совместим" in value -> "Проверьте минимальную версию iOS приложения."
-        else -> "Повторите задачу. Если ошибка останется, скопируйте её текст для поддержки."
+        "iphone" in value || "устройств" in value || "подключ" in value -> stringResource(R.string.inst_razblokiruyte_iphone_proverte_kabel)
+        "apple id" in value || "сесс" in value || "войдите" in value || "2fa" in value -> stringResource(R.string.inst_otkroyte_akkaunt_obnovite_vhod)
+        "мест" in value || "space" in value || "disk" in value -> stringResource(R.string.inst_osvobodite_mesto_na_telefone)
+        "сеть" in value || "network" in value || "timeout" in value || "интернет" in value -> stringResource(R.string.inst_proverte_internet_i_povtorite)
+        "верси" in value || "ios" in value || "совместим" in value -> stringResource(R.string.inst_proverte_minimalnuyu_versiyu_ios)
+        else -> stringResource(R.string.inst_povtorite_zadachu_esli_oshibka)
     }
-    return "Что сделать: $next"
+    return stringResource(R.string.inst_chto_sdelat, next)
 }
 
+@Composable
 private fun statusLabel(status: JobStatus, kind: JobKind): String {
     val export = kind == JobKind.export
     return when (status) {
-        JobStatus.queued -> "В очереди"
+        JobStatus.queued -> stringResource(R.string.inst_v_ocheredi)
         JobStatus.running -> when (kind) {
-            JobKind.export -> "Загрузка"
-            JobKind.sign -> "Подпись"
-            JobKind.install -> "Установка"
+            JobKind.export -> stringResource(R.string.inst_zagruzka)
+            JobKind.sign -> stringResource(R.string.inst_podpis)
+            JobKind.install -> stringResource(R.string.inst_ustanovka)
         }
-        JobStatus.done -> if (export) "Сохранено" else "Установлено"
-        JobStatus.failed -> "Ошибка"
-        JobStatus.cancelled -> "Отменено"
+        JobStatus.done -> if (export) stringResource(R.string.inst_sohraneno_2) else stringResource(R.string.inst_ustanovleno)
+        JobStatus.failed -> stringResource(R.string.inst_oshibka_2)
+        JobStatus.cancelled -> stringResource(R.string.inst_otmeneno_2)
     }
 }

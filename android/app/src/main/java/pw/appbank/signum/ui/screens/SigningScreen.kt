@@ -49,6 +49,8 @@ import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.signumColors
 import java.io.File
+import androidx.compose.ui.res.stringResource
+import com.appbank.signum.R
 
 @Composable
 fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
@@ -78,7 +80,7 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        PageHeader("Свой файл", "Установка IPA-файла на iPhone по кабелю")
+        PageHeader(stringResource(R.string.sign_svoy_fayl), stringResource(R.string.sign_ustanovka_ipa_fayla_na))
 
         Panel {
             if (file == null || meta == null) {
@@ -93,16 +95,16 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                         Icon(Icons.Outlined.Description, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(28.dp))
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text("Файл не выбран", color = c.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(stringResource(R.string.sign_fayl_ne_vybran), color = c.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Выберите .ipa из «Загрузок», облака или мессенджера.",
+                        stringResource(R.string.sign_vyberite_ipa_iz_zagruzok),
                         color = c.muted,
                         fontSize = 13.sp,
                     )
                     Spacer(Modifier.height(14.dp))
                     PrimaryButton(
-                        if (s.signBusy) "Копируем…" else "Выбрать файл",
+                        if (s.signBusy) stringResource(R.string.sign_kopiruem) else stringResource(R.string.sign_vybrat_fayl),
                         onClick = { picker.launch(arrayOf("application/octet-stream", "application/x-itunes-ipa", "*/*")) },
                         loading = s.signBusy,
                         icon = Icons.Outlined.FolderOpen,
@@ -130,16 +132,16 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                         Text(meta.name, color = c.text, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(file.name.substringAfter('-'), color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    TextAction("Убрать", onClick = vm::clearPickedIpa, color = c.muted)
+                    TextAction(stringResource(R.string.sign_ubrat), onClick = vm::clearPickedIpa, color = c.muted)
                 }
                 Spacer(Modifier.height(10.dp))
                 InfoRow("Bundle ID", meta.bundleId)
-                meta.version?.let { InfoRow("Версия", it) }
-                meta.minIos?.let { InfoRow("Минимальная iOS", it) }
-                InfoRow("Размер", formatSize(fileSize))
+                meta.version?.let { InfoRow(stringResource(R.string.sign_versiya), it) }
+                meta.minIos?.let { InfoRow(stringResource(R.string.sign_minimalnaya_ios), it) }
+                InfoRow(stringResource(R.string.sign_razmer), formatSize(fileSize))
                 Spacer(Modifier.height(12.dp))
                 PrimaryButton(
-                    "Установить на iPhone",
+                    stringResource(R.string.sign_ustanovit_na_iphone),
                     onClick = {
                         vm.queueLocal(s.signPath, sign = false, install = true)
                         goInstalls()
@@ -150,7 +152,7 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                 )
                 Spacer(Modifier.height(8.dp))
                 SecondaryButton(
-                    "Выбрать другой файл",
+                    stringResource(R.string.sign_vybrat_drugoy_fayl),
                     onClick = { picker.launch(arrayOf("application/octet-stream", "application/x-itunes-ipa", "*/*")) },
                     loading = s.signBusy,
                     modifier = Modifier.fillMaxWidth(),
@@ -161,29 +163,29 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
 
         if (tooOld) {
             Notice(
-                title = "Приложению нужна iOS ${meta?.minIos} или новее",
-                text = "На подключённом iPhone iOS $deviceIos — установка, скорее всего, завершится ошибкой.",
+                title = stringResource(R.string.sign_prilozheniyu_nuzhna_ios_ili, meta?.minIos.orEmpty()),
+                text = stringResource(R.string.sign_na_podklyuchennom_iphone_ios, deviceIos.orEmpty()),
                 tone = NoticeTone.Warning,
             )
         }
         if (s.selectedDevice == null) {
             Notice(
-                title = "iPhone не подключён",
-                text = "Файл можно выбрать заранее. Перед установкой подключите iPhone кабелем на вкладке «iPhone».",
+                title = stringResource(R.string.sign_iphone_ne_podklyuchen),
+                text = stringResource(R.string.sign_fayl_mozhno_vybrat_zaranee),
             )
         }
         Notice(
-            title = "Только уже подписанные файлы",
-            text = "Android ставит IPA как есть: из App Store (через Signum), подписанные сертификатом разработчика " +
-                "или подготовленные на компьютере. Переподпись и настройки IPA (имя, bundle id, мин. iOS) " +
-                "доступны в Signum для компьютера.",
+            title = stringResource(R.string.sign_tolko_uzhe_podpisannye_fayly),
+            text = stringResource(R.string.sign_android_stavit_ipa_kak),
         )
     }
 }
 
+@Composable
 private fun formatSize(bytes: Long): String = when {
-    bytes < 1024 -> "$bytes Б"
-    bytes < 1024 * 1024 -> "${bytes / 1024} КБ"
-    bytes < 1024L * 1024 * 1024 -> String.format(java.util.Locale.ROOT, "%.1f МБ", bytes / 1048576.0)
-    else -> String.format(java.util.Locale.ROOT, "%.2f ГБ", bytes / 1073741824.0)
+    bytes < 1024 -> stringResource(R.string.size_bytes, bytes)
+    bytes < 1024 * 1024 -> stringResource(R.string.size_kb, bytes / 1024)
+    bytes < 1024L * 1024 * 1024 ->
+        stringResource(R.string.size_mb, String.format(java.util.Locale.ROOT, "%.1f", bytes / 1048576.0))
+    else -> stringResource(R.string.size_gb, String.format(java.util.Locale.ROOT, "%.2f", bytes / 1073741824.0))
 }
