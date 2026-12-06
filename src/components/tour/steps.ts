@@ -197,6 +197,17 @@ export const STEPS: TourStep[] = [
     },
   },
   {
+    anchor: "account-switch",
+    eyebrow: "Несколько Apple ID",
+    title: "Выберите аккаунт",
+    text: "Установка, история покупок и выбор версий идут с активного Apple ID. Если приложение куплено на другом — нажмите «Сделать активным» у нужного аккаунта.",
+    prefer: "right",
+    state: ({ navigate, signal }) => {
+      navigate("/account");
+      signal("account-2fa");
+    },
+  },
+  {
     anchor: "account-history",
     eyebrow: "История покупок",
     title: "Не помните название?",

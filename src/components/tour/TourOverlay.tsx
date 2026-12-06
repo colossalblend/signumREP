@@ -292,8 +292,15 @@ export default function TourOverlay({ onClose, startAt = 0 }: { onClose: () => v
   // Position the card once its height is known, and keep both in step with
   // window resizes — the app window is freely resizable.
   useEffect(() => {
-    const h = coachRef.current?.offsetHeight ?? 210;
-    setPlace(box ? coachPlacement(box, STEPS[index].prefer, h) : centerPlacement(h));
+    const place = () => {
+      const h = coachRef.current?.offsetHeight ?? 210;
+      setPlace(box ? coachPlacement(box, STEPS[index].prefer, h) : centerPlacement(h));
+    };
+    place();
+    // Рамка при ресайзе обновляется слежением ниже, а карточка без рамки
+    // (подсвечивать нечего) иначе оставалась бы на старом месте.
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
   }, [box, index]);
 
   // Фокус на «Далее»: Enter и пробел сразу листают дальше, а экранный диктор
@@ -307,6 +314,10 @@ export default function TourOverlay({ onClose, startAt = 0 }: { onClose: () => v
     // Продолжение с середины: без анимации перехода, сразу нужное состояние.
     void go(first, first > 0 ? -1 : 1);
     return () => {
+      // Незавершённая анимация шага иначе доиграла бы после закрытия и
+      // перевела бы окно на другую страницу. doneRef не трогаем: StrictMode
+      // монтирует эффект повторно, и обучение должно запуститься снова.
+      abortAll();
       setTourActive(false);
       sendTourSignal("");
     };
