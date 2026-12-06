@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowUpRight, Globe, Send } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import signumIcon from "../../assets/signum-icon.png";
+import { SignumLogo } from "../components/SignumLogo";
 import { command, errorMessage } from "../lib/tauri";
 import type { AppVersionInfo } from "../types";
 
@@ -74,7 +74,7 @@ export default function About() {
       </button>
 
       <header className="mt-5 flex items-center gap-5">
-        <img src={signumIcon} alt="" draggable={false} className="h-[72px] w-[72px] rounded-[20px] object-cover shadow-glow" />
+        <SignumLogo alt="" className="h-[72px] w-[72px] rounded-[20px] shadow-glow" />
         <div className="min-w-0">
           <h1 className="page-title">Signum</h1>
           <p className="mt-1 text-sm text-slate-500">

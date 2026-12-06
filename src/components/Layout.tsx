@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import signumIcon from "../../assets/signum-icon.png";
+import { SignumLogo } from "./SignumLogo";
 import { applyAppearance } from "../lib/appearance";
 import { command, setDetailedErrors } from "../lib/tauri";
 import type { AppSettings, AppVersionInfo } from "../types";
@@ -169,7 +169,7 @@ export default function Layout() {
       <aside ref={asideRef} className="app-sidebar relative z-20 flex w-[236px] shrink-0 flex-col px-4 pb-4">
         <span ref={indicatorRef} className="nav-indicator" aria-hidden />
         <DragRegion className="app-brand flex h-[76px] w-full cursor-grab items-center gap-3 px-2 pt-0 active:cursor-grabbing is-mac:pt-7">
-          <img src={signumIcon} alt="Signum" draggable={false} className="pointer-events-none h-10 w-10 rounded-xl object-cover shadow-glow" />
+          <SignumLogo className="pointer-events-none h-10 w-10 rounded-xl shadow-glow" />
           <div className="pointer-events-none">
             <div className="font-bold tracking-tight text-theme">Signum</div>
             <div className="text-[10px] font-medium text-muted">{appVersion}</div>

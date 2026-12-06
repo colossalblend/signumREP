@@ -1411,3 +1411,13 @@ html.light .setup-error { color: #be123c; background: #fff1f2; }
   content-visibility: auto;
   contain-intrinsic-size: auto 264px;
 }
+
+/* Иконка Signum в цвет акцента (src/components/SignumLogo.tsx). Без
+   выбранного акцента --logo-* не заданы: градиент недействителен и слой
+   прозрачен, видна исходная картинка. */
+.signum-logo__img {
+  opacity: calc(1 - var(--logo-on, 0));
+}
+.signum-logo__tint {
+  background: linear-gradient(135deg, rgb(var(--logo-from)) 0%, rgb(var(--logo-mid)) 50%, rgb(var(--logo-to)) 100%);
+}

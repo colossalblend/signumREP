@@ -98,6 +98,25 @@ export function accentVars(design: Design, resolved: ResolvedTheme, accent: stri
   return vars;
 }
 
+const LOGO_VAR_NAMES = ["--logo-on", "--logo-from", "--logo-mid", "--logo-to"];
+
+/**
+ * Иконка Signum в цвет выбранного акцента (SignumLogo). Без акцента — пусто:
+ * остаётся исходная картинка. Оттенки берём из deriveAccent напрямую, а не из
+ * --brand-*, которые Windows 11 переназначает на заливки своей темы.
+ */
+function logoVars(accent: string | null | undefined): Record<string, string> {
+  const hex = normalizeHex(accent);
+  if (!hex) return {};
+  const derived = deriveAccent(hex).vars;
+  return {
+    "--logo-on": "1",
+    "--logo-from": derived["--brand-400"],
+    "--logo-mid": derived["--brand-500"],
+    "--logo-to": derived["--brand-600"],
+  };
+}
+
 export function applyAppearance(settings: AppearanceSettings) {
   currentSettings = settings;
   const resolved = resolveTheme(settings.theme);
@@ -119,8 +138,8 @@ export function applyAppearance(settings: AppearanceSettings) {
   root.style.colorScheme = resolved;
   updateThemeColor(resolved, design);
 
-  const vars = accentVars(design, resolved, settings.accent);
-  for (const name of ACCENT_VAR_NAMES) {
+  const vars = { ...accentVars(design, resolved, settings.accent), ...logoVars(settings.accent) };
+  for (const name of [...ACCENT_VAR_NAMES, ...LOGO_VAR_NAMES]) {
     if (!(name in vars)) root.style.removeProperty(name);
   }
   for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
