@@ -13,6 +13,7 @@ mod history_secrets;
 mod install_server;
 mod ipa_inspect;
 mod pty_login;
+mod settings_transfer;
 mod signing_profile;
 mod store_search;
 mod system_proxy;
@@ -24444,6 +24445,9 @@ fn main() {
             get_ipatool_engine_status,
             get_app_version_info,
             save_settings,
+            settings_transfer::export_signum_settings,
+            settings_transfer::inspect_signum_file,
+            settings_transfer::import_signum_settings,
             set_background_mode,
             take_legacy_logout_notice,
             macos_install_location_hint,

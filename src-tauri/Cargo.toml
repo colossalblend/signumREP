@@ -32,6 +32,9 @@ regex = "1"
 uuid = { version = "1", features = ["v4"] }
 keyring = "3"
 aes-gcm = "0.10"
+# Перенос настроек (.signum): ключ из пароля через Argon2id, затирание ключа в памяти.
+argon2 = "0.5"
+zeroize = "1"
 plist = "1"
 flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }

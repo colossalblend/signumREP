@@ -423,14 +423,14 @@ fn custom_cert_keyring_entry(name: &str) -> Result<keyring::Entry, String> {
         .map_err(|e| e.to_string())
 }
 
-fn get_custom_cert_password(name: &str) -> Option<String> {
+pub(crate) fn get_custom_cert_password(name: &str) -> Option<String> {
     custom_cert_keyring_entry(name)
         .ok()
         .and_then(|entry| entry.get_password().ok())
         .filter(|value| !value.trim().is_empty())
 }
 
-fn set_custom_cert_password(name: &str, password: &str) -> Result<(), String> {
+pub(crate) fn set_custom_cert_password(name: &str, password: &str) -> Result<(), String> {
     custom_cert_keyring_entry(name)?
         .set_password(password)
         .map_err(|e| format!("Не удалось сохранить пароль сертификата: {e}"))
