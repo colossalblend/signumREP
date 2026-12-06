@@ -29,8 +29,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Не ubuntu-latest: там уже 26.04 (glibc 2.43), и бинарь требовал
+          # GLIBC_2.43 (sqrtf, __memset_explicit_chk) — на Ubuntu 22.04/24.04,
+          # Debian 12/13 движок не запускался вовсе. glibc линкуется динамически,
+          # поэтому собираем на самом старом образе; проверка ниже.
           - name: linux-amd64
-            os: ubuntu-latest
+            os: ubuntu-22.04
             arch: ""
           - name: macOS-arm64
             os: macos-15            # Apple Silicon
@@ -55,6 +59,17 @@ jobs:
           ARCH_OPT=()
           if [ -n "${{ matrix.arch }}" ]; then ARCH_OPT=(--arch "${{ matrix.arch }}"); fi
           ./scripts/build-ipatool-cpp.sh --static "${ARCH_OPT[@]}" --out dist
+
+      - name: Check glibc baseline (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # Самая новая версия символов glibc, которую требует бинарь.
+          need=$(objdump -T dist/ipatool-cpp-* | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "requires glibc >= $need"
+          if [ "$(printf '%s\n' "$need" 2.35 | sort -V | tail -1)" != 2.35 ]; then
+            echo "::error::бинарь требует glibc $need (> 2.35) — не запустится на Ubuntu 22.04/24.04, Debian 12"
+            exit 1
+          fi
 
       - name: Checksums
         run: |
