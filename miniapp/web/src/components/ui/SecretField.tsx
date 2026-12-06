@@ -34,7 +34,7 @@ export function SecretField({ label, value, masked = true, autoHideMs = 60_000, 
   const [held, setHeld] = useState(false);
   const [copied, setCopied] = useState(false);
   const [deadline, setDeadline] = useState<number | null>(null);
-  const timer = useRef<number>();
+  const timer = useRef<number | undefined>(undefined);
   const visible = shown || held;
 
   const hide = useCallback(() => {
