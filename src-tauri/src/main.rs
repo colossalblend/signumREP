@@ -23034,6 +23034,118 @@ async fn install_media_feature_pack(app: &AppHandle) -> Result<bool, String> {
         .into())
 }
 
+/// Скачивает AppleMobileDeviceSupport64.msi в `target`: с нашего зеркала, а
+/// если оно недоступно — достаёт его из установщика iTunes с сайта Apple.
+/// Полный установщик iTunes на Windows 10+ не запускаем никогда: вместе с
+/// iTunes он ставит Bonjour, чей mdnsNSP.dll Windows 11 с включённой защитой
+/// LSA блокирует и показывает окно «Помощника по совместимости». Signum
+/// Bonjour не нужен — только служба Apple Mobile Device.
+#[cfg(target_os = "windows")]
+async fn download_amds_msi(
+    app: &AppHandle,
+    target: &Path,
+    progress: Option<(f64, f64)>,
+) -> Result<(), String> {
+    let mirror = signum_mirror_url(AMDS_MIRROR_NAME);
+    match download_setup_with_fallback(app, &[mirror.as_str()], target, "драйвер Apple", 500_000, progress).await {
+        Ok(()) => return Ok(()),
+        Err(error) => {
+            ipatool_debug_log(&format!("amds mirror failed, extracting from iTunes setup: {error}"));
+        }
+    }
+    let setup = std::env::temp_dir().join("Signum-iTunes64Setup-for-AMDS.exe");
+    let itunes_mirror = signum_mirror_url(ITUNES_SETUP_MIRROR_NAME);
+    download_setup_with_fallback(
+        app,
+        &[ITUNES_SETUP_URL_PRIMARY, itunes_mirror.as_str()],
+        &setup,
+        "драйвер Apple",
+        500_000,
+        progress,
+    )
+    .await?;
+    emit_icloud_progress(
+        app,
+        "downloading",
+        progress.map_or(55.0, |(_, to)| to),
+        "Достаём драйвер Apple из установщика iTunes…",
+    );
+    let result = extract_amds_from_itunes_setup(&setup, target).await;
+    let _ = tokio::fs::remove_file(&setup).await;
+    result
+}
+
+/// iTunes64Setup.exe — самораспаковывающийся архив с отдельными .msi (iTunes,
+/// Apple Application Support, Apple Mobile Device Support, Bonjour). Ключ
+/// `/extract <папка>` только распаковывает их, ничего не устанавливая. Перед
+/// запуском проверяем подпись Apple; подпись самого .msi проверит
+/// run_apple_installer_interactive.
+#[cfg(target_os = "windows")]
+async fn extract_amds_from_itunes_setup(setup: &Path, target: &Path) -> Result<(), String> {
+    const FAILED: &str = "Не удалось подготовить драйвер Apple. Проверьте интернет и нажмите «Повторить».";
+    let dir = std::env::temp_dir().join("Signum-iTunesExtract");
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| FAILED.to_string())?;
+    let setup_s = setup.to_string_lossy().replace('\'', "''");
+    let dir_s = dir.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $sig = Get-AuthenticodeSignature -LiteralPath '{setup_s}'; \
+         if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Apple Inc\\.') {{ exit 9001 }}; \
+         $p = Start-Process -FilePath '{setup_s}' -ArgumentList @('/extract', '\"{dir_s}\"') -PassThru -Wait -WindowStyle Hidden; \
+         if ($null -eq $p) {{ exit 1 }}; \
+         exit $p.ExitCode"
+    );
+    let run = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .output();
+    let code = match tokio::time::timeout(Duration::from_secs(600), run).await {
+        Ok(Ok(out)) => out.status.code().unwrap_or(-1),
+        _ => -1,
+    };
+    if code == 9001 {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        return Err("Установщик iTunes не прошёл проверку подписи Apple. Нажмите «Повторить».".into());
+    }
+    // Код выхода у распаковщика ненадёжен — ищем сам файл.
+    let found = find_file_case_insensitive(&dir, AMDS_MIRROR_NAME, 3);
+    let result = match found {
+        Some(msi) => tokio::fs::copy(&msi, target).await.map(|_| ()).map_err(|_| FAILED.to_string()),
+        None => {
+            ipatool_debug_log(&format!("iTunes /extract: {AMDS_MIRROR_NAME} not found, exit {code}"));
+            Err(FAILED.to_string())
+        }
+    };
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    result
+}
+
+#[cfg(target_os = "windows")]
+fn find_file_case_insensitive(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            subdirs.push(path);
+        } else if path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+        {
+            return Some(path);
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    subdirs
+        .iter()
+        .find_map(|sub| find_file_case_insensitive(sub, name, depth - 1))
+}
+
 /// Run Apple setup EXE interactively (NO quiet/silent flags) with UAC elevation.
 #[cfg(target_os = "windows")]
 async fn run_apple_installer_interactive(
@@ -23299,7 +23411,7 @@ async fn ensure_icloud_dependency(
             // Windows 10+ получает один драйвер Apple вместо iTunes целиком; на
             // 7/8/8.1 — iTunes 12.10.11 (в нём свой USB-драйвер). Если драйвер
             // не скачается с зеркала, ниже откатимся на iTunes с сайта Apple.
-            let mut driver_only = !windows_before_10();
+            let driver_only = !windows_before_10();
             let mut need_icloud = SIGNUM_NEEDS_ICLOUD && (force || !windows_icloud_installed());
             let mut need_itunes = force || !device_support_installed(driver_only);
             let mfp_ok = windows_media_feature_pack_present();
@@ -23416,7 +23528,7 @@ async fn ensure_icloud_dependency(
                 let name = if driver_only { AMDS_MIRROR_NAME } else { itunes_setup_sources().1 };
                 std::env::temp_dir().join(format!("Signum-{name}"))
             };
-            let mut itunes_target = itunes_target_for(driver_only);
+            let itunes_target = itunes_target_for(driver_only);
 
             // Re-check right before download (user may have installed while modal was open).
             // force keeps both installers on the path for repair/reinstall.
@@ -23478,7 +23590,9 @@ async fn ensure_icloud_dependency(
                         }
                     },
                     async {
-                        if do_itunes {
+                        if do_itunes && driver_only {
+                            download_amds_msi(&app_itunes, &itunes_path, None).await
+                        } else if do_itunes {
                             let sources: Vec<&str> = itunes_sources.iter().map(String::as_str).collect();
                             download_setup_with_fallback(
                                 &app_itunes,
@@ -23494,20 +23608,10 @@ async fn ensure_icloud_dependency(
                         }
                     },
                 );
-                // Драйвер лежит только на нашем зеркале. Недоступно оно — берём
-                // iTunes целиком у Apple, как раньше.
-                let itunes_dl = match itunes_dl {
-                    Err(error) if driver_only => {
-                        ipatool_debug_log(&format!("amds mirror failed, falling back to iTunes: {error}"));
-                        driver_only = false;
-                        itunes_target = itunes_target_for(false);
-                        let sources = device_support_sources(false);
-                        let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
-                        download_setup_with_fallback(&app, &sources, &itunes_target, "iTunes", 500_000, None)
-                            .await
-                    }
-                    other => other,
-                };
+                // Драйвер лежит на нашем зеркале. Недоступно оно — download_amds_msi
+                // достаёт тот же .msi из установщика iTunes с сайта Apple. Сам
+                // установщик iTunes на Windows 10+ больше не запускаем: он ставит
+                // Bonjour, а Windows 11 с защитой LSA ругается на его mdnsNSP.dll.
 
                 match (icloud_dl, itunes_dl) {
                     (Ok(()), Ok(())) => {
@@ -23612,7 +23716,9 @@ async fn ensure_icloud_dependency(
                     .await
                     .ok()
                     .is_some_and(|meta| meta.len() > 500_000);
-                if !have_itunes_setup {
+                if !have_itunes_setup && driver_only {
+                    download_amds_msi(&app, &itunes_target, Some((80.0, 88.0))).await?;
+                } else if !have_itunes_setup {
                     let sources = device_support_sources(driver_only);
                     let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
                     download_setup_with_fallback(
