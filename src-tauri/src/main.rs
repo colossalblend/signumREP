@@ -1332,7 +1332,7 @@ fn pinned_renewal_options(
 }
 
 /// Signed apps whose profile is about to die, newest signature first.
-#[tauri::command]
+#[tauri::command(async)]
 fn list_signed_apps(app: AppHandle) -> Result<Vec<SignedAppRecord>, String> {
     let mut apps = load_cache(&app).signed_apps;
     apps.sort_by_key(|item| std::cmp::Reverse(item.signed_at));
@@ -14528,7 +14528,7 @@ fn submit_signing_2fa(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn inspect_ipa(path: String) -> ipa_inspect::IpaInspect {
     ipa_inspect::inspect_ipa_file(Path::new(path.trim()))
 }
@@ -19238,7 +19238,7 @@ async fn enqueue_open_exports_folder(
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_exports_dir(app: AppHandle) -> Result<String, String> {
     configured_exports_dir(&app).map(|path| path.to_string_lossy().into_owned())
 }
@@ -19509,7 +19509,7 @@ async fn enqueue_local_install(
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_action_history(app: AppHandle) -> Result<Vec<ActionHistoryEntry>, String> {
     let cache = load_cache(&app);
     let selected = selected_device_udid(&app);
@@ -19699,7 +19699,7 @@ async fn reverse_backup(
         .ok_or_else(|| "Архив создан без IPA-файла".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_cache_size(app: AppHandle) -> Result<u64, String> {
     let dir = PathBuf::from(load_settings(&app)?.downloads_dir);
     if !dir.exists() {
@@ -19763,7 +19763,7 @@ struct CachedIpaInput {
     filename: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_cached_ipa(app: AppHandle, input: CachedIpaInput) -> Result<(), String> {
     let filename = input.filename.trim();
     let name = Path::new(filename)
@@ -19778,7 +19778,7 @@ fn delete_cached_ipa(app: AppHandle, input: CachedIpaInput) -> Result<(), String
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn clear_cache(app: AppHandle) -> Result<(), String> {
     let dir = PathBuf::from(load_settings(&app)?.downloads_dir);
     if !dir.exists() {
@@ -22383,7 +22383,7 @@ async fn ensure_icloud_dependency(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn check_icloud_installed() -> IcloudEnsureResult {
     #[cfg(not(target_os = "windows"))]
     {
