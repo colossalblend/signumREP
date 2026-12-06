@@ -17485,8 +17485,60 @@ fn free_disk_space(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn free_disk_space(_path: &Path) -> Option<u64> {
-    None
+fn free_disk_space(path: &Path) -> Option<u64> {
+    // POSIX `df -Pk`: вторая строка, четвёртая колонка — свободные килобайты.
+    // Отдельная зависимость ради одного statvfs не нужна.
+    let output = std::process::Command::new("df")
+        .arg("-Pk")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().nth(1)?;
+    let kib: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+    Some(kib.saturating_mul(1024))
+}
+
+/// Минимум свободного места перед скачиванием IPA. Размер файла заранее не
+/// известен (ipatool его не сообщает), а большие приложения весят 2–4 ГБ и при
+/// подписи ещё раз распаковываются — поэтому проверяем запас, а не точный размер.
+const MIN_FREE_BYTES_FOR_DOWNLOAD: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Проверка свободного места до запуска загрузки: вместо обрыва на 90 %
+/// пользователь сразу видит, сколько места нужно освободить. Если узнать
+/// свободное место не удалось, загрузку не блокируем.
+async fn ensure_free_space_for_download(dir: &Path) -> Result<(), String> {
+    let probe = dir.to_path_buf();
+    let free = tokio::task::spawn_blocking(move || {
+        let mut current: Option<&Path> = Some(probe.as_path());
+        while let Some(path) = current {
+            if path.exists() {
+                return free_disk_space(path);
+            }
+            current = path.parent();
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+    match free {
+        Some(bytes) if bytes < MIN_FREE_BYTES_FOR_DOWNLOAD => Err(low_disk_space_message(bytes)),
+        _ => Ok(()),
+    }
+}
+
+fn low_disk_space_message(free_bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    format!(
+        "Мало места на диске: свободно {:.1} ГБ, а для скачивания нужно хотя бы {:.0} ГБ. \
+         Освободите место на системном диске и повторите.",
+        free_bytes as f64 / GIB,
+        MIN_FREE_BYTES_FOR_DOWNLOAD as f64 / GIB,
+    )
 }
 
 /// Текст ошибки скачивания для человека. Загрузка теперь получает сырой вывод
@@ -17763,6 +17815,7 @@ async fn download_catalog_ipa_inner(
     // %TEMP% могли почистить, пока шла покупка: без папки curl падает с
     // «Failed writing received data to disk/application».
     let _ = fs::create_dir_all(&staging_dir);
+    ensure_free_space_for_download(&staging_dir).await?;
     let mut output_path = output_path;
     let mut download_result = run_ipatool_download_attempt(
         app, job_id, &tools.ipatool, &args, &watch_dirs, input,
@@ -23427,6 +23480,7 @@ mod tests {
         let msg = super::format_process_error("ipatool.exe", 1, peer);
         assert!(msg.contains("оборвалось"), "{msg}");
         assert!(super::ipa_write_error_message(Some(3 * 1024 * 1024 * 1024)).contains("3.0 ГБ"));
+        assert!(super::low_disk_space_message(512 * 1024 * 1024).contains("0.5 ГБ"));
         // Already-Russian messages (timeout, cancel) pass through untouched.
         assert_eq!(super::ipatool_download_failure_text("ipatool.exe", "Загрузка отменена"), "Загрузка отменена");
         assert!(!super::ipatool_download_failure_text("ipatool.exe", peer).contains("Download error"));
