@@ -26,7 +26,7 @@ function AppCard(
 ) {
   const badge = app.in_store ? "store" : "restore";
   const BadgeIcon = badge === "store" ? Store : RotateCcw;
-  const accent = app.color ?? "#5b6cf0";
+  const accent = app.color ?? "rgb(var(--brand-500))";
   const hasActivation = !!resolveAppActivation(app.activation);
   // Битая ссылка на иконку показывала значок «нет картинки» прямо на карточке.
   const [brokenIcon, setBrokenIcon] = useState("");
