@@ -1,9 +1,5 @@
 package pw.appbank.signum.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +31,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.remember
+import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import pw.appbank.signum.ui.components.rememberCopyText
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,16 +72,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InstallsScreen(vm: SignumViewModel) {
     val queue = vm.engine.jobs
-    val jobs by queue.jobsFlow.collectAsState()
-    val history by queue.historyFlow.collectAsState()
-    val paused by queue.paused.collectAsState()
-    val s by vm.state.collectAsState()
-    val updates = vm.availableUpdates().distinctBy { it.first.id }
+    val jobs by queue.jobsFlow.collectAsStateWithLifecycle()
+    val history by queue.historyFlow.collectAsStateWithLifecycle()
+    val paused by queue.paused.collectAsStateWithLifecycle()
+    val s by vm.state.collectAsStateWithLifecycle()
+    // Сверка каталога с приложениями на iPhone — только когда меняется один из
+    // списков, а не на каждый процент загрузки в очереди.
+    val updates = remember(s.catalog, s.installed) { vm.availableUpdates().distinctBy { it.first.id } }
     val c = signumColors
-    val ctx = LocalContext.current
+    val copy = rememberCopyText()
+    val reduceMotion = s.settings.motionReduced
     var filter by rememberSaveable { mutableStateOf("all") }
 
     val active = jobs.count { it.status == JobStatus.queued || it.status == JobStatus.running }
@@ -188,11 +193,13 @@ fun InstallsScreen(vm: SignumViewModel) {
                 )
             }
             // Действия над всей очередью — те же, что на ПК.
-            item {
-                Row(
+            // Действия переносятся на вторую строку: в один ряд «Пауза после
+            // текущей», «Отменить ожидающие», «Повторить ошибки» и «Очистить»
+            // не помещались и выдавливались за край экрана.
+            item(key = "queue-actions") {
+                FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (active > 0 || paused) {
                         TextAction(
@@ -206,19 +213,19 @@ fun InstallsScreen(vm: SignumViewModel) {
                     if (failed > 0) {
                         TextAction("Повторить ошибки", onClick = { queue.retryFailed() })
                     }
-                    Spacer(Modifier.weight(1f))
                     if (failed + finished > 0) {
-                        TextAction("Очистить", onClick = queue::clearFinished, color = c.muted)
+                        TextAction("Очистить завершённые", onClick = queue::clearFinished, color = c.muted)
                     }
                 }
             }
             if (visibleJobs.isEmpty()) {
-                item {
+                item(key = "filter-empty") {
                     Text(
                         "Для этого фильтра задач нет.",
                         color = c.muted,
-                        fontSize = 13.sp,
-                        modifier = Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                     )
                 }
             }
@@ -227,6 +234,7 @@ fun InstallsScreen(vm: SignumViewModel) {
         items(visibleJobs, key = { it.id }) { job ->
             val position = queuedIds.indexOf(job.id)
             JobCard(
+                modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
                 job = job,
                 c = c,
                 position = position,
@@ -234,7 +242,7 @@ fun InstallsScreen(vm: SignumViewModel) {
                 onCancel = { vm.cancelJob(job.id) },
                 onRetry = { queue.retry(job.id) },
                 onMove = { dir -> queue.move(job.id, dir) },
-                onCopy = { copyText(ctx, job.error ?: job.message) },
+                onCopy = { copy(job.error ?: job.message) },
             )
         }
 
@@ -282,6 +290,7 @@ fun InstallsScreen(vm: SignumViewModel) {
 
 @Composable
 private fun JobCard(
+    modifier: Modifier = Modifier,
     job: InstallJob,
     c: SignumColors,
     position: Int,
@@ -301,7 +310,7 @@ private fun JobCard(
         JobStatus.queued -> c.muted to Icons.Outlined.Schedule
         JobStatus.running -> c.brandSoft to (if (job.kind == JobKind.export) Icons.Outlined.Download else Icons.Outlined.InstallMobile)
     }
-    Panel {
+    Panel(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             KindBadge(kindIcon, statusColor)
             Spacer(Modifier.width(12.dp))
@@ -409,15 +418,14 @@ private fun KindBadge(icon: ImageVector, tint: Color) {
     }
 }
 
-private fun copyText(ctx: Context, text: String) {
-    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    runCatching { cm.setPrimaryClip(ClipData.newPlainText("Signum", text)) }
-    Toast.makeText(ctx, "Скопировано", Toast.LENGTH_SHORT).show()
-}
-
+/**
+ * Время в истории: сегодня — только часы, иначе с датой. Раньше порог был
+ * «20 часов назад», и вчерашнее вечернее дело выглядело сегодняшним.
+ */
 private fun timeLabel(ms: Long): String {
-    val now = System.currentTimeMillis()
-    val pattern = if (now - ms < 20 * 60 * 60 * 1000L) "HH:mm" else "d MMM, HH:mm"
+    val day = SimpleDateFormat("yyyyMMdd", Locale.ROOT)
+    val today = day.format(Date()) == day.format(Date(ms))
+    val pattern = if (today) "HH:mm" else "d MMM, HH:mm"
     return SimpleDateFormat(pattern, Locale.forLanguageTag("ru")).format(Date(ms))
 }
 

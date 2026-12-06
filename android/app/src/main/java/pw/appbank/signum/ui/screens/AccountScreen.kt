@@ -34,7 +34,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material.icons.outlined.SearchOff
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.semantics.Role
+import pw.appbank.signum.ui.components.SearchField
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,9 +87,10 @@ import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.signumColors
 import java.text.Normalizer
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
-    val s by vm.state.collectAsState()
+    val s by vm.state.collectAsStateWithLifecycle()
     val c = signumColors
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
     var confirmRemove by rememberSaveable { mutableStateOf<String?>(null) }
@@ -92,52 +101,63 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
     LaunchedEffect(s.auth.email, s.loginStep, s.loginBusy) { vm.finishAddAccountIfDone() }
 
     val showLogin = !s.auth.authenticated || s.addingAccount
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    // Фильтр истории (нормализация Unicode по каждой строке) — только при смене
+    // списка или запроса, а не на каждой перекомпоновке экрана.
+    val historyAll = remember(s.history) { s.history.distinctBy { it.adamId } }
+    val historyRows = remember(historyAll, s.historySearch) { historyAll.filter { historyMatches(it, s.historySearch) } }
+    val canRefresh = s.auth.authenticated && !s.addingAccount
+    PullToRefreshBox(
+        isRefreshing = canRefresh && s.historyLoading && s.history.isNotEmpty(),
+        onRefresh = { if (canRefresh) vm.loadHistory(true) },
+        modifier = Modifier.fillMaxSize(),
     ) {
-        item {
-            PageHeader(
-                "Аккаунт",
-                if (s.auth.authenticated) "Apple ID, история покупок и сохранённые входы" else "Вход в Apple ID",
-            )
-        }
-        if (s.auth.authenticated) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             item {
-                ActiveAccountCard(
-                    s = s,
-                    onRefresh = { vm.loadHistory(true) },
-                    onAdd = vm::startAddAccount,
-                    onLogout = { confirmLogout = true },
+                PageHeader(
+                    "Аккаунт",
+                    if (s.auth.authenticated) "Apple ID, история покупок и сохранённые входы" else "Вход в Apple ID",
                 )
             }
-            val others = s.auth.accounts.filter { !it.active }
-            if (others.isNotEmpty()) {
+            if (s.auth.authenticated) {
                 item {
-                    Panel {
-                        SectionTitle("Другие Apple ID")
-                        Spacer(Modifier.height(6.dp))
-                        others.forEachIndexed { index, acc ->
-                            if (index > 0) RowDivider()
-                            OtherAccountRow(
-                                acc = acc,
-                                onSelect = { vm.switchAccount(acc.email) },
-                                onRelogin = { vm.startRelogin(acc.email) },
-                                onRemove = { confirmRemove = acc.email },
-                            )
+                    ActiveAccountCard(
+                        s = s,
+                        onRefresh = { vm.loadHistory(true) },
+                        onAdd = vm::startAddAccount,
+                        onLogout = { confirmLogout = true },
+                    )
+                }
+                val others = s.auth.accounts.filter { !it.active }
+                if (others.isNotEmpty()) {
+                    item {
+                        Panel {
+                            SectionTitle("Другие Apple ID")
+                            Spacer(Modifier.height(6.dp))
+                            others.forEachIndexed { index, acc ->
+                                if (index > 0) RowDivider()
+                                OtherAccountRow(
+                                    acc = acc,
+                                    onSelect = { vm.switchAccount(acc.email) },
+                                    onRelogin = { vm.startRelogin(acc.email) },
+                                    onRemove = { confirmRemove = acc.email },
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-        if (showLogin) {
-            item { LoginCard(vm, s) }
-        } else if (s.loginMessage.isNotBlank()) {
-            item { StatusLine(s.loginMessage) }
-        }
-        if (s.auth.authenticated && !s.addingAccount) {
-            historySection(vm, s, goInstalls)
+            if (showLogin) {
+                item { LoginCard(vm, s) }
+            } else if (s.loginMessage.isNotBlank()) {
+                item { StatusLine(s.loginMessage) }
+            }
+            if (s.auth.authenticated && !s.addingAccount) {
+                historySection(vm, s, historyAll, historyRows, goInstalls)
+            }
         }
     }
 
@@ -261,7 +281,7 @@ private fun Avatar(email: String, size: Int) {
     ) {
         Text(
             email.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
-            color = androidx.compose.ui.graphics.Color.White,
+            color = c.onBrand,
             fontWeight = FontWeight.Bold,
             fontSize = (size * 0.42f).sp,
         )
@@ -288,6 +308,8 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
                 vm::setLoginCode,
                 placeholder = "6 цифр",
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                // «Готово» на клавиатуре сразу отправляет код, если он полный.
+                actions = KeyboardActions(onDone = { if (s.loginCode.length == 6 && !s.loginBusy) vm.submitLogin() }),
             )
             Spacer(Modifier.height(10.dp))
             PrimaryButton(
@@ -322,6 +344,11 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
                 placeholder = "Пароль",
                 visual = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                actions = KeyboardActions(
+                    onDone = {
+                        if (s.loginEmail.isNotBlank() && s.loginPassword.isNotBlank() && !s.loginBusy) vm.submitLogin()
+                    },
+                ),
                 trailing = {
                     IconButton(onClick = { showPw = !showPw }) {
                         Icon(
@@ -352,21 +379,22 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
 private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
     vm: SignumViewModel,
     s: UiState,
+    all: List<PurchaseHistoryApp>,
+    rows: List<PurchaseHistoryApp>,
     goInstalls: () -> Unit,
 ) {
-    item {
+    item(key = "history-title") {
         SectionHeader("История покупок") {
             if (s.history.isNotEmpty()) {
                 Text("${s.history.size}", color = signumColors.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
-    item {
-        SignumField(
+    item(key = "history-search") {
+        SearchField(
             s.historySearch,
             vm::setHistorySearch,
             placeholder = "Название, разработчик или bundle id",
-            leading = { Icon(Icons.Outlined.Search, contentDescription = null) },
         )
     }
     if (s.historyNeeds2fa) {
@@ -437,13 +465,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
         }
     }
     if (s.historyLoading && s.history.isEmpty()) {
-        items(4) { SkeletonRow(reduceMotion = s.settings.staticLoaders) }
+        items(4, key = { "history-skeleton-$it" }) { SkeletonRow(reduceMotion = s.settings.staticLoaders) }
         return
     }
     // Дубли по adamId бывали в ответе Apple (повторная покупка) — с ними
-    // LazyColumn падал с «Key was already used».
-    val all = s.history.distinctBy { it.adamId }
-    val rows = all.filter { historyMatches(it, s.historySearch) }
+    // LazyColumn падал с «Key was already used»; all уже без дублей.
     if (all.isEmpty() && !s.historyNeeds2fa && s.historyMessage.isBlank()) {
         item {
             EmptyState(
@@ -455,7 +481,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
         return
     }
     if (all.isNotEmpty() && rows.isEmpty()) {
-        item { Text("Ничего не найдено", color = signumColors.muted, fontSize = 13.sp) }
+        item(key = "history-nothing") {
+            EmptyState(
+                icon = Icons.Outlined.SearchOff,
+                title = "Ничего не найдено",
+                text = "В истории покупок нет приложений по запросу «${s.historySearch.trim()}».",
+            )
+        }
     }
     val visibleIds = rows.map { it.adamId }
     if (rows.isNotEmpty()) {
@@ -465,8 +497,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { vm.toggleHistorySelectAll(visibleIds) },
+                        .toggleable(value = allSelected, role = Role.Checkbox) { vm.toggleHistorySelectAll(visibleIds) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CheckBox(allSelected)
@@ -547,8 +580,9 @@ private fun HistoryRow(
         Row(
             Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onToggle),
+                .toggleable(value = selected, role = Role.Checkbox) { onToggle() },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CheckBox(selected)
@@ -557,7 +591,7 @@ private fun HistoryRow(
                 AsyncImage(
                     model = item.artwork,
                     contentDescription = null,
-                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)),
+                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(c.track),
                 )
             } else {
                 Box(
@@ -589,8 +623,8 @@ private fun HistoryRow(
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton("Установить", onClick = onInstall, modifier = Modifier.weight(1f))
-            SecondaryButton("Только файл", onClick = onExport, modifier = Modifier.weight(1f))
+            PrimaryButton("Установить", onClick = onInstall, icon = Icons.Outlined.InstallMobile, modifier = Modifier.weight(1f))
+            SecondaryButton("Только файл", onClick = onExport, icon = Icons.Outlined.Download, modifier = Modifier.weight(1f))
         }
     }
 }

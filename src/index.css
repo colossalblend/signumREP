@@ -2,6 +2,83 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ===================================================================
+   Слой тем: токены
+   -------------------------------------------------------------------
+   Всё, что зависит от акцентного цвета и дизайна, берётся отсюда.
+   <html data-design="default|win11"> + классы dark/light выбирают набор,
+   а акцент, выбранный в Настройках, задаётся inline-переменными на <html>
+   (src/lib/accent.ts → src/lib/appearance.ts). Без выбора действуют
+   значения ниже — ровно прежние цвета Signum.
+
+   Цвета акцента — RGB-тройки: rgb(var(--brand-500)) или
+   rgb(var(--brand-500) / 0.35). В Tailwind: brand-300…600, accent,
+   accent-fill, accent-text, on-accent (с /прозрачностью), rounded-control,
+   rounded-card, rounded-overlay, shadow-flyout, shadow-dialog,
+   ease-fluent-*, duration-fast/normal/slow, font-display.
+
+   Для новых экранов используйте семантические токены (--accent*,
+   --surface-*, --stroke-*, --fill-*, --text-*, --radius-*, --ease-*,
+   --dur-*): в дизайне Windows 11 они переопределяются значениями Fluent 2,
+   и экран выглядит родным в обоих дизайнах.
+   =================================================================== */
+:root {
+  /* Акцент: фирменный индиго Signum. */
+  --brand-50: 238 242 255;        /* #eef2ff */
+  --brand-100: 224 231 255;       /* #e0e7ff */
+  --brand-200: 199 210 254;       /* #c7d2fe */
+  --brand-300: 165 180 252;       /* #a5b4fc — текст-акцент на тёмном */
+  --brand-400: 129 140 248;       /* #818cf8 */
+  --brand-500: 91 108 240;        /* #5b6cf0 — сам акцент */
+  --brand-600: 68 83 216;         /* #4453d8 */
+  --brand-700: 58 71 189;         /* #3a47bd */
+  --brand-ink: 67 56 202;         /* #4338ca — текст-акцент на светлом */
+  --brand-ink-soft: 79 70 229;    /* #4f46e5 */
+  --brand-grad-from: 95 112 242;  /* #5f70f2 — основная кнопка, верх */
+  --brand-grad-to: 75 92 226;     /* #4b5ce2 — основная кнопка, низ */
+  --brand-grad-soft: 107 121 243; /* #6b79f3 */
+  --brand-vivid: 100 120 255;     /* #6478ff */
+  --brand-vivid-soft: 120 135 255;/* #7887ff */
+  --brand-lilac: 185 168 255;     /* #b9a8ff */
+  --brand-lilac-soft: 196 181 253;/* #c4b5fd */
+  --brand-ink-lilac: 105 71 238;  /* #6947ee */
+  --brand-vivid-text: 117 135 255;/* #7587ff */
+  --brand-wash: 239 246 255;      /* #eff6ff */
+  --on-accent: 255 255 255;       /* текст на заливке акцентом */
+  --accent-fill: var(--brand-500);
+
+  /* Windows 11: заливка акцентом и текст-акцент по темам (AccentLight2 /
+     AccentDark1, AccentTextLight3 / AccentTextDark2), посчитаны из #5b6cf0
+     той же функцией, что и для выбранного цвета (deriveAccent). */
+  --win-accent-dark: 152 171 255;
+  --win-accent-light: 68 79 209;
+  --win-accent-text-dark: 185 200 255;
+  --win-accent-text-light: 54 59 188;
+
+  /* Семантика (основной дизайн). */
+  --accent: var(--brand-500);
+  --accent-text: var(--brand-300);
+  --accent-subtle: rgb(var(--brand-500) / 0.15);
+  --focus-ring: rgb(var(--brand-400) / 0.7);
+  --selection: rgb(var(--brand-500) / 0.35);
+
+  --font-ui: Inter, "Segoe UI", sans-serif;
+  --font-display: var(--font-ui);
+  --radius-control: 0.75rem;  /* rounded-xl */
+  --radius-card: 1rem;        /* rounded-2xl */
+  --radius-overlay: 1.5rem;   /* rounded-3xl */
+
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --dur-fast: 150ms;
+  --dur-normal: 200ms;
+  --dur-slow: 300ms;
+
+  --shadow-flyout: 0 18px 40px rgba(0, 0, 0, 0.32);
+  --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+
 :root,
 html.dark {
   color-scheme: dark;
@@ -18,6 +95,21 @@ html.dark {
   --app-surface-strong: #131a27;
   --app-header: rgba(15, 20, 32, 0.92);
   --scrollbar-thumb: #2f3a4f;
+
+  /* Семантические поверхности (основной дизайн, тёмная тема). */
+  --surface-card: var(--app-surface);
+  --surface-flyout: #161d2c;
+  --surface-dialog: #131a27;
+  --stroke-card: var(--app-border);
+  --stroke-control: var(--app-border);
+  --stroke-divider: rgba(255, 255, 255, 0.06);
+  --fill-subtle-hover: rgba(255, 255, 255, 0.04);
+  --fill-subtle-pressed: rgba(255, 255, 255, 0.06);
+  --fill-control: rgba(255, 255, 255, 0.05);
+  --text-primary: var(--app-text);
+  --text-secondary: var(--app-muted);
+  --text-disabled: rgba(238, 241, 247, 0.4);
+  --smoke: rgba(0, 0, 0, 0.6);
 }
 
 html.light {
@@ -30,6 +122,17 @@ html.light {
   --app-surface-strong: rgba(255, 255, 255, 0.96);
   --app-header: rgba(255, 255, 255, 0.92);
   --scrollbar-thumb: #cbd5e1;
+
+  --accent-text: var(--brand-ink);
+  --surface-flyout: #ffffff;
+  --surface-dialog: #ffffff;
+  --stroke-divider: rgba(15, 23, 42, 0.06);
+  --fill-subtle-hover: rgba(0, 0, 0, 0.05);
+  --fill-subtle-pressed: rgba(0, 0, 0, 0.07);
+  --fill-control: rgb(248 250 252);
+  --text-disabled: rgba(15, 23, 42, 0.4);
+  --shadow-flyout: 0 14px 30px rgba(15, 23, 42, 0.1);
+  --shadow-dialog: 0 24px 60px rgba(15, 23, 42, 0.18);
 }
 
 * { box-sizing: border-box; }
@@ -79,12 +182,12 @@ button:focus-visible,
 a:focus-visible,
 [role="button"]:focus-visible,
 summary:focus-visible {
-  outline: 2px solid rgba(129, 140, 248, 0.7);
+  outline: 2px solid rgb(var(--brand-400) / 0.7);
   outline-offset: 2px;
 }
 .app-card:focus-visible { outline: none; }
 
-::selection { background: rgba(91, 108, 240, 0.35); }
+::selection { background: rgb(var(--brand-500) / 0.35); }
 input, textarea { user-select: text; }
 input[type="password"]::-ms-reveal,
 input[type="password"]::-ms-clear {
@@ -163,8 +266,8 @@ input[type="password"]::-ms-clear {
   }
   .app-card:active { transform: translateY(-1px) scale(0.995); }
   .app-card:focus-visible {
-    border-color: rgba(129, 140, 248, 0.6);
-    box-shadow: 0 0 0 3px rgba(91, 108, 240, 0.35), 0 10px 30px rgba(0, 0, 0, 0.24);
+    border-color: rgb(var(--brand-400) / 0.6);
+    box-shadow: 0 0 0 3px rgb(var(--brand-500) / 0.35), 0 10px 30px rgba(0, 0, 0, 0.24);
   }
   html.light .app-card:hover {
     background: #ffffff;
@@ -208,7 +311,7 @@ input[type="password"]::-ms-clear {
 }
 .signum-switch:focus-visible .signum-switch-track {
   box-shadow:
-    0 0 0 3px color-mix(in srgb, #5b6cf0 35%, transparent),
+    0 0 0 3px color-mix(in srgb, rgb(var(--brand-500)) 35%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .signum-switch.is-disabled {
@@ -239,11 +342,11 @@ html.light .signum-switch-track {
   box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 .signum-switch.is-on .signum-switch-track {
-  background: linear-gradient(135deg, #5b6cf0 0%, #4453d8 55%, #3a47bd 100%);
-  border-color: rgba(129, 140, 248, 0.45);
+  background: linear-gradient(135deg, rgb(var(--brand-500)) 0%, rgb(var(--brand-600)) 55%, rgb(var(--brand-700)) 100%);
+  border-color: rgb(var(--brand-400) / 0.45);
   box-shadow:
-    0 0 0 1px rgba(91, 108, 240, 0.2),
-    0 4px 14px rgba(68, 83, 216, 0.35),
+    0 0 0 1px rgb(var(--brand-500) / 0.2),
+    0 4px 14px rgb(var(--brand-600) / 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 .signum-switch-thumb {
@@ -294,7 +397,7 @@ html.lite.lite-reduce-motion .signum-switch-thumb {
 }
 .signum-check:focus-visible .signum-check-box {
   box-shadow:
-    0 0 0 3px color-mix(in srgb, #5b6cf0 35%, transparent),
+    0 0 0 3px color-mix(in srgb, rgb(var(--brand-500)) 35%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .signum-check.is-disabled {
@@ -327,11 +430,11 @@ html.light .signum-check-box {
   box-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.04);
 }
 .signum-check.is-on .signum-check-box {
-  background: linear-gradient(135deg, #5b6cf0 0%, #4453d8 55%, #3a47bd 100%);
-  border-color: rgba(129, 140, 248, 0.55);
+  background: linear-gradient(135deg, rgb(var(--brand-500)) 0%, rgb(var(--brand-600)) 55%, rgb(var(--brand-700)) 100%);
+  border-color: rgb(var(--brand-400) / 0.55);
   box-shadow:
-    0 0 0 1px rgba(91, 108, 240, 0.2),
-    0 3px 10px rgba(68, 83, 216, 0.35),
+    0 0 0 1px rgb(var(--brand-500) / 0.2),
+    0 3px 10px rgb(var(--brand-600) / 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 .signum-check-mark {
@@ -367,12 +470,12 @@ html.light .signum-check-box {
     background 0.15s ease;
 }
 .signum-check-row:hover:not(.is-disabled) {
-  border-color: color-mix(in srgb, #5b6cf0 28%, transparent);
-  background: color-mix(in srgb, #5b6cf0 6%, transparent);
+  border-color: color-mix(in srgb, rgb(var(--brand-500)) 28%, transparent);
+  background: color-mix(in srgb, rgb(var(--brand-500)) 6%, transparent);
 }
 .signum-check-row:has(.signum-check.is-on) {
-  border-color: color-mix(in srgb, #5b6cf0 32%, transparent);
-  background: color-mix(in srgb, #5b6cf0 8%, transparent);
+  border-color: color-mix(in srgb, rgb(var(--brand-500)) 32%, transparent);
+  background: color-mix(in srgb, rgb(var(--brand-500)) 8%, transparent);
 }
 .signum-check-row.is-disabled {
   cursor: not-allowed;
@@ -397,12 +500,12 @@ html.lite.lite-reduce-motion .signum-check-mark {
   font-size: 0.875rem;
   font-weight: 600;
   color: #fff;
-  background: linear-gradient(135deg, #5b6cf0 0%, #4453d8 55%, #3a47bd 100%);
+  background: linear-gradient(135deg, rgb(var(--brand-500)) 0%, rgb(var(--brand-600)) 55%, rgb(var(--brand-700)) 100%);
   box-shadow:
-    0 8px 28px rgba(68, 83, 216, 0.45),
+    0 8px 28px rgb(var(--brand-600) / 0.45),
     0 2px 8px rgba(0, 0, 0, 0.25),
     inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  border: 1px solid rgba(196, 181, 253, 0.35);
+  border: 1px solid rgb(var(--brand-lilac-soft) / 0.35);
   transition:
     transform 0.18s ease,
     opacity 0.18s ease,
@@ -413,7 +516,7 @@ html.lite.lite-reduce-motion .signum-check-mark {
   filter: brightness(1.08);
   transform: translateY(-1px);
   box-shadow:
-    0 12px 32px rgba(68, 83, 216, 0.5),
+    0 12px 32px rgb(var(--brand-600) / 0.5),
     0 2px 8px rgba(0, 0, 0, 0.25),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
@@ -437,14 +540,14 @@ html.lite.lite-reduce-motion .signum-fab-save.is-dirty {
 @keyframes signum-fab-pulse {
   0%, 100% {
     box-shadow:
-      0 8px 28px rgba(68, 83, 216, 0.45),
+      0 8px 28px rgb(var(--brand-600) / 0.45),
       0 2px 8px rgba(0, 0, 0, 0.25),
       inset 0 1px 0 rgba(255, 255, 255, 0.2);
   }
   50% {
     box-shadow:
-      0 8px 28px rgba(68, 83, 216, 0.65),
-      0 0 0 6px rgba(91, 108, 240, 0.18),
+      0 8px 28px rgb(var(--brand-600) / 0.65),
+      0 0 0 6px rgb(var(--brand-500) / 0.18),
       inset 0 1px 0 rgba(255, 255, 255, 0.2);
   }
 }
@@ -455,7 +558,7 @@ html.lite.lite-reduce-motion .signum-fab-save.is-dirty {
 }
 
 html.light .bg-space-radial {
-  background: linear-gradient(145deg, #f8fafc, #eef2ff 55%, #f4f6fb);
+  background: linear-gradient(145deg, #f8fafc, rgb(var(--brand-50)) 55%, #f4f6fb);
 }
 
 /* Контраст второстепенного текста в тёмной теме (WCAG). Стандартные
@@ -472,7 +575,7 @@ select:focus-visible,
 input[type="checkbox"]:focus-visible,
 input[type="radio"]:focus-visible,
 input[type="range"]:focus-visible {
-  outline: 2px solid rgba(129, 140, 248, 0.7);
+  outline: 2px solid rgb(var(--brand-400) / 0.7);
   outline-offset: 2px;
 }
 
@@ -497,7 +600,7 @@ html.light [class*="text-green-"] { color: #047857; }
 html.light [class*="text-blue-"] { color: #1d4ed8; }
 html.light [class*="text-violet-"] { color: #6d28d9; }
 html.light [class*="text-brand-200"],
-html.light [class*="text-brand-300"] { color: #4338ca; }
+html.light [class*="text-brand-300"] { color: rgb(var(--brand-ink)); }
 
 .catalog-sort-picker {
   position: relative;
@@ -522,10 +625,10 @@ html.light [class*="text-brand-300"] { color: #4338ca; }
 }
 
 .catalog-sort-picker > summary::-webkit-details-marker { display: none; }
-.catalog-sort-picker > summary:hover { border-color: color-mix(in srgb, #6478ff 48%, var(--app-border)); }
+.catalog-sort-picker > summary:hover { border-color: color-mix(in srgb, rgb(var(--brand-vivid)) 48%, var(--app-border)); }
 .catalog-sort-picker[open] > summary {
-  border-color: color-mix(in srgb, #6478ff 55%, var(--app-border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, #6478ff 14%, transparent);
+  border-color: color-mix(in srgb, rgb(var(--brand-vivid)) 55%, var(--app-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, rgb(var(--brand-vivid)) 14%, transparent);
 }
 .catalog-sort-picker > summary svg { color: var(--app-muted); transition: transform 160ms ease; }
 .catalog-sort-picker[open] > summary svg { transform: rotate(180deg); }
@@ -566,10 +669,10 @@ html.light [class*="text-brand-300"] { color: #4338ca; }
 .catalog-sort-menu button:hover,
 .catalog-sort-menu button:focus-visible {
   outline: none;
-  background: color-mix(in srgb, #6478ff 12%, var(--app-surface));
+  background: color-mix(in srgb, rgb(var(--brand-vivid)) 12%, var(--app-surface));
 }
-.catalog-sort-menu button.is-selected { color: #7587ff; font-weight: 650; }
-html.light .catalog-sort-menu button.is-selected { color: #4338ca; }
+.catalog-sort-menu button.is-selected { color: rgb(var(--brand-vivid-text)); font-weight: 650; }
+html.light .catalog-sort-menu button.is-selected { color: rgb(var(--brand-ink)); }
 .catalog-sort-menu button svg { color: inherit; }
 
 @keyframes catalog-sort-in {
@@ -609,7 +712,7 @@ html.light [class~="bg-emerald-400/10"],
 html.light [class~="bg-emerald-400/[0.05]"],
 html.light [class~="bg-emerald-400/[0.07]"] { background-color: #ecfdf5; }
 html.light [class~="bg-blue-500/10"],
-html.light [class~="bg-brand-500/10"] { background-color: #eff6ff; }
+html.light [class~="bg-brand-500/10"] { background-color: rgb(var(--brand-wash)); }
 
 html.lite.lite-reduce-motion,
 html.lite.lite-reduce-motion * {
@@ -868,7 +971,7 @@ html.lite.lite-flat-backgrounds .bg-\[\#0a1020\]\/95 {
   position: absolute;
   inset: -6px;
   border-radius: inherit;
-  border: 2px solid rgba(91, 108, 240, 0.6);
+  border: 2px solid rgb(var(--brand-500) / 0.6);
   animation: tour-ping 2.1s ease-out infinite;
 }
 @keyframes tour-ping {
@@ -887,7 +990,7 @@ html.lite.lite-flat-backgrounds .bg-\[\#0a1020\]\/95 {
   background: linear-gradient(165deg, rgba(25, 21, 50, 0.98), rgba(11, 13, 26, 0.99));
   box-shadow:
     0 30px 80px rgba(0, 0, 0, 0.65),
-    0 0 0 1px rgba(91, 108, 240, 0.12),
+    0 0 0 1px rgb(var(--brand-500) / 0.12),
     inset 0 1px rgba(255, 255, 255, 0.06);
   backdrop-filter: blur(18px);
   transition:
@@ -906,9 +1009,9 @@ html.light .tour-coach {
   font-weight: 800;
   letter-spacing: 0.13em;
   text-transform: uppercase;
-  color: #b9a8ff;
+  color: rgb(var(--brand-lilac));
 }
-html.light .tour-eyebrow { color: #6947ee; }
+html.light .tour-eyebrow { color: rgb(var(--brand-ink-lilac)); }
 .tour-title {
   margin: 10px 0 0;
   font-size: 17px;
@@ -950,7 +1053,7 @@ html.light .tour-text { color: #475569; }
   position: absolute;
   inset: 0;
   border-radius: 99px;
-  background: radial-gradient(circle at 34% 30%, #fff, #b9a8ff 62%, #4453d8);
+  background: radial-gradient(circle at 34% 30%, #fff, rgb(var(--brand-lilac)) 62%, rgb(var(--brand-600)));
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
 }
 .tour-ghost.is-tap::after {
@@ -972,7 +1075,7 @@ html.light .tour-text { color: #475569; }
   width: 1.5px;
   height: 1em;
   vertical-align: -2px;
-  background: #b9a8ff;
+  background: rgb(var(--brand-lilac));
   animation: tour-caret 0.9s steps(1) infinite;
 }
 @keyframes tour-caret { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
@@ -1022,7 +1125,7 @@ html.lite.lite-reduce-motion .tour-spot::after { animation: none; }
   display: block;
   height: 100%;
   border-radius: 99px;
-  background: linear-gradient(90deg, #6b79f3, #4453d8);
+  background: linear-gradient(90deg, rgb(var(--brand-grad-soft)), rgb(var(--brand-600)));
   transition: width 0.35s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .tour-count {
@@ -1058,8 +1161,8 @@ html.light .tour-done { background: rgba(244, 246, 251, 0.92); }
   display: grid;
   place-items: center;
   color: #fff;
-  background: linear-gradient(135deg, #6b79f3 0%, #4453d8 100%);
-  box-shadow: 0 0 40px rgba(91, 108, 240, 0.22);
+  background: linear-gradient(135deg, rgb(var(--brand-grad-soft)) 0%, rgb(var(--brand-600)) 100%);
+  box-shadow: 0 0 40px rgb(var(--brand-500) / 0.22);
   animation: tour-pop 0.5s cubic-bezier(0.2, 1.3, 0.4, 1) both;
 }
 @keyframes tour-pop {
@@ -1106,8 +1209,8 @@ html.lite.lite-reduce-motion .signum-loading-step {
 .transfer-reveal.is-open { grid-template-rows: 1fr; opacity: 1; visibility: visible; }
 .transfer-stage { animation: transfer-enter 260ms ease both; }
 .transfer-app { transition: background-color 180ms ease, border-color 180ms ease; }
-.select-menu-icon { display: grid; flex-shrink: 0; width: 32px; height: 32px; place-items: center; border-radius: 10px; background: color-mix(in srgb, #6478ff 12%, transparent); color: #a5b4fc; }
-html.light .select-menu-icon { color: #4f46e5; }
+.select-menu-icon { display: grid; flex-shrink: 0; width: 32px; height: 32px; place-items: center; border-radius: 10px; background: color-mix(in srgb, rgb(var(--brand-vivid)) 12%, transparent); color: rgb(var(--brand-300)); }
+html.light .select-menu-icon { color: rgb(var(--brand-ink-soft)); }
 .device-select-trigger.field { min-height: 60px; padding: 10px 12px; font-weight: 600; }
 .select-menu-popup { animation: select-menu-in 160ms ease-out both; }
 @keyframes select-menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
@@ -1125,19 +1228,19 @@ html.light .select-menu-icon { color: #4f46e5; }
 .transfer-step-title { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; }
 .transfer-step-number { font-size: 10px; opacity: .6; font-variant-numeric: tabular-nums; }
 .transfer-step-subtitle { display: block; margin-top: 4px; font-size: 10px; line-height: 1.5; color: var(--app-muted); }
-.transfer-step-line { position: absolute; bottom: 0; left: 0; height: 2px; width: 100%; background: #7887ff; transform: scaleX(0); transform-origin: left; transition: transform 450ms ease; }
-.transfer-step.is-current { color: var(--app-text); border-color: color-mix(in srgb, #7887ff 45%, var(--app-border)); background: linear-gradient(120deg, color-mix(in srgb, #6478ff 15%, var(--app-surface)), var(--app-surface)); box-shadow: 0 5px 20px #6478ff0d; }
-.transfer-step.is-current .transfer-step-symbol { color: #a5b4fc; background: #6478ff26; border-color: #7887ff40; }
+.transfer-step-line { position: absolute; bottom: 0; left: 0; height: 2px; width: 100%; background: rgb(var(--brand-vivid-soft)); transform: scaleX(0); transform-origin: left; transition: transform 450ms ease; }
+.transfer-step.is-current { color: var(--app-text); border-color: color-mix(in srgb, rgb(var(--brand-vivid-soft)) 45%, var(--app-border)); background: linear-gradient(120deg, color-mix(in srgb, rgb(var(--brand-vivid)) 15%, var(--app-surface)), var(--app-surface)); box-shadow: 0 5px 20px rgb(var(--brand-vivid) / 0.051); }
+.transfer-step.is-current .transfer-step-symbol { color: rgb(var(--brand-300)); background: rgb(var(--brand-vivid) / 0.149); border-color: rgb(var(--brand-vivid-soft) / 0.251); }
 .transfer-step.is-current .transfer-step-line { transform: scaleX(.38); animation: transfer-step-breathe 2.6s ease-in-out infinite; }
 .transfer-step.is-complete .transfer-step-symbol { color: #34d399; background: #34d39912; border-color: #34d39930; }
 .transfer-step.is-complete .transfer-step-line { background: #34d399; transform: scaleX(1); }
 .transfer-device-card { min-width: 0; padding: 14px; border: 1px solid var(--app-border); border-radius: 16px; background: color-mix(in srgb, var(--app-bg) 35%, transparent); }
 .transfer-device-role { display: flex; align-items: center; gap: 7px; color: var(--app-text); font-size: 12px; font-weight: 650; }
-.transfer-device-dot { width: 6px; height: 6px; border-radius: 50%; background: #a5b4fc; box-shadow: 0 0 0 3px #a5b4fc12; }
+.transfer-device-dot { width: 6px; height: 6px; border-radius: 50%; background: rgb(var(--brand-300)); box-shadow: 0 0 0 3px rgb(var(--brand-300) / 0.071); }
 .is-target .transfer-device-dot { background: #34d399; box-shadow: 0 0 0 3px #34d39912; }
 .transfer-route { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; padding: 12px 0 0; font-size: 12px; font-weight: 600; color: var(--app-text); }
-.transfer-route svg { color: #818cf8; }
-html.light .transfer-step.is-current .transfer-step-symbol { color: #4f46e5; }
+.transfer-route svg { color: rgb(var(--brand-400)); }
+html.light .transfer-step.is-current .transfer-step-symbol { color: rgb(var(--brand-ink-soft)); }
 html.light .transfer-step.is-complete .transfer-step-symbol { color: #059669; }
 @keyframes transfer-step-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
 @media (max-width: 640px) { .transfer-steps { gap: 6px; } .transfer-step { flex-direction: column; align-items: flex-start; gap: 9px; padding: 12px 8px; } .transfer-step-title { font-size: 11px; gap: 4px; } .transfer-step-subtitle { font-size: 9px; } }
@@ -1171,7 +1274,7 @@ html.lite.lite-reduce-motion .transfer-step.is-current .transfer-step-line { ani
   background: var(--app-surface);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px var(--app-border);
 }
-.scope-switch button:focus-visible { outline: 2px solid #5f70f2; outline-offset: 1px; }
+.scope-switch button:focus-visible { outline: 2px solid rgb(var(--brand-grad-from)); outline-offset: 1px; }
 .scope-count {
   min-width: 20px;
   padding: 1px 6px;
@@ -1206,7 +1309,7 @@ html.light .scope-switch button.is-active { box-shadow: 0 1px 2px rgba(15, 23, 4
 }
 .about-link-telegram .about-link-icon { background: #2aabee; }
 .about-link-telegram:hover { border-color: rgba(42, 171, 238, 0.45); }
-.about-link-site .about-link-icon { background: #4b5ce2; }
+.about-link-site .about-link-icon { background: rgb(var(--brand-grad-to)); }
 .about-link-site:hover { border-color: rgba(95, 112, 242, 0.5); }
 html.light .about-page .divide-white\/\[0\.06\] > * + * { border-color: rgba(15, 23, 42, 0.08); }
 
@@ -1239,7 +1342,7 @@ html.light .about-page .divide-white\/\[0\.06\] > * + * { border-color: rgba(15,
 .setup-ring { position: relative; width: 112px; height: 112px; }
 .setup-ring > svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
 .setup-ring-track { fill: none; stroke: color-mix(in srgb, var(--app-text) 8%, transparent); stroke-width: 4; }
-.setup-ring-value { fill: none; stroke: #5b6cf0; stroke-width: 4; stroke-linecap: round; transition: stroke-dashoffset 0.45s cubic-bezier(0.4, 0, 0.2, 1), stroke 0.3s ease; }
+.setup-ring-value { fill: none; stroke: rgb(var(--brand-500)); stroke-width: 4; stroke-linecap: round; transition: stroke-dashoffset 0.45s cubic-bezier(0.4, 0, 0.2, 1), stroke 0.3s ease; }
 .setup-ring.is-idle .setup-ring-value { opacity: 0; }
 .setup-ring.is-done .setup-ring-value { stroke: #34d399; }
 .setup-ring.is-error .setup-ring-value { stroke: #fb7185; }
@@ -1257,8 +1360,8 @@ html.light .about-page .divide-white\/\[0\.06\] > * + * { border-color: rgba(15,
 button.setup-row { width: 100%; text-align: left; cursor: pointer; transition: background-color 0.15s ease; }
 button.setup-row:hover { background: color-mix(in srgb, var(--app-text) 4%, transparent); }
 .setup-row + .setup-row { border-top: 1px solid var(--app-border); border-radius: 0; }
-.setup-row-icon { display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; border-radius: 10px; color: #a5b4fc; background: rgba(91, 108, 240, 0.14); }
-html.light .setup-row-icon { color: #4338ca; background: #eef2ff; }
+.setup-row-icon { display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; border-radius: 10px; color: rgb(var(--brand-300)); background: rgb(var(--brand-500) / 0.14); }
+html.light .setup-row-icon { color: rgb(var(--brand-ink)); background: rgb(var(--brand-50)); }
 .setup-cta { padding-top: 12px; padding-bottom: 12px; font-size: 15px; transition: filter 0.15s ease, transform 0.12s ease; }
 .setup-cta:active { transform: scale(0.98); }
 .setup-stage { display: flex; align-items: center; gap: 12px; padding: 10px 12px; font-size: 13px; color: var(--app-muted); transition: color 0.25s ease; }
@@ -1266,334 +1369,16 @@ html.light .setup-row-icon { color: #4338ca; background: #eef2ff; }
 .setup-stage.is-active { color: var(--app-text); font-weight: 600; }
 .setup-stage.is-done { color: var(--app-text); }
 .setup-stage-dot { display: grid; place-items: center; width: 20px; height: 20px; flex-shrink: 0; border-radius: 99px; border: 1.5px solid color-mix(in srgb, var(--app-text) 18%, transparent); transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease; }
-.setup-stage.is-active .setup-stage-dot { border-color: #818cf8; }
+.setup-stage.is-active .setup-stage-dot { border-color: rgb(var(--brand-400)); }
 .setup-stage.is-done .setup-stage-dot { border-color: transparent; background: #10b981; color: #fff; }
 .setup-stage.is-done .setup-stage-dot svg { animation: setup-pop 0.32s cubic-bezier(0.3, 1.4, 0.5, 1) both; }
-.setup-stage-pulse { width: 8px; height: 8px; border-radius: 99px; background: #818cf8; animation: setup-pulse 1.2s ease-in-out infinite; }
+.setup-stage-pulse { width: 8px; height: 8px; border-radius: 99px; background: rgb(var(--brand-400)); animation: setup-pulse 1.2s ease-in-out infinite; }
 .setup-error { display: flex; gap: 10px; max-height: 120px; overflow-y: auto; border-radius: 14px; border: 1px solid rgba(251, 113, 133, 0.25); background: rgba(251, 113, 133, 0.07); padding: 12px 14px; font-size: 13px; line-height: 1.45; color: #fda4af; }
 html.light .setup-error { color: #be123c; background: #fff1f2; }
 
 @media (prefers-reduced-motion: reduce) {
   .setup-enter, .setup-page, .setup-message, .setup-ring > svg, .setup-ring-icon, .setup-badge,
   .setup-badge svg, .setup-stage-dot svg, .setup-stage-pulse { animation: none !important; }
-}
-
-/* ── Маркет ─────────────────────────────────────────────────────────────────
-   Анимации короткие и только на появление/отклик: элементы въезжают снизу
-   лесенкой (--i — порядковый номер), окно покупки раскрывается из центра,
-   этапы установки заполняют линию прогресса. Ключевые кадры задают только
-   начальное состояние, поэтому при отключённой анимации (lite-reduce-motion,
-   prefers-reduced-motion) всё просто видно сразу. */
-@keyframes market-rise {
-  from { opacity: 0; transform: translateY(12px) scale(0.985); }
-}
-@keyframes market-fade {
-  from { opacity: 0; transform: translateY(6px); }
-}
-@keyframes market-backdrop-in { from { opacity: 0; } }
-@keyframes market-backdrop-out { to { opacity: 0; } }
-@keyframes market-sheet-in {
-  from { opacity: 0; transform: translateY(18px) scale(0.96); }
-}
-@keyframes market-sheet-out {
-  to { opacity: 0; transform: translateY(10px) scale(0.97); }
-}
-@keyframes market-pop {
-  0% { transform: scale(0.4); opacity: 0; }
-  60% { transform: scale(1.12); opacity: 1; }
-  100% { transform: scale(1); }
-}
-@keyframes market-ring {
-  from { transform: scale(0.8); opacity: 0.55; }
-  to { transform: scale(1.9); opacity: 0; }
-}
-@keyframes market-draw { from { stroke-dashoffset: 30; } }
-@keyframes market-line { from { transform: scaleX(0); } }
-@keyframes market-breathe {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(91, 108, 240, 0.32); }
-  50% { box-shadow: 0 0 0 5px rgba(91, 108, 240, 0); }
-}
-
-.market-rise {
-  animation: market-rise 0.46s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-  animation-delay: calc(min(var(--i, 0), 14) * 45ms);
-}
-.market-fade { animation: market-fade 0.28s ease-out both; }
-
-/* Шапка: мягкая подложка с точечным узором справа, без подсветок. */
-.market-hero {
-  position: relative;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--app-surface) 92%, #5b6cf0 8%);
-}
-.market-hero-dots {
-  position: absolute;
-  inset: 0 0 0 45%;
-  pointer-events: none;
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--app-text) 22%, transparent) 1px, transparent 1.2px);
-  background-size: 14px 14px;
-  mask-image: linear-gradient(to left, #000 0%, transparent 85%);
-  -webkit-mask-image: linear-gradient(to left, #000 0%, transparent 85%);
-  opacity: 0.5;
-}
-.market-stat {
-  border-radius: 14px;
-  border: 1px solid var(--app-border);
-  background: color-mix(in srgb, var(--app-bg) 55%, transparent);
-  padding: 12px 16px;
-  min-width: 118px;
-}
-html.light .market-stat { background: rgba(255, 255, 255, 0.75); }
-
-/* Как это работает: шаги на одной линии, линия прорисовывается слева направо. */
-.market-steps { position: relative; }
-.market-steps-line {
-  position: absolute;
-  left: 20px;
-  /* До иконки последнего шага: колонок 4, промежуток 16px. */
-  right: calc((100% - 48px) / 4 - 20px);
-  top: 19px;
-  height: 2px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, rgba(91, 108, 240, 0.55), rgba(91, 108, 240, 0.12));
-  transform-origin: left center;
-  animation: market-line 0.9s 0.15s cubic-bezier(0.4, 0, 0.2, 1) both;
-}
-.market-step-dot {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  border: 1px solid rgba(129, 140, 248, 0.28);
-  background: color-mix(in srgb, var(--app-surface) 70%, #5b6cf0 30%);
-  color: #c7d2fe;
-}
-html.light .market-step-dot { color: #4338ca; background: #eef2ff; }
-.market-step-num {
-  position: absolute;
-  right: -6px;
-  top: -6px;
-  display: grid;
-  place-items: center;
-  width: 17px;
-  height: 17px;
-  border-radius: 99px;
-  font-size: 10px;
-  font-weight: 800;
-  color: #fff;
-  background: #4b5ce2;
-  box-shadow: 0 0 0 2px var(--app-surface);
-}
-
-/* Поиск. */
-.market-search { transition: border-color 0.2s ease, box-shadow 0.2s ease; }
-.market-search:focus-within {
-  border-color: rgba(129, 140, 248, 0.5);
-  box-shadow: 0 0 0 4px rgba(91, 108, 240, 0.12);
-}
-.market-search:focus-within .market-search-icon { color: #818cf8; transform: scale(1.08); }
-.market-search-icon { transition: color 0.2s ease, transform 0.2s ease; }
-
-/* Категории. */
-.market-cat {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  border-radius: 12px;
-  padding: 8px 14px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--app-muted);
-  border: 1px solid transparent;
-  transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
-}
-.market-cat:hover { color: var(--app-text); background: color-mix(in srgb, var(--app-text) 5%, transparent); }
-.market-cat:active { transform: scale(0.96); }
-.market-cat.is-active {
-  color: #a5b4fc;
-  background: rgba(91, 108, 240, 0.15);
-  border-color: rgba(129, 140, 248, 0.25);
-}
-html.light .market-cat.is-active { color: #4338ca; background: #eef2ff; }
-.market-cat-count {
-  min-width: 20px;
-  border-radius: 6px;
-  padding: 1px 5px;
-  font-size: 11px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-  background: color-mix(in srgb, var(--app-text) 7%, transparent);
-  transition: background-color 0.18s ease;
-}
-.market-cat.is-active .market-cat-count { background: rgba(91, 108, 240, 0.25); }
-
-/* Продавцы. */
-.market-seller {
-  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
-}
-.market-seller:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--app-text) 18%, transparent); }
-.market-seller:active { transform: scale(0.98); }
-.market-seller.is-active {
-  border-color: rgba(129, 140, 248, 0.55);
-  background: color-mix(in srgb, var(--app-surface) 86%, #5b6cf0 14%);
-  box-shadow: 0 0 0 1px rgba(129, 140, 248, 0.3), 0 10px 24px rgba(0, 0, 0, 0.2);
-}
-html.light .market-seller.is-active { background: #eef2ff; }
-.market-seller-check { animation: market-pop 0.32s cubic-bezier(0.3, 1.4, 0.5, 1) both; }
-.market-seller-avatar { transition: transform 0.25s cubic-bezier(0.3, 1.4, 0.5, 1); }
-.market-seller:hover .market-seller-avatar { transform: rotate(-6deg) scale(1.05); }
-
-/* Карточка приложения. */
-.market-card-icon { transition: transform 0.35s cubic-bezier(0.3, 1.3, 0.5, 1); }
-.app-card:hover .market-card-icon { transform: translateY(-4px) rotate(-3deg) scale(1.04); }
-.market-card-blob { transition: opacity 0.3s ease, transform 0.5s ease; }
-.app-card:hover .market-card-blob { opacity: 0.38; transform: scale(1.2); }
-.market-card-go {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 10px;
-  color: #fff;
-  background: linear-gradient(180deg, #5f70f2 0%, #4b5ce2 100%);
-  opacity: 0;
-  transform: translateX(-8px) scale(0.85);
-  transition: opacity 0.2s ease, transform 0.25s cubic-bezier(0.3, 1.3, 0.5, 1);
-}
-.app-card:hover .market-card-go,
-.app-card:focus-visible .market-card-go { opacity: 1; transform: none; }
-.market-card-price { transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1); }
-
-/* Окно покупки. */
-.market-backdrop { animation: market-backdrop-in 0.2s ease-out both; }
-.market-backdrop.is-closing { animation: market-backdrop-out 0.18s ease-in both; }
-.market-sheet { animation: market-sheet-in 0.32s cubic-bezier(0.2, 0.9, 0.25, 1.05) both; }
-.market-backdrop.is-closing .market-sheet { animation: market-sheet-out 0.18s ease-in both; }
-
-.market-segment {
-  position: relative;
-  display: grid;
-  grid-auto-columns: 1fr;
-  grid-auto-flow: column;
-  padding: 4px;
-  border-radius: 12px;
-  border: 1px solid var(--app-border);
-}
-.market-segment-thumb {
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  left: 4px;
-  border-radius: 9px;
-  background: rgba(91, 108, 240, 0.18);
-  box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.25);
-  transition: transform 0.28s cubic-bezier(0.3, 1.2, 0.5, 1);
-}
-html.light .market-segment-thumb { background: #e0e7ff; }
-.market-segment button {
-  position: relative;
-  z-index: 1;
-  padding: 6px 12px;
-  border-radius: 9px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--app-muted);
-  transition: color 0.2s ease;
-}
-.market-segment button:hover { color: var(--app-text); }
-.market-segment button.is-active { color: #a5b4fc; }
-html.light .market-segment button.is-active { color: #4338ca; }
-
-.market-row {
-  transition: transform 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
-}
-.market-row:hover {
-  transform: translateX(3px);
-  border-color: rgba(129, 140, 248, 0.35);
-  background: color-mix(in srgb, var(--app-surface) 92%, #5b6cf0 8%);
-}
-.market-row:active { transform: scale(0.99); }
-.market-row-arrow { transition: transform 0.2s ease, color 0.2s ease; }
-.market-row:hover .market-row-arrow { transform: translateX(3px); color: #a5b4fc; }
-
-/* Этапы установки: вертикальная линия заполняется по мере прохождения. */
-.market-progress {
-  height: 4px;
-  border-radius: 99px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--app-text) 8%, transparent);
-}
-.market-progress > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #5b6cf0, #34d399);
-  transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.market-stepper { position: relative; }
-.market-stepper-track,
-.market-stepper-fill {
-  position: absolute;
-  left: 25px;
-  top: 24px;
-  width: 2px;
-  border-radius: 2px;
-}
-.market-stepper-track { bottom: 24px; background: color-mix(in srgb, var(--app-text) 8%, transparent); }
-.market-stepper-fill {
-  background: linear-gradient(180deg, #34d399, #5b6cf0);
-  transition: height 0.55s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.market-step {
-  position: relative;
-  transition: background-color 0.3s ease, color 0.3s ease, box-shadow 0.3s ease;
-}
-.market-step-glyph {
-  position: relative;
-  z-index: 1;
-  transition: background-color 0.3s ease, color 0.3s ease;
-}
-.market-step.is-active .market-step-glyph { animation: market-breathe 1.8s ease-in-out infinite; }
-.market-step.is-done .market-step-glyph svg { animation: market-pop 0.34s cubic-bezier(0.3, 1.4, 0.5, 1) both; }
-.market-step-glyph { background: var(--app-surface); }
-.market-step.is-pending .market-step-glyph { background: color-mix(in srgb, var(--app-surface) 92%, var(--app-text) 8%); }
-.market-step.is-done .market-step-glyph { background: color-mix(in srgb, var(--app-surface) 80%, #34d399 20%); }
-.market-step.is-active .market-step-glyph { background: color-mix(in srgb, var(--app-surface) 72%, #5b6cf0 28%); }
-
-/* Успешная установка. */
-.market-success { position: relative; display: grid; place-items: center; width: 72px; height: 72px; }
-.market-success-ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 22px;
-  border: 2px solid rgba(52, 211, 153, 0.55);
-  animation: market-ring 1.1s 0.15s ease-out both;
-}
-.market-success-core {
-  display: grid;
-  place-items: center;
-  width: 72px;
-  height: 72px;
-  border-radius: 22px;
-  color: #6ee7b7;
-  background: rgba(52, 211, 153, 0.15);
-  animation: market-pop 0.45s cubic-bezier(0.3, 1.4, 0.5, 1) both;
-}
-html.light .market-success-core { color: #047857; background: #d1fae5; }
-.market-success-core path {
-  stroke-dasharray: 30;
-  animation: market-draw 0.45s 0.25s ease-out both;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .market-rise, .market-fade, .market-backdrop, .market-sheet, .market-steps-line,
-  .market-seller-check, .market-success-ring, .market-success-core, .market-success-core path,
-  .market-step-glyph, .market-step-glyph svg, .market-backdrop.is-closing,
-  .market-backdrop.is-closing .market-sheet { animation: none !important; }
-  .market-seller:hover, .market-row:hover, .app-card:hover .market-card-icon { transform: none; }
 }
 
 /* Скелеты загрузки: мягкий перелив вместо крутящегося индикатора. */

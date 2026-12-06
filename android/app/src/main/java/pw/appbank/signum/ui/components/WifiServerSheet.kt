@@ -1,12 +1,19 @@
 package pw.appbank.signum.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.foundation.Image
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -52,20 +58,31 @@ fun WifiServerSheet(
     onStop: () -> Unit,
 ) {
     val c = signumColors
-    val ctx = LocalContext.current
+    val copy = rememberCopyText()
+    // Размер файла читаем один раз, а не на каждой перекомпоновке.
+    val sizeMb = remember(serving.ipa) { serving.ipa.length() / 1_048_576 }
+    // «Назад» останавливает сервер — то же, что крестик: иначе окно оставалось
+    // висеть, а «Назад» уводил экран под ним.
+    BackHandler(onBack = onStop)
     Box(
         Modifier
             .fillMaxSize()
-            .background(androidx.compose.ui.graphics.Color(0x88000000))
-            .clickable(enabled = false) {},
+            .background(c.scrim)
+            // Касания не проходят к экрану под окном (выключенный clickable
+            // их не забирал).
+            .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } }
+            .statusBarsPadding()
+            .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             Modifier
-                .padding(22.dp)
+                .padding(20.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(c.surface)
+                .clip(RoundedCornerShape(28.dp))
+                .background(c.dialog)
+                .border(1.dp, c.border, RoundedCornerShape(28.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -94,7 +111,7 @@ fun WifiServerSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                "версия ${serving.version} · ${serving.ipa.length() / 1_048_576} МБ",
+                "версия ${serving.version} · $sizeMb МБ",
                 color = c.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
@@ -117,10 +134,7 @@ fun WifiServerSheet(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.inset)
-                    .clickable {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Signum", serving.url))
-                    }
+                    .clickable(role = Role.Button, onClickLabel = "Скопировать ссылку") { copy(serving.url) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

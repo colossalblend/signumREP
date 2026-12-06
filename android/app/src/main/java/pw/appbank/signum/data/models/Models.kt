@@ -344,6 +344,8 @@ data class SigningStatus(
 
 data class AppSettings(
     val theme: String = "dark",
+    /** Цвета обоев (Material You, Android 12+) вместо фирменных. */
+    val dynamicColor: Boolean = false,
     val autoUpdate: Boolean = true,
     val liteDesign: Boolean = false,
     val detailedErrors: Boolean = false,
