@@ -57,4 +57,34 @@
     <string name="sign_fayl_mozhno_vybrat_zaranee">Файл можно выбрать заранее. Перед установкой подключите iPhone кабелем на вкладке «iPhone».</string>
     <string name="sign_tolko_uzhe_podpisannye_fayly">Только уже подписанные файлы</string>
     <string name="sign_android_stavit_ipa_kak">Android ставит IPA как есть: из App Store (через Signum), подписанные сертификатом разработчика или подготовленные на компьютере. Переподпись и настройки IPA (имя, bundle id, мин. iOS) доступны в Signum для компьютера.</string>
+    <!-- DevicesScreen -->
+    <string name="dev_ustroystva">Устройства</string>
+    <string name="dev_iphone_i_ipad_podklyuchennye">iPhone и iPad, подключённые к телефону кабелем</string>
+    <string name="dev_obnovit">Обновить</string>
+    <string name="dev_iphone_ne_nayden">iPhone не найден</string>
+    <string name="dev_podklyuchite_razblokirovannyy_iphone_kabelem">Подключите разблокированный iPhone кабелем (USB-C или через переходник OTG). Разрешите Signum доступ к устройству на этом телефоне, затем на iPhone нажмите «Доверять».</string>
+    <string name="dev_razreshit_dostup">Разрешить доступ</string>
+    <string name="dev_doveryat_ustroystvu">Доверять устройству</string>
+    <string name="dev_podklyuchennye">Подключённые · %1$s</string>
+    <string name="dev_ustanovlennye_prilozheniya">Установленные приложения</string>
+    <string name="dev_spisok_prilozheniy_ne_zagruzhaetsya">Список приложений не загружается автоматически — это ускоряет открытие страницы.</string>
+    <string name="dev_pokazat_prilozheniya">Показать приложения</string>
+    <string name="dev_poisk_po_ustanovlennym_prilozheniyam">Поиск по установленным приложениям</string>
+    <string name="dev_vse">Все</string>
+    <string name="dev_sgruzhennye">Сгруженные</string>
+    <string name="dev_vosstanovit_vse">Восстановить все</string>
+    <string name="dev_nichego_ne_naydeno">Ничего не найдено</string>
+    <string name="dev_doverie_est">Доверие есть</string>
+    <string name="dev_net_doveriya">Нет доверия</string>
+    <string name="dev_vybrano">Выбрано</string>
+    <string name="dev_sistema">Система</string>
+    <string name="dev_model">Модель</string>
+    <string name="dev_zaryad">Заряд</string>
+    <string name="dev_podklyuchenie">Подключение</string>
+    <string name="dev_kabel">Кабель</string>
+    <string name="dev_razblokiruyte_iphone_i_nazhmite">Разблокируйте iPhone и нажмите «Доверять устройству». На iPhone появится запрос — подтвердите его кодом-паролем.</string>
+    <string name="dev_razreshit_dostup_k_usb">Разрешить доступ к USB</string>
+    <string name="dev_perepodklyuchit_doverie">Переподключить доверие</string>
+    <string name="dev_sgruzheno">Сгружено</string>
+    <string name="dev_vosstanovit">Восстановить</string>
 </resources>
