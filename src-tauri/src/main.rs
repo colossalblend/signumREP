@@ -7216,7 +7216,45 @@ async fn run_ipatool_version_metadata(
         "-i".into(), adam_id.to_string(),
         "--external-version-id".into(), external_version_id.to_string(),
     ]);
-    run_process_raw_error(program, &args, timeout, None).await
+    // IPA_Downloader повторяет get-version-metadata один раз, последовательно:
+    // одиночный сетевой сбой CDN/Apple не должен оставлять сборку без подписи
+    // и минимальной iOS. Таймаут не повторяем — он уже выел бюджет.
+    let first = run_process_raw_error(program, &args, timeout, None).await;
+    match first {
+        Err(error) if version_metadata_retry_worthwhile(&error) => {
+            ipatool_debug_log(&format!(
+                "get-version-metadata retry {adam_id}:{external_version_id}: {}",
+                technical_excerpt(&error, 200)
+            ));
+            run_process_raw_error(program, &args, timeout, None).await
+        }
+        other => other,
+    }
+}
+
+/// Повторять ли неудачный get-version-metadata. Не повторяем таймаут (второй
+/// съел бы весь бюджет страницы), истёкший вход и запрос кода — повтор не
+/// поможет, а лишний запрос к Apple с протухшим токеном ни к чему.
+fn version_metadata_retry_worthwhile(error: &str) -> bool {
+    if is_process_timeout_error(error) {
+        return false;
+    }
+    let lowered = error.to_ascii_lowercase();
+    !(is_password_token_expired_error(error)
+        || is_two_factor_error(error)
+        || lowered.contains("not logged in"))
+}
+
+#[cfg(test)]
+mod version_metadata_retry_tests {
+    use super::*;
+
+    #[test]
+    fn retries_network_failures_only() {
+        assert!(version_metadata_retry_worthwhile("curl: (56) Failure when receiving data from the peer"));
+        assert!(!version_metadata_retry_worthwhile(&format!("{PROCESS_TIMEOUT_PREFIX} (20 с).")));
+        assert!(!version_metadata_retry_worthwhile("Error: not logged in"));
+    }
 }
 
 async fn min_ios_with_reserve<P, R, F>(primary: P, reserve: R) -> Option<String>
@@ -12605,6 +12643,29 @@ fn session_lookup_missed_engine(error: &str) -> bool {
     is_keychain_missing_item_error(&clean) || clean.to_ascii_lowercase().contains("not logged in")
 }
 
+/// Спрашивать ли `auth info` у других движков, когда основной не нашёл вход.
+///
+/// Если основной — v5 (ipatool-cpp), нет: как и IPA_Downloader, работаем одним
+/// движком. Go-движок при опросе переписывает `~/.ipatool/cookies` в свой JSON
+/// и переименовывает libcurl-jar в `cookies.corrupt`, а «не вошли» у v5 значит
+/// ровно это — сессии нет, нужен вход. Перебор остаётся только для старых
+/// движков (v4), которым мог достаться стор, записанный другим.
+fn cross_engine_session_probe_allowed(primary: &str) -> bool {
+    !is_cpp_ipatool(primary)
+}
+
+#[cfg(test)]
+mod cross_engine_probe_tests {
+    use super::*;
+
+    #[test]
+    fn v5_never_probes_other_engines() {
+        assert!(!cross_engine_session_probe_allowed("/a/v5/ipatool"));
+        assert!(!cross_engine_session_probe_allowed("/x/ipatool-v5-1.3.7"));
+        assert!(cross_engine_session_probe_allowed("/a/v4/ipatool"));
+    }
+}
+
 async fn verify_ipatool_session(app: &AppHandle) -> Result<String, String> {
     let tools = resolve_tool_paths(app)?;
     let keychain = resolve_ipatool_keychain(app)?;
@@ -12613,7 +12674,7 @@ async fn verify_ipatool_session(app: &AppHandle) -> Result<String, String> {
     let Err(error) = first else {
         return first;
     };
-    if !session_lookup_missed_engine(&error) {
+    if !session_lookup_missed_engine(&error) || !cross_engine_session_probe_allowed(&tools.ipatool) {
         return Err(error);
     }
     // Every Go engine rewrites `~/.ipatool/cookies` in its own JSON format and
@@ -14059,7 +14120,9 @@ async fn resolve_session_state(
     // ~/.ipatool/account. Asking the engine that does not own the layout also
     // answers "not found in the keyring", so try the other one before calling
     // the session lost. This mirrors verify_ipatool_session().
-    if owner.as_ref().is_err_and(|error| session_lookup_missed_engine(error)) {
+    if owner.as_ref().is_err_and(|error| session_lookup_missed_engine(error))
+        && cross_engine_session_probe_allowed(&tools.ipatool)
+    {
         for (engine, candidate) in login_tool_paths(app) {
             if candidate.ipatool == tools.ipatool {
                 continue;
