@@ -413,4 +413,56 @@
     <string name="root_ne_udalos_zapustit_ustanovku">Не удалось запустить установку обновления.</string>
     <string name="root_iphone">iPhone</string>
     <string name="root_v_rabote_badge">в работе: %1$s</string>
+    <!-- Widgets -->
+    <string name="w_ochistit_poisk">Очистить поиск</string>
+    <string name="w_vyberite">Выберите</string>
+    <string name="w_poisk">Поиск…</string>
+    <string name="w_skopirovano">Скопировано</string>
+    <!-- WifiServerSheet -->
+    <string name="wifi_wi_fi_server_ustanovki">Wi-Fi сервер установки</string>
+    <string name="wifi_ostanovit_server">Остановить сервер</string>
+    <string name="wifi_versiya_mb">версия %1$s · %2$s МБ</string>
+    <string name="wifi_otkroyte_kameru_iphone_i">Откройте камеру iPhone и наведите на код, или введите ссылку в Safari:</string>
+    <string name="wifi_skopirovat_ssylku">Скопировать ссылку</string>
+    <string name="wifi_ne_zakryvayte_signum_i">Не закрывайте Signum и не отключайте Wi-Fi, пока iPhone скачивает приложение.</string>
+    <string name="wifi_qr_kod_so_ssylkoy">QR-код со ссылкой</string>
+    <!-- TestFlightSheet -->
+    <string name="tf_ustanovka_cherez_testflight">Установка через TestFlight</string>
+    <string name="tf_na_iphone_net_testflight">На iPhone нет TestFlight. Установите его из App Store — это бесплатное приложение Apple, без него приглашение не откроется.</string>
+    <string name="tf_qr_kod_priglasheniya_testflight">QR-код приглашения TestFlight</string>
+    <string name="tf_navedite_kameru_iphone_na">Наведите камеру iPhone на этот код.</string>
+    <string name="tf_otkroyte_vsplyvshuyu_ssylku_zapustitsya">Откройте всплывшую ссылку — запустится TestFlight.</string>
+    <string name="tf_nazhmite_prinyat_zatem_ustanovit">Нажмите «Принять», затем «Установить».</string>
+    <string name="tf_gotovo_poyavitsya_na_ekrane">Готово — %1$s появится на экране «Домой».</string>
+    <string name="tf_podelitsya">Поделиться</string>
+    <string name="tf_otpravit_ssylku">Отправить ссылку</string>
+    <!-- InstallMethodSheet -->
+    <string name="im_ustanovka_na_iphone">Установка на iPhone</string>
+    <string name="im_ischem_iphone">Ищем iPhone…</string>
+    <string name="im_iphone_nayden_vyberite_kak">iPhone найден — выберите, как поставить приложение.</string>
+    <string name="im_iphone_ne_nayden_dostupen">iPhone не найден — доступен Wi-Fi сервер, кабель не нужен.</string>
+    <string name="im_proveryaem_podklyuchenie">Проверяем подключение…</string>
+    <string name="im_iphone_ne_nayden_podklyuchite">iPhone не найден — подключите кабель и попробуйте снова</string>
+    <string name="im_iphone_nayden">iPhone найден</string>
+    <string name="im_wi_fi_server">Wi-Fi сервер</string>
+    <string name="im_qr_kod_i_ssylka">QR-код и ссылка: iPhone скачает и установит приложение сам</string>
+    <string name="im_kabel_ne_nuzhen">Кабель не нужен</string>
+    <string name="im_povtorit_poisk">Повторить поиск</string>
+    <!-- ActivationSheet -->
+    <string name="act_aktivatsiya_posle_ustanovki">Активация после установки</string>
+    <string name="act_dlya_vhoda_nuzhno_aktivirovat">Для входа нужно активировать приложение. Отсканируйте QR камерой iPhone.</string>
+    <string name="act_kod_na_10_minut">\u0020· код на 10 минут</string>
+    <string name="act_sleduyuschaya_smena_qr_cherez">Следующая смена QR через %1$s</string>
+    <string name="act_gotovim_qr_kod">Готовим QR-код…</string>
+    <string name="act_obnovit_qr">Обновить QR</string>
+    <string name="act_qr_kod">QR-код</string>
+    <string name="act_v_prilozhenii">В приложении</string>
+    <string name="act_kamera_iphone">Камера iPhone</string>
+    <string name="act_istek">истёк</string>
+    <string name="act_esche">ещё %1$s</string>
+    <string name="act_srok_qr_istek_seychas">Срок QR истёк — сейчас появится новый код.</string>
+    <string name="act_qr_kod_aktivatsii">QR-код активации %1$s</string>
+    <string name="act_qr_esche_ne_sgenerirovan">QR ещё не сгенерирован.</string>
+    <string name="act_ne_udalos_postroit_qr">Не удалось построить QR. Скопируйте данные вручную.</string>
+    <string name="act_skopirovat_dannye_qr">Скопировать данные QR</string>
 </resources>

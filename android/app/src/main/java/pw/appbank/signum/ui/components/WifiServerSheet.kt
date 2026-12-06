@@ -47,6 +47,8 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import pw.appbank.signum.data.device.InstallServer
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import pw.appbank.signum.R
 
 /**
  * Оверлей «Wi-Fi сервер установки»: QR-код, ссылка, подсказка и кнопка
@@ -91,14 +93,14 @@ fun WifiServerSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "Wi-Fi сервер установки",
+                    stringResource(R.string.wifi_wi_fi_server_ustanovki),
                     color = c.text,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = onStop) {
-                    Icon(Icons.Filled.Close, contentDescription = "Остановить сервер", tint = c.muted)
+                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.wifi_ostanovit_server), tint = c.muted)
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -111,7 +113,7 @@ fun WifiServerSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                "версия ${serving.version} · $sizeMb МБ",
+                stringResource(R.string.wifi_versiya_mb, serving.version, sizeMb),
                 color = c.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
@@ -121,7 +123,7 @@ fun WifiServerSheet(
             QrImage(content = serving.url, sizeDp = 232.dp)
             Spacer(Modifier.height(16.dp))
             Text(
-                "Откройте камеру iPhone и наведите на код, или введите ссылку в Safari:",
+                stringResource(R.string.wifi_otkroyte_kameru_iphone_i),
                 color = c.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
@@ -134,7 +136,7 @@ fun WifiServerSheet(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.inset)
-                    .clickable(role = Role.Button, onClickLabel = "Скопировать ссылку") { copy(serving.url) }
+                    .clickable(role = Role.Button, onClickLabel = stringResource(R.string.wifi_skopirovat_ssylku)) { copy(serving.url) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -144,11 +146,11 @@ fun WifiServerSheet(
                     fontSize = 13.sp,
                     modifier = Modifier.weight(1f),
                 )
-                Icon(Icons.Filled.ContentCopy, contentDescription = "Скопировать", tint = c.muted, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.cat_skopirovat), tint = c.muted, modifier = Modifier.size(16.dp))
             }
             Spacer(Modifier.height(14.dp))
             Text(
-                "Не закрывайте Signum и не отключайте Wi-Fi, пока iPhone скачивает приложение.",
+                stringResource(R.string.wifi_ne_zakryvayte_signum_i),
                 color = c.muted,
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
@@ -165,7 +167,7 @@ private fun QrImage(content: String, sizeDp: androidx.compose.ui.unit.Dp) {
     qr?.let {
         Image(
             bitmap = it.asImageBitmap(),
-            contentDescription = "QR-код со ссылкой",
+            contentDescription = stringResource(R.string.wifi_qr_kod_so_ssylkoy),
             modifier = Modifier
                 .size(sizeDp)
                 .clip(RoundedCornerShape(18.dp))
