@@ -163,6 +163,16 @@ fn looks_like_2fa_prompt(lowered: &str) -> bool {
     PROMPT_MARKERS.iter().any(|marker| lowered.contains(marker))
 }
 
+/// Сколько раз движок уже спросил код. Если после отправленного кода
+/// подсказка появилась снова — код не принят, и движок ждёт другой из stdin:
+/// без этой проверки сессия висела бы до общего лимита (10 минут).
+fn prompt_count(lowered: &str) -> usize {
+    PROMPT_MARKERS
+        .iter()
+        .map(|marker| lowered.matches(marker).count())
+        .sum()
+}
+
 // ── Реализация: Windows (ConPTY) и macOS/Linux (openpty) ────────────────────
 
 #[cfg(any(target_os = "windows", unix))]
@@ -367,10 +377,12 @@ mod imp {
         let started = Instant::now();
         let mut parked: Option<tokio::sync::mpsc::Receiver<String>> = None;
         let mut code_sent: Option<String> = None;
+        let mut prompts_at_code = 0usize;
         let mut park_tx = Some(park_tx);
 
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            // Свой флаг (новый вход, сброс стора) или «Отменить» в форме входа.
+            if cancel.load(Ordering::Relaxed) || crate::active_login_cancelled() {
                 session.kill();
                 crate::ipatool_debug_log("pty-login cancelled");
                 return Err("Вход отменён.".into());
@@ -400,8 +412,23 @@ mod imp {
                             return Err(format!("Не удалось передать код в сессию входа: {error}"));
                         }
                         code_sent = Some(code);
+                        prompts_at_code = prompt_count(&lowered);
                         crate::ipatool_debug_log("pty-login 2FA code written to live session");
                     }
+                } else if prompt_count(&lowered) > prompts_at_code {
+                    // Движок снова спрашивает код: Apple его не принял.
+                    session.kill();
+                    let text = masked_output(&session, code_sent.as_deref());
+                    crate::ipatool_debug_log(&format!(
+                        "pty-login code re-prompted output={}",
+                        crate::technical_excerpt(&text, 1200)
+                    ));
+                    let clean = crate::strip_ansi(&text);
+                    return Err(if crate::is_invalid_2fa_code_error(&clean) {
+                        crate::format_login_error(&text, &password)
+                    } else {
+                        "Apple не принял код подтверждения: неверный код. Запросите новый код и попробуйте ещё раз.".into()
+                    });
                 }
             } else if looks_like_2fa_prompt(&lowered) {
                 let (code_tx, code_rx) = tokio::sync::mpsc::channel(2);
@@ -809,8 +836,22 @@ mod imp {
 
             pub(super) fn kill(&mut self) {
                 if let Ok(None) = self.child.try_wait() {
+                    // Движок — лидер своей сессии и группы (setsid в pre_exec):
+                    // SIGKILL всей группе, чтобы порождённые им помощники не
+                    // держали slave, иначе поток чтения не увидел бы EOF.
+                    unsafe {
+                        libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+                    }
                     let _ = self.child.kill();
+                    // После SIGKILL ожидание мгновенное; заодно не остаётся зомби.
                     let _ = self.child.wait();
+                } else if !self.eof.load(Ordering::Relaxed) {
+                    // Движок вышел, а slave всё ещё держит его помощник из
+                    // той же группы: добиваем группу, иначе поток чтения и
+                    // копия мастера жили бы до конца Signum.
+                    unsafe {
+                        libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+                    }
                 }
             }
         }
@@ -1055,6 +1096,15 @@ mod tests {
         let aaa = text.find("aaa_PTY=").unwrap();
         // Регистронезависимая сортировка: AAA < MMM < ZZZ, а имя остаётся как задали.
         assert!(aaa < mmm && mmm < zzz);
+    }
+
+    #[test]
+    fn prompt_count_sees_a_repeated_code_prompt() {
+        assert_eq!(prompt_count("password ok\nenter 2fa code: "), 1);
+        let again = "enter 2fa code: ******\nlogin error: invalid code\nenter 2fa code: ";
+        assert_eq!(prompt_count(again), 2);
+        assert_eq!(prompt_count("enter verification code: x enter 2fa code:"), 2);
+        assert_eq!(prompt_count("success"), 0);
     }
 
     #[test]
