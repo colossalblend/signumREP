@@ -11943,6 +11943,7 @@ fn strip_internal_error_markers(text: &str) -> String {
         "SIGNUM_LOGIN_OPAQUE:",
         "SIGNUM_APPLE_UNAVAILABLE:",
         "SIGNUM_BAD_CREDENTIALS:",
+        TLS_PIN_MARKER,
     ] {
         while let Some(pos) = out.find(marker) {
             let end = pos + marker.len();
@@ -11951,6 +11952,108 @@ fn strip_internal_error_markers(text: &str) -> String {
         }
     }
     out
+}
+
+/// Маркер ошибки TLS-проверки сертификата Apple (закрепление сертификатов в
+/// движке v5 1.3.7 или перехват HTTPS антивирусом). По нему вход один раз
+/// повторяется с IPATOOL_NO_PIN=1; пользователю маркер не показывается.
+const TLS_PIN_MARKER: &str = "SIGNUM_TLS_PIN:";
+
+/// Движок запускается с IPATOOL_NO_PIN=1 (системное хранилище сертификатов
+/// вместо встроенного набора Apple CA). Включается один раз за запуск Signum,
+/// когда вход упал на проверке сертификата: антивирус, перехватывающий HTTPS,
+/// никуда не денется и для скачиваний, поэтому флаг остаётся до выхода.
+static ENGINE_NO_PIN: AtomicBool = AtomicBool::new(false);
+
+/// Вход прошёл только без закрепления — показать подсказку про антивирус.
+static TLS_INSPECTION_DETECTED: AtomicBool = AtomicBool::new(false);
+
+/// Повторять ли вход с IPATOOL_NO_PIN=1: только движок v5 (cpp) понимает эту
+/// переменную, только при ошибке проверки сертификата и только один раз.
+fn should_retry_without_pin(result: &Result<(), String>, cpp_engine: bool, no_pin_already: bool) -> bool {
+    cpp_engine
+        && !no_pin_already
+        && matches!(result, Err(error) if error.starts_with(TLS_PIN_MARKER))
+}
+
+/// libcurl/Schannel/Go: соединение с Apple оборвалось на проверке сертификата.
+/// «SSL connect error» (обрыв рукопожатия) — отдельно, см. is_tls_handshake_failure.
+fn is_tls_verification_failure(lowered: &str) -> bool {
+    [
+        "ssl peer certificate",
+        "peer certificate cannot be authenticated",
+        "problem with the ssl ca cert",
+        "ssl certificate problem",
+        "certificate verify failed",
+        "unable to get local issuer certificate",
+        "self signed certificate in certificate chain",
+        "self-signed certificate in certificate chain",
+        "sec_e_untrusted_root",
+        "certificate signed by unknown authority",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker))
+}
+
+/// Рукопожатие TLS оборвалось. Бывает и от сети, и от антивируса, который
+/// рвёт соединение с «чужим» сертификатом (Schannel), — повтор без
+/// закрепления стоит одной попытки.
+fn is_tls_handshake_failure(lowered: &str) -> bool {
+    lowered.contains("ssl connect error")
+}
+
+fn tls_inspection_message() -> &'static str {
+    "Не удалось установить защищённое соединение с Apple: сертификат сервера не прошёл проверку. \
+     Обычно так бывает, когда антивирус (Kaspersky, ESET, Avast и т. п.) или корпоративный прокси \
+     проверяет HTTPS-трафик. Добавьте Signum в исключения проверки защищённых соединений \
+     (или временно отключите её) и повторите вход."
+}
+
+/// Подсказка после входа, который прошёл только со снятым закреплением.
+const TLS_INSPECTION_HINT: &str = "Похоже, антивирус или прокси проверяет HTTPS-трафик: \
+     вход выполнен в режиме совместимости. Если загрузки будут обрываться, добавьте Signum \
+     в исключения проверки защищённых соединений антивируса.";
+
+#[cfg(test)]
+mod tls_pin_tests {
+    use super::*;
+
+    #[test]
+    fn curl_and_schannel_certificate_errors_are_tls_failures() {
+        for raw in [
+            "Login error: HTTP request failed: SSL peer certificate or SSH remote key was not OK",
+            "HTTP request failed: Problem with the SSL CA cert (path? access rights?)",
+            "x509: certificate signed by unknown authority",
+            "schannel: SEC_E_UNTRUSTED_ROOT (0x80090325)",
+        ] {
+            assert!(is_tls_verification_failure(&raw.to_ascii_lowercase()), "{raw}");
+        }
+        assert!(!is_tls_verification_failure("http request failed: could not connect to server"));
+        assert!(!is_tls_verification_failure("http request failed: ssl connect error"));
+        assert!(is_tls_handshake_failure("http request failed: ssl connect error"));
+        let shown = format_login_error("Login error: HTTP request failed: SSL connect error", "pw");
+        assert!(shown.starts_with(TLS_PIN_MARKER));
+        assert!(!is_tls_verification_failure("your apple id or password was entered incorrectly"));
+    }
+
+    #[test]
+    fn login_error_carries_marker_and_antivirus_hint() {
+        let text = format_login_error("HTTP request failed: SSL peer certificate or SSH remote key was not OK", "pw");
+        assert!(text.starts_with(TLS_PIN_MARKER));
+        let shown = strip_internal_error_markers(&text);
+        assert!(!shown.contains(TLS_PIN_MARKER));
+        assert!(shown.contains("антивирус"));
+    }
+
+    #[test]
+    fn no_pin_retry_only_once_and_only_for_cpp() {
+        let tls: Result<(), String> = Err(format!("{TLS_PIN_MARKER} x"));
+        assert!(should_retry_without_pin(&tls, true, false));
+        assert!(!should_retry_without_pin(&tls, true, true));
+        assert!(!should_retry_without_pin(&tls, false, false));
+        assert!(!should_retry_without_pin(&Err("Неверный пароль".into()), true, false));
+        assert!(!should_retry_without_pin(&Ok(()), true, false));
+    }
 }
 
 fn apple_unreachable_message() -> &'static str {
@@ -11989,6 +12092,22 @@ pub(crate) fn format_login_error(output: &str, password: &str) -> String {
     // пароль», и люди меняли пароль, хотя дело было в сети или VPN.
     if is_local_socket_blocked_error(&lowered) {
         return with_technical_detail(local_socket_blocked_message(), &sanitized);
+    }
+    // До «нет сети»: «SSL connect error» там тоже числится, но при входе это
+    // почти всегда подмена сертификата антивирусом — лечится иначе.
+    if is_tls_verification_failure(&lowered) {
+        return format!(
+            "{TLS_PIN_MARKER} {}",
+            with_technical_detail(tls_inspection_message(), &sanitized)
+        );
+    }
+    if is_tls_handshake_failure(&lowered) {
+        let friendly = format!(
+            "{} Если включён антивирус с проверкой HTTPS (Kaspersky, ESET и т. п.) — \
+             добавьте Signum в его исключения.",
+            apple_unreachable_message()
+        );
+        return format!("{TLS_PIN_MARKER} {}", with_technical_detail(&friendly, &sanitized));
     }
     if is_network_unreachable_error(&lowered) {
         return with_technical_detail(apple_unreachable_message(), &sanitized);
@@ -12932,7 +13051,7 @@ async fn login_catalog_with_fallback(
         // «Enter 2FA code», код дописывается в ту же сессию. Второй парольный
         // шаг Apple не получает. None — псевдотерминал недоступен (не Windows,
         // не движок cpp, сессия не дожила) — классическая двухпроцессная схема.
-        let login_result = match pty_login::catalog_login_pty(
+        let mut login_result = match pty_login::catalog_login_pty(
             &tools.ipatool,
             &args,
             password,
@@ -12946,6 +13065,46 @@ async fn login_catalog_with_fallback(
             Some(result) => result,
             None => run_ipatool_login(&tools.ipatool, &args, password).await,
         };
+        // Движок v5 1.3.7 сверяет сертификаты init./auth.itunes.apple.com со
+        // встроенным набором Apple CA. Антивирус с проверкой HTTPS подменяет
+        // их — вход падает, хотя браузер работает. Один повтор с
+        // IPATOOL_NO_PIN=1 (системное хранилище, где корень антивируса есть).
+        if should_retry_without_pin(
+            &login_result,
+            is_cpp_ipatool(&tools.ipatool),
+            ENGINE_NO_PIN.load(Ordering::Relaxed),
+        ) {
+            ENGINE_NO_PIN.store(true, Ordering::Relaxed);
+            ipatool_debug_log(&format!(
+                "login tls verification failed engine={engine}: retry once with IPATOOL_NO_PIN=1"
+            ));
+            auth_stage("catalog-tls-pin", email, "retry-no-pin");
+            login_result = match pty_login::catalog_login_pty(
+            &tools.ipatool,
+            &args,
+            password,
+            email,
+            engine,
+            two_factor_code,
+            resending,
+        )
+        .await
+        {
+            Some(result) => result,
+            None => run_ipatool_login(&tools.ipatool, &args, password).await,
+        };
+            if login_result.is_ok() {
+                TLS_INSPECTION_DETECTED.store(true, Ordering::Relaxed);
+            }
+        }
+        // Сбой TLS не лечится другим движком и сбросом сессии — показываем
+        // настоящую причину сразу, а не «попробуйте позже» после всех попыток.
+        if let Err(error) = &login_result {
+            if error.starts_with(TLS_PIN_MARKER) {
+                auth_stage("catalog-tls-pin", email, "failed");
+                return Err(strip_internal_error_markers(error));
+            }
+        }
         match login_result {
             Ok(()) => {
                 // A fresh login: the owner check below must ask the engine,
@@ -13278,7 +13437,11 @@ async fn login_apple(
                 history_needs_2fa: false,
                 history_ready: false,
                 history_error: None,
-                message: Some("Apple ID добавлен. Восстановление приложений доступно.".into()),
+                message: Some(if TLS_INSPECTION_DETECTED.swap(false, Ordering::Relaxed) {
+                    format!("Apple ID добавлен. Восстановление приложений доступно.\n\n{TLS_INSPECTION_HINT}")
+                } else {
+                    "Apple ID добавлен. Восстановление приложений доступно.".into()
+                }),
                 catalog_error: None,
             })
         }
@@ -15751,6 +15914,9 @@ pub(crate) fn apply_ipatool_child_env(
     // бесполезна. Ключ живёт только в окружении дочернего процесса и никогда
     // не попадает ни в аргументы, ни на диск.
     command.env(SEALED_ASSET_KEY_ENV, sealed_asset_key());
+    if ENGINE_NO_PIN.load(Ordering::Relaxed) {
+        command.env("IPATOOL_NO_PIN", "1");
+    }
     if let Ok(guard) = v6_slot().lock() {
         if let Some(id) = guard.as_ref() {
             command.env("IPATOOL_UA", apple_store::CONFIGURATOR_UA);
