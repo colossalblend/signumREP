@@ -488,6 +488,15 @@ export function fetchAppStoreVersions(
   });
 }
 
+export type LicensePrefetchStatus = "acquired" | "cached" | "paid" | "region" | "unknown" | "soft";
+
+/** Фоном получить лицензию бесплатного приложения на активный Apple ID.
+ *  Платные и требующие смены страны приложения бэкенд пропускает сам. */
+export async function prefetchAppLicense(adamId: string): Promise<LicensePrefetchStatus> {
+  const result = await command<{ status: LicensePrefetchStatus }>("prefetch_app_license", { appStoreId: adamId });
+  return result.status;
+}
+
 export function resolveAppStoreVersionsIos(
   adamId: string,
   externalVersionIds: string[],

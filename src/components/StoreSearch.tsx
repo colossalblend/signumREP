@@ -7,7 +7,7 @@ import { isTwoFactorError } from "../lib/auth";
 import { formatMinIos, formatVersionWithIos } from "../lib/format";
 import {
   command, developerApps, errorMessage, fetchAppStoreVersions, logUi,
-  searchStoreApps, searchStoreDevelopers, resolveAppStoreVersionsIos, namedAppStoreVersions,
+  searchStoreApps, searchStoreDevelopers, resolveAppStoreVersionsIos, namedAppStoreVersions, prefetchAppLicense,
 } from "../lib/tauri";
 import type {
   AppStoreVersion,
@@ -263,6 +263,8 @@ export default function StoreSearch({
   const devAppsRequestRef = useRef(0);
   const versionsRequestRef = useRef(0);
   const versionsOffsetRef = useRef(0);
+  /** Сколько версий пришло в последнем списке; -1 — список ещё грузится. */
+  const versionsCountRef = useRef(-1);
 
   useEffect(() => {
     const text = query.trim();
@@ -320,9 +322,28 @@ export default function StoreSearch({
     [appStoreVersions, versionsSearch],
   );
 
+  // Лицензию бесплатного приложения берём сразу, пока грузится список версий:
+  // установка потом не ждёт шаг «Привязка к Apple ID», а история версий
+  // появляется даже у ещё не купленного приложения. Ошибка здесь ничего не
+  // ломает — задача установки сама попробует ещё раз.
+  function prefetchLicense(selected: CatalogInstallOffer, request: number) {
+    const adamId = selected.app_store_id?.trim();
+    if (!adamId || selected.source !== "app_store" || !selected.in_store) return;
+    void prefetchAppLicense(adamId)
+      .then(status => {
+        if (status !== "acquired" || request !== versionsRequestRef.current) return;
+        // Список был пуст, потому что приложения не было в покупках, —
+        // теперь оно есть, перечитываем.
+        if (versionsCountRef.current === 0) void loadVersions(selected, true);
+      })
+      .catch(() => {});
+  }
+
   async function loadVersions(selected: CatalogInstallOffer, refresh = false) {
     const request = ++versionsRequestRef.current;
     if (!selected.app_store_id?.trim()) return;
+    versionsCountRef.current = -1;
+    if (!refresh) prefetchLicense(selected, request);
     setVersionsLoading(true);
     setVersionsLoadingMore(false);
     setIosLoadingIds(new Set());
@@ -343,6 +364,7 @@ export default function StoreSearch({
       if (request !== versionsRequestRef.current) return;
       versionsOffsetRef.current = page.offset + (page.versions || []).length;
       setAppStoreVersions(versions);
+      versionsCountRef.current = versions.length;
       setVersionsHasMore(!!page.hasMore);
       setVersionsTotal(page.total || versions.length);
       setChosenVersion(versions.find(item => item.isLatest) ?? versions[0] ?? null);
