@@ -425,14 +425,14 @@ fn custom_cert_keyring_entry(name: &str) -> Result<keyring::Entry, String> {
         .map_err(|e| e.to_string())
 }
 
-fn get_custom_cert_password(name: &str) -> Option<String> {
+pub(crate) fn get_custom_cert_password(name: &str) -> Option<String> {
     custom_cert_keyring_entry(name)
         .ok()
         .and_then(|entry| entry.get_password().ok())
         .filter(|value| !value.trim().is_empty())
 }
 
-fn set_custom_cert_password(name: &str, password: &str) -> Result<(), String> {
+pub(crate) fn set_custom_cert_password(name: &str, password: &str) -> Result<(), String> {
     custom_cert_keyring_entry(name)?
         .set_password(password)
         .map_err(|e| format!("Не удалось сохранить пароль сертификата: {e}"))
@@ -1237,6 +1237,10 @@ pub async fn sign_ipa_with_custom_cert(
     })
 }
 
+/// Подпись большого IPA с -z 9 идёт минуты, но не дольше этого: дальше zsign
+/// считаем зависшим, иначе диалог подписи висел бы вечно.
+const ZSIGN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
 enum ZsignError {
     /// zsign говорит про пароль / pkcs12.
     Credentials(String),
@@ -1275,23 +1279,22 @@ async fn run_zsign(
     let exe = zsign.to_path_buf();
     let output = tokio::task::spawn_blocking(move || {
         let mut command = std::process::Command::new(&exe);
-        command
-            .args(&args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        // Signing runs behind the progress dialog; without this zsign opens its
-        // own console window over the app for the whole run.
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        command.output()
+        command.args(&args);
+        // output_with_timeout сам ставит CREATE_NO_WINDOW (без него zsign
+        // открывал консоль поверх приложения) и убивает зависший zsign.
+        crate::child_guard::output_with_timeout(&mut command, None, ZSIGN_TIMEOUT)
     })
     .await
     .map_err(|e| ZsignError::Other(format!("Не удалось запустить zsign: {e}")))?
-    .map_err(|e| ZsignError::Other(format!("Не удалось запустить zsign: {e}")))?;
+    .map_err(|e| match e {
+        crate::child_guard::WaitError::TimedOut => ZsignError::Other(format!(
+            "zsign не закончил подпись за {} мин и был остановлен. Повторите попытку.",
+            ZSIGN_TIMEOUT.as_secs() / 60
+        )),
+        crate::child_guard::WaitError::Spawn(e) | crate::child_guard::WaitError::Io(e) => {
+            ZsignError::Other(format!("Не удалось запустить zsign: {e}"))
+        }
+    })?;
 
     if output.status.success() && output_ipa.is_file() {
         return Ok(());
