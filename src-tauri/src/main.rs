@@ -6233,8 +6233,10 @@ fn save_catalog_response(path: &Path, value: &JsonValue) -> Result<(), String> {
     let raw = serde_json::to_vec(&CatalogResponseCache { saved_at: now(), value: value.clone() })
         .map_err(|e| e.to_string())?;
     let temp = path.with_extension(format!("{}.part", Uuid::new_v4()));
-    fs::write(&temp, raw).map_err(|e| e.to_string())?;
-    let result = fs::rename(&temp, path).map_err(|e| e.to_string());
+    // Недописанный .part (кончилось место) тоже убираем, а не копим в кэше.
+    let result = fs::write(&temp, raw)
+        .and_then(|()| fs::rename(&temp, path))
+        .map_err(|e| e.to_string());
     if result.is_err() { let _ = fs::remove_file(temp); }
     result
 }
@@ -17727,6 +17729,30 @@ fn cleanup_catalog_download(job_id: &str, ipa: &Path) {
     let _ = fs::remove_dir(dir);
 }
 
+/// Убрать скачанное задачей, если она не дошла до конца.
+///
+/// `cleanup_catalog_download` вызывался только на успехе: если установка на
+/// iPhone, пересборка или проверка версии падали после скачивания, IPA (до
+/// нескольких ГБ) навсегда оставался в `%TEMP%/signum-<job>`, а недокачанный
+/// файл — после обрыва. Папка своя для задачи, так что удаляем в ней всё, но
+/// только файлы и только на один уровень, без рекурсии.
+fn discard_catalog_download(job_id: &str) {
+    let dirs = catalog_download_temp_dir(job_id)
+        .ok()
+        .into_iter()
+        .chain(catalog_download_fallback_dir(job_id));
+    for dir in dirs {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        let _ = fs::remove_dir(&dir);
+    }
+}
+
 /// curl не смог записать полученные данные (CURLE_WRITE_ERROR) или на диске
 /// кончилось место. Сеть тут ни при чём: повтор в ту же папку не поможет.
 fn is_ipa_write_error(error: &str) -> bool {
@@ -18666,6 +18692,9 @@ async fn process_catalog(
         Ok(())
     }
     .await;
+    if operation.is_err() {
+        discard_catalog_download(job_id);
+    }
     let restore = finish_temporary_region(app, job_id, &guard, 97.0).await;
     clear_account_version_cache(&state);
     combine_region_outcome(operation, restore, "Приложение установлено на iPhone")
@@ -18739,6 +18768,9 @@ async fn process_catalog_export(
         Ok(())
     }
     .await;
+    if operation.is_err() {
+        discard_catalog_download(job_id);
+    }
     let restore = finish_temporary_region(app, job_id, &region, 97.0).await;
     combine_region_outcome(operation, restore, "Файл сохранён")
 }
