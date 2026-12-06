@@ -8,6 +8,7 @@ mod apple_signing;
 mod apple_store;
 mod app_transfer;
 mod auth_cache;
+mod child_guard;
 mod bank_creds_page;
 mod bank_otp;
 mod diag_log;
@@ -16980,7 +16981,14 @@ async fn run_process_inner(
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         const IDLE_PRIORITY_CLASS: u32 = 0x00000040;
-        command.creation_flags(CREATE_NO_WINDOW | if low_priority { IDLE_PRIORITY_CLASS } else { 0 });
+        // Приостановленным: до первой инструкции процесс попадает в Job Object
+        // (attach_suspended ниже), и всё, что он породит (anisette.exe и др.),
+        // умирает вместе с ним при отмене или таймауте.
+        command.creation_flags(
+            CREATE_NO_WINDOW
+                | child_guard::CREATE_SUSPENDED
+                | if low_priority { IDLE_PRIORITY_CLASS } else { 0 },
+        );
     }
     if should_log_helper_process(program) {
         ipatool_debug_log(&format!(
@@ -17002,6 +17010,15 @@ async fn run_process_inner(
         ipatool_debug_log(&detail);
         detail
     })?;
+    let job = match child.id().map(child_guard::attach_suspended) {
+        Some(Ok(job)) => job,
+        Some(Err(error)) => {
+            let _ = child.kill().await;
+            ipatool_debug_log(&format!("job attach failed: {error}"));
+            return Err("Не удалось запустить вспомогательный компонент Signum.".into());
+        }
+        None => None,
+    };
     let stdout = child
         .stdout
         .take()
@@ -17021,6 +17038,7 @@ async fn run_process_inner(
         // «Отменить» в форме входа: движок входа убиваем сразу, а не ждём
         // до 180 с его таймаута — и замок ipatool освобождается.
         if login_command && active_login_cancelled() {
+            child_guard::terminate(&job);
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             ipatool_debug_log("login process killed: cancelled by user");
@@ -17028,6 +17046,7 @@ async fn run_process_inner(
         }
         // Вход ждёт замок, а его держит фоновая задача — её движок уступает.
         if should_yield_process_to_login(program, args) {
+            child_guard::terminate(&job);
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             ipatool_debug_log(&format!(
@@ -17037,6 +17056,7 @@ async fn run_process_inner(
             return Err(YIELDED_TO_LOGIN.into());
         }
         if args.iter().any(|arg| arg == "kbsync") && kbsync_cancel_requested() {
+            child_guard::terminate(&job);
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             return Err("KBSYNC_CANCELLED".into());
@@ -17044,7 +17064,8 @@ async fn run_process_inner(
         if let Some(progress) = progress.as_ref() {
             let state = progress.app.state::<AppState>();
             if is_job_cancelled(&state, &progress.job_id) {
-                let _ = child.kill().await;
+                child_guard::terminate(&job);
+            let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
                 return Err("Загрузка отменена".into());
             }
@@ -17063,7 +17084,8 @@ async fn run_process_inner(
             if install_complete_since
                 .is_some_and(|since| since.elapsed() >= IDEVICEINSTALLER_EXIT_GRACE)
             {
-                let _ = child.kill().await;
+                child_guard::terminate(&job);
+            let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
                 return Ok(output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n"));
             }
@@ -17075,6 +17097,7 @@ async fn run_process_inner(
         if process_deadline_passed(started.elapsed(), idle_since, duration)
             && install_complete_since.is_none()
         {
+            child_guard::terminate(&job);
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
@@ -17106,7 +17129,9 @@ async fn run_process_inner(
     };
     // Процесс вышел, но конец трубы мог унаследовать порождённый им помощник
     // (anisette, kbsync): тогда EOF не придёт, пока жив помощник, а мы держали
-    // бы ipatool_lock. Дочитываем с ограничением, как после kill.
+    // бы ipatool_lock. На Windows осиротевших помощников гасит задание, а
+    // дочитываем всё равно с ограничением, как после kill.
+    child_guard::terminate(&job);
     drain_killed_child_output(&mut out_task, &mut err_task).await;
     let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
     let diagnostic_text = if args.iter().any(|arg| arg == "kbsync") {
