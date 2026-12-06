@@ -25,6 +25,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,7 +65,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -79,8 +84,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -141,8 +151,8 @@ private fun isTabSwitch(from: String?, to: String?): Boolean = from in tabRoutes
 @Composable
 fun SignumRoot(engine: SignumEngine) {
     val vm: SignumViewModel = viewModel(factory = SignumViewModel.Factory(engine))
-    val state by vm.state.collectAsState()
-    SignumTheme(themePref = state.settings.theme) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    SignumTheme(themePref = state.settings.theme, dynamicColor = state.settings.dynamicColor) {
         val c = signumColors
         SystemBarsAppearance(dark = c.isDark)
         // rememberSaveable: после поворота экрана незаконченное обучение не
@@ -151,20 +161,43 @@ fun SignumRoot(engine: SignumEngine) {
         val reduceMotion = state.settings.motionReduced
         Box(Modifier.fillMaxSize()) {
             val nav = rememberNavController()
+            val haptic = LocalHapticFeedback.current
             val back by nav.currentBackStackEntryAsState()
             val route = back?.destination?.route ?: "catalog"
             val density = LocalDensity.current
-            val imeVisible = WindowInsets.ime.getBottom(density) > 0
-            val jobs by engine.jobs.jobsFlow.collectAsState()
-            val activeJobs = jobs.count { it.status == JobStatus.running || it.status == JobStatus.queued }
+            // Высоту клавиатуры читаем через derivedStateOf: сама вставка меняется
+            // каждый кадр анимации клавиатуры, и прямое чтение перекомпоновывало
+            // весь корень (с NavHost и панелью вкладок) по 30–60 раз за открытие.
+            val ime = WindowInsets.ime
+            val imeVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+            val jobs by engine.jobs.jobsFlow.collectAsStateWithLifecycle()
+            // Прогресс загрузки обновляет список дел много раз в секунду, а
+            // наверху нужно лишь число активных — считаем его отдельно, чтобы
+            // верхняя строка и бейдж не перерисовывались на каждый процент.
+            val activeJobs by remember {
+                derivedStateOf { jobs.count { it.status == JobStatus.running || it.status == JobStatus.queued } }
+            }
+            // Поверх экрана открыто окно, которое закрывает его целиком: всё,
+            // что под ним, не должно ни нажиматься, ни читаться TalkBack.
+            val overlayOpen = showOnboarding || state.clientOutdated != null
 
+            // Вкладки сохраняют своё состояние (прокрутку, сортировку, фильтры),
+            // как в любом Android-приложении: раньше каждое переключение
+            // сбрасывало каталог наверх, а выбранный фильтр очереди — на «Все».
+            // Настройки и «О приложении» в стек вкладки не входят: их снимаем
+            // до перехода, иначе возврат на вкладку снова открывал бы настройки.
             fun goTab(target: String) {
+                while (nav.currentBackStackEntry?.destination?.route?.let { it !in tabRoutes } == true &&
+                    nav.previousBackStackEntry != null
+                ) {
+                    if (!nav.popBackStack()) break
+                }
                 nav.navigate(target) {
                     popUpTo(nav.graph.findStartDestination().id) {
-                        saveState = false
+                        saveState = true
                     }
                     launchSingleTop = true
-                    restoreState = false
+                    restoreState = true
                 }
             }
 
@@ -176,7 +209,11 @@ fun SignumRoot(engine: SignumEngine) {
                         else Modifier.background(c.spaceBrush),
                     )
                     .statusBarsPadding()
-                    .imePadding(),
+                    // В альбомной ориентации панель навигации и вырез камеры —
+                    // сбоку: без этого содержимое и вкладки уходили под них.
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .imePadding()
+                    .then(if (overlayOpen) Modifier.clearAndSetSemantics { } else Modifier),
             ) {
                 val inSettings = route == "settings" || route == "about"
                 SignumTopBar(
@@ -287,7 +324,7 @@ fun SignumRoot(engine: SignumEngine) {
                     composable("about") { AboutScreen(onBack = { nav.popBackStack() }) }
                 }
                 // Нажали на уведомление о ходе установки — показываем очередь.
-                val openQueue by QueueService.openQueueRequested.collectAsState()
+                val openQueue by QueueService.openQueueRequested.collectAsStateWithLifecycle()
                 LaunchedEffect(openQueue) {
                     if (openQueue) {
                         QueueService.openQueueRequested.value = false
@@ -301,7 +338,12 @@ fun SignumRoot(engine: SignumEngine) {
                         route = route,
                         activeJobs = activeJobs,
                         reduceMotion = reduceMotion,
-                        onSelect = { target -> if (target != route) goTab(target) },
+                        onSelect = { target ->
+                            if (target != route) {
+                                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                goTab(target)
+                            }
+                        },
                     )
                 }
             }
@@ -312,7 +354,7 @@ fun SignumRoot(engine: SignumEngine) {
                     onClose = vm::closeActivation,
                 )
             }
-            val wifiServing by vm.wifiServer.collectAsState()
+            val wifiServing by vm.wifiServer.collectAsStateWithLifecycle()
             wifiServing?.let { serving ->
                 WifiServerSheet(serving = serving, onStop = vm::stopWifiServer)
             }
@@ -396,8 +438,14 @@ private fun SignumTopBar(
             Row(
                 Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .then(if (busy) Modifier.clickable(role = Role.Button, onClick = onQueue) else Modifier)
-                    .padding(vertical = 1.dp),
+                    .then(
+                        if (busy) {
+                            Modifier.clickable(role = Role.Button, onClickLabel = "Открыть очередь", onClick = onQueue)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -421,7 +469,7 @@ private fun SignumTopBar(
         val btnShape = RoundedCornerShape(14.dp)
         Box(
             Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .clip(btnShape)
                 .background(if (inSettings) c.brand.copy(alpha = if (c.isDark) 0.2f else 0.12f) else c.inset)
                 .border(1.dp, if (inSettings) c.brand.copy(alpha = 0.4f) else c.border, btnShape)
@@ -514,6 +562,9 @@ private fun RowScope.BottomBarItem(
             .clip(RoundedCornerShape(19.dp))
             .background(bg)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                if (badge > 0) stateDescription = "в работе: $badge"
+            }
             .padding(vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -540,7 +591,7 @@ private fun RowScope.BottomBarItem(
                 ) {
                     Text(
                         if (badge > 9) "9+" else badge.toString(),
-                        color = Color.White,
+                        color = c.onBrand,
                         fontSize = 9.sp,
                         lineHeight = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -682,7 +733,7 @@ private fun UpdateBanner(
                     .background(c.brandBrush),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = c.onBrand, modifier = Modifier.size(19.dp))
             }
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {

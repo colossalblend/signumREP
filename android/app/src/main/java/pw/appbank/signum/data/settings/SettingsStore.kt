@@ -37,6 +37,7 @@ class SettingsStore(context: Context) {
 
     fun load(): AppSettings = AppSettings(
         theme = prefs.getString("theme", "dark") ?: "dark",
+        dynamicColor = prefs.getBoolean("dynamic_color", false),
         autoUpdate = prefs.getBoolean("auto_update", true),
         liteDesign = prefs.getBoolean("lite_design", false),
         detailedErrors = prefs.getBoolean("detailed_errors", false),
@@ -65,6 +66,7 @@ class SettingsStore(context: Context) {
         val engine = normalizeIpatoolEngine(settings.ipatoolEngine)
         prefs.edit {
             putString("theme", settings.theme)
+            putBoolean("dynamic_color", settings.dynamicColor)
             putBoolean("auto_update", settings.autoUpdate)
             putBoolean("lite_design", settings.liteDesign)
             putBoolean("detailed_errors", settings.detailedErrors)

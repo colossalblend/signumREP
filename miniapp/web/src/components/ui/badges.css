@@ -157,8 +157,6 @@
   color: var(--text-2);
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--hairline);
-  -webkit-backdrop-filter: blur(12px) saturate(1.5);
-  backdrop-filter: blur(12px) saturate(1.5);
   transition:
     background-color var(--dur-2) var(--ease-out),
     color var(--dur-2) var(--ease-out),

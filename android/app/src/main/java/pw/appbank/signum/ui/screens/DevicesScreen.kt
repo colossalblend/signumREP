@@ -29,7 +29,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.remember
+import pw.appbank.signum.ui.components.SearchField
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,142 +65,151 @@ import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.signumColors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevicesScreen(vm: SignumViewModel) {
-    val s by vm.state.collectAsState()
+    val s by vm.state.collectAsStateWithLifecycle()
     val c = signumColors
     var appSearch by rememberSaveable { mutableStateOf("") }
     var appFilter by rememberSaveable { mutableStateOf("all") }
     LaunchedEffect(Unit) { vm.refreshDevices() }
 
-    val offloadedCount = s.installed.count { it.isPlaceholder }
-    val apps = s.installed
-        .distinctBy { it.bundleId }
-        .filter { app ->
-            val q = appSearch.trim().lowercase()
-            (appFilter != "offloaded" || app.isPlaceholder) &&
-                (q.isEmpty() || "${app.name.orEmpty()} ${app.bundleId} ${app.version.orEmpty()} ${app.appStoreId.orEmpty()}".lowercase().contains(q))
-        }
-        .sortedBy { (it.name ?: it.bundleId).lowercase() }
+    val offloadedCount = remember(s.installed) { s.installed.count { it.isPlaceholder } }
+    // Список приложений на iPhone бывает в сотни строк: фильтр и сортировка —
+    // только при смене списка, запроса или фильтра.
+    val apps = remember(s.installed, appSearch, appFilter) {
+        val q = appSearch.trim().lowercase()
+        s.installed
+            .distinctBy { it.bundleId }
+            .filter { app ->
+                (appFilter != "offloaded" || app.isPlaceholder) &&
+                    (q.isEmpty() || "${app.name.orEmpty()} ${app.bundleId} ${app.version.orEmpty()} ${app.appStoreId.orEmpty()}".lowercase().contains(q))
+            }
+            .sortedBy { (it.name ?: it.bundleId).lowercase() }
+    }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    PullToRefreshBox(
+        isRefreshing = s.devicesLoading && s.devices.isNotEmpty(),
+        onRefresh = { vm.refreshDevices() },
+        modifier = Modifier.fillMaxSize(),
     ) {
-        item {
-            PageHeader("Устройства", "iPhone и iPad, подключённые к телефону кабелем") {
-                SecondaryButton(
-                    "Обновить",
-                    onClick = { vm.refreshDevices() },
-                    icon = Icons.Outlined.Refresh,
-                    loading = s.devicesLoading,
-                )
-            }
-        }
-        if (s.deviceMessage.isNotBlank()) {
-            item { StatusLine(s.deviceMessage) }
-        }
-
-        if (s.devicesLoading && s.devices.isEmpty()) {
-            item { SkeletonRow(reduceMotion = s.settings.staticLoaders) }
-        } else if (s.devices.isEmpty()) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             item {
-                EmptyState(
-                    icon = Icons.Outlined.Usb,
-                    title = "iPhone не найден",
-                    text = "Подключите разблокированный iPhone кабелем (USB-C или через переходник OTG). " +
-                        "Разрешите Signum доступ к устройству на этом телефоне, затем на iPhone нажмите «Доверять».",
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PrimaryButton("Разрешить доступ", onClick = vm::requestUsb, modifier = Modifier.fillMaxWidth())
-                        SecondaryButton("Доверять устройству", onClick = vm::trust, modifier = Modifier.fillMaxWidth())
-                    }
+                PageHeader("Устройства", "iPhone и iPad, подключённые к телефону кабелем") {
+                    SecondaryButton(
+                        "Обновить",
+                        onClick = { vm.refreshDevices() },
+                        icon = Icons.Outlined.Refresh,
+                        loading = s.devicesLoading,
+                    )
                 }
             }
-        } else {
-            item { SectionHeader("Подключённые · ${s.devices.size}") }
-            items(s.devices.distinctBy { it.udid }, key = { "d-" + it.udid }) { d ->
-                DeviceCard(
-                    d = d,
-                    selected = s.selectedDevice?.udid == d.udid,
-                    multiple = s.devices.size > 1,
-                    onSelect = { vm.selectDevice(d) },
-                    onTrust = vm::trust,
-                    onAccess = vm::requestUsb,
-                )
+            if (s.deviceMessage.isNotBlank()) {
+                item { StatusLine(s.deviceMessage) }
             }
-        }
 
-        if (s.devices.isNotEmpty()) {
-            item {
-                SectionHeader("Установленные приложения") {
-                    if (s.installed.isNotEmpty()) {
-                        TextAction("Обновить", onClick = vm::loadInstalled, enabled = !s.installedLoading)
-                    }
-                }
-            }
-            if (s.installed.isEmpty()) {
+            if (s.devicesLoading && s.devices.isEmpty()) {
+                item { SkeletonRow(reduceMotion = s.settings.staticLoaders) }
+            } else if (s.devices.isEmpty()) {
                 item {
-                    if (s.installedLoading) {
-                        SkeletonRow(reduceMotion = s.settings.staticLoaders)
-                    } else {
-                        Panel {
-                            Text(
-                                "Список приложений не загружается автоматически — это ускоряет открытие страницы.",
-                                color = c.muted,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            SecondaryButton(
-                                "Показать приложения",
-                                onClick = vm::loadInstalled,
-                                icon = Icons.Outlined.Apps,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                    EmptyState(
+                        icon = Icons.Outlined.Usb,
+                        title = "iPhone не найден",
+                        text = "Подключите разблокированный iPhone кабелем (USB-C или через переходник OTG). " +
+                            "Разрешите Signum доступ к устройству на этом телефоне, затем на iPhone нажмите «Доверять».",
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PrimaryButton("Разрешить доступ", onClick = vm::requestUsb, modifier = Modifier.fillMaxWidth())
+                            SecondaryButton("Доверять устройству", onClick = vm::trust, modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
             } else {
-                item {
-                    SignumField(
-                        appSearch,
-                        { appSearch = it },
-                        placeholder = "Поиск по установленным приложениям",
-                        leading = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                        trailing = if (appSearch.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { appSearch = "" }) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "Очистить поиск", tint = c.muted)
-                                }
-                            }
-                        } else {
-                            null
-                        },
+                item { SectionHeader("Подключённые · ${s.devices.size}") }
+                items(s.devices.distinctBy { it.udid }, key = { "d-" + it.udid }) { d ->
+                    DeviceCard(
+                        d = d,
+                        selected = s.selectedDevice?.udid == d.udid,
+                        multiple = s.devices.size > 1,
+                        onSelect = { vm.selectDevice(d) },
+                        onTrust = vm::trust,
+                        onAccess = vm::requestUsb,
                     )
                 }
+            }
+
+            if (s.devices.isNotEmpty()) {
                 item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FilterPills(
-                            options = listOf(
-                                Triple("all", "Все", s.installed.size),
-                                Triple("offloaded", "Сгруженные", offloadedCount),
-                            ),
-                            selected = appFilter,
-                            onSelect = { appFilter = it },
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (offloadedCount > 0) {
-                            TextAction("Восстановить все", onClick = vm::restoreAllOffloaded)
+                    SectionHeader("Установленные приложения") {
+                        if (s.installed.isNotEmpty()) {
+                            TextAction("Обновить", onClick = vm::loadInstalled, enabled = !s.installedLoading)
                         }
                     }
                 }
-                if (apps.isEmpty()) {
-                    item { Text("Ничего не найдено", color = c.muted, fontSize = 13.sp) }
-                }
-                items(apps, key = { "a-" + it.bundleId }) { app ->
-                    InstalledRow(app, onRestore = { vm.restoreOffloaded(app) })
+                if (s.installed.isEmpty()) {
+                    item {
+                        if (s.installedLoading) {
+                            SkeletonRow(reduceMotion = s.settings.staticLoaders)
+                        } else {
+                            Panel {
+                                Text(
+                                    "Список приложений не загружается автоматически — это ускоряет открытие страницы.",
+                                    color = c.muted,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                SecondaryButton(
+                                    "Показать приложения",
+                                    onClick = vm::loadInstalled,
+                                    icon = Icons.Outlined.Apps,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    item(key = "apps-search") {
+                        SearchField(
+                            appSearch,
+                            { appSearch = it },
+                            placeholder = "Поиск по установленным приложениям",
+                        )
+                    }
+                    item {
+                        Column {
+                            FilterPills(
+                                options = listOf(
+                                    Triple("all", "Все", s.installed.size),
+                                    Triple("offloaded", "Сгруженные", offloadedCount),
+                                ),
+                                selected = appFilter,
+                                onSelect = { appFilter = it },
+                            )
+                            // Отдельной строкой: рядом с фильтрами при крупном шрифте
+                            // кнопка сжимала их до нечитаемого.
+                            if (offloadedCount > 0) {
+                                TextAction("Восстановить все", onClick = vm::restoreAllOffloaded)
+                            }
+                        }
+                    }
+                    if (apps.isEmpty()) {
+                        item(key = "apps-nothing") {
+                            Text(
+                                "Ничего не найдено",
+                                color = c.muted,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        }
+                    }
+                    items(apps, key = { "a-" + it.bundleId }) { app ->
+                        InstalledRow(app, onRestore = { vm.restoreOffloaded(app) })
+                    }
                 }
             }
         }

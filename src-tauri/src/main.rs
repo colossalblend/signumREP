@@ -26180,6 +26180,26 @@ Download error: storefront blocked";
         assert!(!valid_managed_tool_file_name("../ipatool.exe"));
         assert!(!valid_managed_tool_file_name("ipatool/evil.exe"));
     }
+
+    /// Движок v5 с патчами Signum публикуется в манифесте tools.php как
+    /// «1.3.7-signum.N»: он обязан считаться новее встроенного upstream 1.3.7
+    /// (иначе обновление не скачается), а следующий upstream — новее него.
+    #[test]
+    fn signum_patched_v5_label_orders_between_upstream_releases() {
+        assert!(compare_versions("1.3.7-signum.1", "1.3.7") > 0);
+        assert!(compare_versions("1.3.7-signum.2", "1.3.7-signum.1") > 0);
+        assert!(compare_versions("1.3.8", "1.3.7-signum.9") > 0);
+        assert!(compare_versions("1.3.7-signum.1", KBSYNC_UPSTREAM_VERSION) >= 0);
+        for (target, file) in [
+            ("windows-x64", "ipatool-v5-1.3.7-signum.1.exe"),
+            ("macos-arm64", "ipatool-v5-1.3.7-signum.1"),
+            ("macos-x64", "ipatool-v5-1.3.7-signum.1"),
+            ("linux-x64", "ipatool-v5-1.3.7-signum.1"),
+        ] {
+            let path = format!("files/tools/{target}/{file}");
+            assert_eq!(validated_tool_download_path(target, "ipatool-v5", &path), Some(path.clone()));
+        }
+    }
 }
 
 /// Linux desktops hand WebKitGTK a GPU path that often is not usable, and an

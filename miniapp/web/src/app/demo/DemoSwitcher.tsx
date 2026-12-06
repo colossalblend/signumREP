@@ -52,7 +52,7 @@ export function DemoSwitcher() {
 
   return (
     <>
-      <MotionGlass as="button" type="button" className="demo-pill" intensity="strong" radius="pill" interactive onClick={() => setOpen(true)} whileTap={{ scale: 0.94 }} transition={springs.press} aria-label={`Демо: ${label}. Сменить роль`}>
+      <MotionGlass as="button" type="button" className="demo-pill" intensity="strong" float radius="pill" interactive onClick={() => setOpen(true)} whileTap={{ scale: 0.94 }} transition={springs.press} aria-label={`Демо: ${label}. Сменить роль`}>
         <span className="demo-pill__dot" />
         Демо
       </MotionGlass>

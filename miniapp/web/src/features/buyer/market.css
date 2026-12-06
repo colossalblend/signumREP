@@ -33,6 +33,15 @@
   pointer-events: none;
 }
 
+.market-count--skeleton {
+  min-height: 18px;
+}
+
+.featured__text--skeleton {
+  flex: 1;
+  gap: 8px;
+}
+
 .featured__badge {
   display: inline-flex;
   align-items: center;
@@ -115,7 +124,11 @@
 
 /* Строка поиска и категории остаются под рукой на длинном списке.
    Фон непрозрачный (не стекло): закреплённый элемент с backdrop-filter — это
-   пересчёт размытия на КАЖДЫЙ кадр прокрутки, самый дорогой сценарий для WebView. */
+   пересчёт размытия на КАЖДЫЙ кадр прокрутки, самый дорогой сценарий для WebView.
+   Фон появляется только когда панель действительно «прилипла» (.is-stuck ставит
+   MarketPage через IntersectionObserver): в начале страницы плотный прямоугольник
+   резал «сочный» фон жёсткой полосой. Проявляется opacity псевдоэлемента — без
+   перерисовки содержимого. */
 .market-filters {
   position: sticky;
   top: calc(var(--inset-top) + 64px);
@@ -125,17 +138,38 @@
   gap: 10px;
   margin: 0 calc(var(--gutter) * -1) 14px;
   padding: 10px var(--gutter) 8px;
-  background: linear-gradient(180deg, var(--bg) 72%, transparent 100%);
+  isolation: isolate;
+}
+
+.market-filters::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  /* Вверх — до самого края экрана: под компактной шапкой не просвечивает список. */
+  inset: calc((var(--inset-top) + 64px) * -1) 0 0;
+  background: linear-gradient(180deg, var(--bg) 0%, var(--bg) 80%, transparent 100%);
+  opacity: 0;
+  transition: opacity var(--dur-2) var(--ease-out);
+  pointer-events: none;
+}
+
+.market-filters.is-stuck::before {
+  opacity: 1;
+}
+
+.market-filters__sentinel {
+  height: 1px;
+  margin-bottom: -1px;
 }
 
 .market-filters .market-cats {
   margin-bottom: 0;
 }
 
-/* На слабых устройствах sticky с полупрозрачным градиентом тоже заставляет
-   браузер держать отдельный слой — делаем фон плотным. */
-:root[data-performance="lite"] .market-filters {
+/* На слабых устройствах — плотный фон без градиента. */
+:root[data-performance="lite"] .market-filters::before {
   background: var(--bg);
+  transition: none;
 }
 
 /* ─────────────── Строка каталога ─────────────── */

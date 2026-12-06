@@ -15,6 +15,8 @@ name: Build ipatool-cpp (engine v5)
   push:
     paths:
       - "third_party/ipatool-cpp/**"
+      # Правка документации (SIGNUM-VENDOR.md) движок не меняет.
+      - "!third_party/ipatool-cpp/**/*.md"
       - "scripts/build-ipatool-cpp.sh"
       - ".github/workflows/build-ipatool-cpp.yml"
 

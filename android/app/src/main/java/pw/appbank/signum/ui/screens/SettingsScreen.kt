@@ -22,7 +22,7 @@ import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +54,7 @@ import pw.appbank.signum.ui.components.SelectField
 import pw.appbank.signum.ui.components.SettingsTextField
 import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.ToggleRow
+import pw.appbank.signum.ui.theme.dynamicColorAvailable
 import pw.appbank.signum.ui.theme.signumColors
 
 /** Сколько нажатий на версию открывают меню разработчика — как на ПК. */
@@ -65,7 +66,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     onReplayOnboarding: () -> Unit,
 ) {
-    val full by vm.state.collectAsState()
+    val full by vm.state.collectAsStateWithLifecycle()
     val s = full.settings
     val c = signumColors
     LaunchedEffect(Unit) {
@@ -123,6 +124,16 @@ fun SettingsScreen(
                 onSelect = { vm.saveSettings(s.copy(theme = it)) },
             )
             Spacer(Modifier.height(6.dp))
+            // Material You есть только с Android 12; на старых системах
+            // переключатель не показываем — там всегда фирменные цвета.
+            if (dynamicColorAvailable) {
+                ToggleRow(
+                    "Цвета обоев",
+                    s.dynamicColor,
+                    hint = "Material You: акцент и фон подстраиваются под обои телефона. Выключено — фирменные цвета Signum.",
+                ) { vm.saveSettings(s.copy(dynamicColor = it)) }
+                RowDivider()
+            }
             ToggleRow(
                 "Упрощённое оформление",
                 s.liteDesign,
