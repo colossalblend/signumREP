@@ -87,4 +87,24 @@
     <string name="dev_perepodklyuchit_doverie">Переподключить доверие</string>
     <string name="dev_sgruzheno">Сгружено</string>
     <string name="dev_vosstanovit">Восстановить</string>
+    <!-- OnboardingScreen -->
+    <string name="onb_dobro_pozhalovat">ДОБРО ПОЖАЛОВАТЬ</string>
+    <string name="onb_dobro_pozhalovat_v_signum">Добро пожаловать в Signum</string>
+    <string name="onb_ustanavlivay_prilozheniya_iz_app">Устанавливай приложения из App Store на iPhone и iPad прямо с телефона — быстро и без лишних шагов.</string>
+    <string name="onb_akkaunt_apple_id">АККАУНТ Apple ID</string>
+    <string name="onb_vhod_cherez_apple_id">Вход через Apple ID</string>
+    <string name="onb_pereydi_v_vkladku_akkaunt">Перейди в вкладку «Аккаунт» и нажми «Войти в Apple ID». Если включена двухфакторная аутентификация, на твоём iPhone появится запрос кода — введи его в Signum.</string>
+    <string name="onb_vkladka_katalog">ВКЛАДКА «КАТАЛОГ»</string>
+    <string name="onb_nachni_s_kataloga">Начни с Каталога</string>
+    <string name="onb_populyarnye_prilozheniya_banki_servisy">Популярные приложения — банки, сервисы и другие — уже собраны в Каталоге. Выбери нужное и нажми «Установить».</string>
+    <string name="onb_katalog_poisk">КАТАЛОГ → ПОИСК</string>
+    <string name="onb_net_v_kataloge_naydi">Нет в Каталоге? Найди в Поиске</string>
+    <string name="onb_esli_prilozheniya_net_v">Если приложения нет в каталоге, введи название в строке поиска: Signum автоматически проверит AppMagic и iTunes и предложит установку.</string>
+    <string name="onb_akkaunt_istoriya_pokupok">АККАУНТ → ИСТОРИЯ ПОКУПОК</string>
+    <string name="onb_ne_pomnish_nazvanie">Не помнишь название?</string>
+    <string name="onb_zaglyani_v_akkaunt_istoriya">Загляни в «Аккаунт» → «История покупок». Все ранее скачанные приложения показаны с иконками и метками — выбирай и ставь.</string>
+    <string name="onb_propustit">Пропустить</string>
+    <string name="onb_nachat">Начать</string>
+    <string name="onb_dalee">Далее</string>
+    <string name="onb_shag_iz">Шаг %1$s из %2$s</string>
 </resources>
