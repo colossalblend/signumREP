@@ -1,5 +1,6 @@
 // <Glass> — примитив «жидкого стекла». Слои (снизу вверх):
-//   1. backdrop-filter: [url(#lg-refract…) в Chromium] blur() saturate() — преломление/матовость фона;
+//   1. только у парящего стекла (float/chrome): backdrop-filter: [url(#lg-refract…) в Chromium]
+//      blur() saturate() — преломление/матовость фона;
 //   2. тонировка (tint) + лёгкий градиент цвета;
 //   3. внутренняя тень снизу (толщина стекла);
 //   4. ::before — градиентная кромка через mask-composite;
@@ -26,8 +27,14 @@ export interface GlassOwnProps {
   tint?: GlassTint;
   /** Блик следует за пальцем/курсором. */
   interactive?: boolean;
-  /** SVG-преломление (только Chromium). Для длинных списков ставьте false — дешевле. */
+  /** SVG-преломление (только Chromium, только у парящего стекла — см. float). */
   refract?: boolean;
+  /**
+   * «Парящее» стекло: под ним прокручивается настоящий контент (фиксированные панели,
+   * всплывающие плашки). Только такое стекло получает backdrop-filter — у лежащего в
+   * потоке страницы под ним неподвижный градиентный фон, и размытие там лишь тратит GPU.
+   */
+  float?: boolean;
   /** Без тени под стеклом (для вложенных элементов). */
   flat?: boolean;
   children?: ReactNode;
@@ -53,7 +60,7 @@ function radiusValue(r: GlassProps["radius"]): string {
 }
 
 export const Glass = forwardRef<HTMLElement, GlassProps>(function Glass(
-  { as: Tag = "div", radius = "lg", intensity = "regular", tint = "neutral", interactive = false, refract = true, flat = false, className, style, children, onPointerMove, onPointerLeave, ...rest },
+  { as: Tag = "div", radius = "lg", intensity = "regular", tint = "neutral", interactive = false, refract = true, float = false, flat = false, className, style, children, onPointerMove, onPointerLeave, ...rest },
   ref,
 ) {
   const handleMove = useCallback(
@@ -77,7 +84,7 @@ export const Glass = forwardRef<HTMLElement, GlassProps>(function Glass(
     [interactive, onPointerLeave],
   );
 
-  const cls = ["glass", `glass--${intensity}`, `glass--tint-${tint}`, interactive && "glass--interactive", flat && "glass--flat", className]
+  const cls = ["glass", `glass--${intensity}`, `glass--tint-${tint}`, interactive && "glass--interactive", float && "glass--float", flat && "glass--flat", className]
     .filter(Boolean)
     .join(" ");
 
@@ -100,8 +107,8 @@ export const Glass = forwardRef<HTMLElement, GlassProps>(function Glass(
 export const MotionGlass = motion.create(Glass);
 
 /** Классы стекла для своих элементов (например, motion.div): className={glassClass({ intensity: "strong" })}. */
-export function glassClass(opts: { intensity?: GlassIntensity; tint?: GlassTint; interactive?: boolean; flat?: boolean } = {}): string {
-  return ["glass", `glass--${opts.intensity ?? "regular"}`, `glass--tint-${opts.tint ?? "neutral"}`, opts.interactive && "glass--interactive", opts.flat && "glass--flat"]
+export function glassClass(opts: { intensity?: GlassIntensity; tint?: GlassTint; interactive?: boolean; float?: boolean; flat?: boolean } = {}): string {
+  return ["glass", `glass--${opts.intensity ?? "regular"}`, `glass--tint-${opts.tint ?? "neutral"}`, opts.interactive && "glass--interactive", opts.float && "glass--float", opts.flat && "glass--flat"]
     .filter(Boolean)
     .join(" ");
 }

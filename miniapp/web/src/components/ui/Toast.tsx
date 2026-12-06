@@ -83,7 +83,7 @@ export function Toaster() {
             <motion.div
               key={t.id}
               layout
-              className={`toast glass glass--strong toast--${t.kind}`}
+              className={`toast glass glass--strong glass--float toast--${t.kind}`}
               data-refract="true"
               role={t.kind === "error" ? "alert" : "status"}
               style={{ zIndex: 10 - i, "--glass-radius": "var(--r-lg)" } as CSSProperties}
