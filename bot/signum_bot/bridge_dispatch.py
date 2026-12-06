@@ -15,8 +15,11 @@ async def dispatch(app, method, path, body, headers):
     if len(body) > 16384:
         raise ValueError("Bridge request too large")
     loop = asyncio.get_running_loop()
-    protocol = SimpleNamespace(peername=("127.0.0.1", 0), ssl_context=None,
-                               transport=None, _reading_paused=False)
+    protocol = SimpleNamespace(peername=("127.0.0.1", 0), sockname=("127.0.0.1", 0),
+                               ssl_context=None,
+                               transport=None, _reading_paused=False,
+                               pause_reading=lambda: None,
+                               resume_reading=lambda **_: None)
     payload = StreamReader(protocol, 32768, loop=loop)
     payload.feed_data(body)
     payload.feed_eof()
