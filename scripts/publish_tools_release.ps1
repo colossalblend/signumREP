@@ -10,11 +10,14 @@ param(
     # Keep in sync with apple-tools/*/SOURCE.json and linux_x64/SOURCE.json:
     # the value lands in backend/signum/files/tools/manifest.json and is what
     # clients compare against to decide whether to download an update.
+    # '1.3.7-signum.N' = upstream 1.3.7 + Signum patches (build-ipatool-cpp.yml);
+    # it must stay above the bundled upstream '1.3.7' or clients never fetch it.
+    # The source files below must be the Actions artifact binaries, not upstream.
     [ValidatePattern('^\d+(\.\d+){0,3}([+-][A-Za-z0-9.]+)?$')]
-    [string]$IpatoolCppVersion = '1.3.6',
+    [string]$IpatoolCppVersion = '1.3.7-signum.1',
 
     [ValidatePattern('^\d+(\.\d+){0,3}([+-][A-Za-z0-9.]+)?$')]
-    [string]$IpatoolWindowsCppVersion = '1.3.6',
+    [string]$IpatoolWindowsCppVersion = '1.3.7-signum.1',
 
     [string]$MacOsAnisetteX64,
     [string]$MacOsAnisetteArm64,
