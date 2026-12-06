@@ -22508,6 +22508,128 @@ exit 0
     Ok(output.status.code().unwrap_or(-1))
 }
 
+/// Bonjour от Apple на этом компьютере. Signum он не нужен: для iPhone по USB
+/// хватает службы Apple Mobile Device. Bonjour остаётся от полного iTunes или
+/// iCloud, а его сетевой модуль mdnsNSP.dll (поставщик имён Winsock) не
+/// подписан для защищённого LSA: на Windows 11 с включённой «Защитой
+/// локальной системы безопасности» Windows блокирует его загрузку и
+/// показывает окно «Помощника по совместимости». Это безвредно, но пугает.
+#[derive(Debug, Clone, Default, Serialize)]
+struct BonjourStatus {
+    /// Запись удаления «Bonjour» с издателем Apple.
+    installed: bool,
+    /// Program Files\Bonjour\mdnsNSP.dll ещё на диске (до перезагрузки
+    /// после удаления — тоже).
+    files_present: bool,
+    version: Option<String>,
+    /// Включена защита LSA (RunAsPPL) — из-за неё и предупреждение.
+    lsa_protection: bool,
+    /// Полный iTunes: без Bonjour он работает, но не найдёт AirPlay и
+    /// общие медиатеки в сети.
+    itunes_installed: bool,
+}
+
+#[cfg(target_os = "windows")]
+async fn windows_bonjour_status() -> BonjourStatus {
+    let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$installed = 0; $files = 0; $lsa = 0; $version = ''
+foreach ($root in @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+)) {
+  Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object {
+    $dn = [string]$_.GetValue('DisplayName')
+    $pub = [string]$_.GetValue('Publisher')
+    if ($dn -match '(?i)^Bonjour(\s|$)' -and $pub -match '(?i)Apple') {
+      $installed = 1
+      $version = [string]$_.GetValue('DisplayVersion')
+    }
+  }
+}
+foreach ($pf in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432)) {
+  if ($pf -and (Test-Path -LiteralPath (Join-Path $pf 'Bonjour\mdnsNSP.dll'))) { $files = 1 }
+}
+$l = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -ErrorAction SilentlyContinue
+if ($null -ne $l) {
+  if ([int]$l.RunAsPPL -ge 1 -or [int]$l.RunAsPPLBoot -ge 1) { $lsa = 1 }
+}
+Write-Output ("{0}|{1}|{2}|{3}" -f $installed, $files, $lsa, $version)
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .output()
+        .await;
+    let text = output
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default();
+    let line = text.lines().last().unwrap_or("");
+    let mut parts = line.split('|');
+    let mut flag = || parts.next().is_some_and(|v| v.trim() == "1");
+    let installed = flag();
+    let files_present = flag();
+    let lsa_protection = flag();
+    let version = parts
+        .next()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    BonjourStatus {
+        installed,
+        files_present,
+        version,
+        lsa_protection,
+        itunes_installed: (installed || files_present) && windows_itunes_installed(),
+    }
+}
+
+#[tauri::command]
+async fn bonjour_status() -> Result<BonjourStatus, String> {
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_bonjour_status().await)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(BonjourStatus::default())
+    }
+}
+
+/// Удаляет Bonjour (только запись с издателем Apple) через msiexec /x с
+/// правами администратора. Возвращает состояние после удаления.
+#[tauri::command]
+async fn uninstall_bonjour() -> Result<BonjourStatus, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let code = uninstall_windows_apple_desktop_products("bonjour").await?;
+        if code == 1223 {
+            return Err("Удаление отменено. Нажмите «Да» в запросе Windows и повторите.".into());
+        }
+        let mut status = windows_bonjour_status().await;
+        for _ in 0..5 {
+            if !status.installed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            status = windows_bonjour_status().await;
+        }
+        if status.installed {
+            return Err(
+                "Bonjour удалить не удалось. Удалите его в параметрах Windows → Приложения.".into(),
+            );
+        }
+        Ok(status)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(BonjourStatus::default())
+    }
+}
+
 /// Force-remove desktop iCloud + iTunes so a clean reinstall can proceed.
 #[cfg(target_os = "windows")]
 async fn uninstall_windows_icloud_and_itunes(app: &AppHandle, driver_only: bool) -> Result<(), String> {
@@ -26169,6 +26291,8 @@ fn main() {
             install_downloaded_update,
             check_icloud_installed,
             ensure_icloud_dependency,
+            bonjour_status,
+            uninstall_bonjour,
             open_icloud_manual_install,
             open_media_feature_pack,
             open_optional_features,
