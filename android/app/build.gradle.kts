@@ -85,6 +85,10 @@ android {
             excludes += "DebugProbesKt.bin"
             excludes += "META-INF/*.kotlin_module"
             excludes += "META-INF/*.version"
+            // BouncyCastle 1.87: LICENSE.md лежит во всех четырёх jar, и
+            // mergeReleaseJavaResource падал на дубликате.
+            excludes += "META-INF/LICENSE.md"
+            excludes += "META-INF/NOTICE.md"
         }
         jniLibs {
             // The SAP signer ships as an executable named libsapsigner.so and is
