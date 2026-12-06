@@ -31,19 +31,55 @@ const nav = [
   ["/installs", "Установки", MonitorSmartphone, "nav-installs"],
 ] as const;
 
-function WindowButton({ children, onClick, danger = false, label }: {
-  children: React.ReactNode; onClick: () => void; danger?: boolean; label: string;
+function WindowButton({ children, glyph, onClick, danger = false, label }: {
+  children: React.ReactNode; glyph: React.ReactNode; onClick: () => void; danger?: boolean; label: string;
 }) {
   return (
     <button
       aria-label={label}
       onClick={onClick}
       data-no-drag
-      className={`grid h-11 w-12 place-items-center transition ${danger ? "hover:bg-red-500/80" : "hover:bg-black/5 dark:hover:bg-white/[0.07]"}`}
+      className={`caption-btn grid h-11 w-12 place-items-center transition ${danger ? "is-close hover:bg-red-500/80" : "hover:bg-black/5 dark:hover:bg-white/[0.07]"}`}
     >
-      {children}
+      <span className="design-default-only">{children}</span>
+      <span className="design-win11-only" aria-hidden>{glyph}</span>
     </button>
   );
+}
+
+/** Глифы кнопок заголовка Windows 11 (Segoe Fluent Icons: ChromeMinimize, ChromeMaximize, ChromeClose) — 10 px, линия 1 px. */
+const captionGlyph = {
+  minimize: <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M0 5.5h10" stroke="currentColor" /></svg>,
+  maximize: <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><rect x="0.5" y="0.5" width="9" height="9" rx="1.5" stroke="currentColor" /></svg>,
+  close: <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" strokeLinecap="round" /></svg>,
+};
+
+/**
+ * Индикатор выбора NavigationView: «пилюля» акцентом у выбранного пункта,
+ * переезжает между пунктами. Виден только в дизайне Windows 11 (CSS).
+ */
+function useNavIndicator(asideRef: React.RefObject<HTMLElement | null>, pathname: string) {
+  const indicatorRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const aside = asideRef.current;
+    const indicator = indicatorRef.current;
+    if (!aside || !indicator) return;
+    const place = () => {
+      const active = aside.querySelector<HTMLElement>(".nav-item.nav-link-active");
+      if (!active) {
+        indicator.classList.remove("is-visible");
+        return;
+      }
+      const top = active.offsetTop + (active.offsetHeight - indicator.offsetHeight) / 2;
+      indicator.style.transform = `translateY(${Math.round(top)}px)`;
+      indicator.classList.add("is-visible");
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(aside);
+    return () => observer?.disconnect();
+  }, [asideRef, pathname]);
+  return indicatorRef;
 }
 
 export default function Layout() {
@@ -53,6 +89,8 @@ export default function Layout() {
   // на прокрутке предыдущей (например, «О приложении» снизу Настроек — в самом низу).
   const { pathname } = useLocation();
   const mainRef = useRef<HTMLElement>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const indicatorRef = useNavIndicator(asideRef, pathname);
   useLayoutEffect(() => {
     mainRef.current?.scrollTo({ top: 0, left: 0, behavior: "auto" });
   }, [pathname]);
@@ -125,8 +163,9 @@ export default function Layout() {
           <TourOverlay startAt={tour.from} onClose={() => setTour(null)} />
         </TourBoundary>
       )}
-      <aside className="app-sidebar relative z-20 flex w-[236px] shrink-0 flex-col px-4 pb-4">
-        <DragRegion className="flex h-[76px] w-full cursor-grab items-center gap-3 px-2 pt-0 active:cursor-grabbing is-mac:pt-7">
+      <aside ref={asideRef} className="app-sidebar relative z-20 flex w-[236px] shrink-0 flex-col px-4 pb-4">
+        <span ref={indicatorRef} className="nav-indicator" aria-hidden />
+        <DragRegion className="app-brand flex h-[76px] w-full cursor-grab items-center gap-3 px-2 pt-0 active:cursor-grabbing is-mac:pt-7">
           <img src={signumIcon} alt="Signum" draggable={false} className="pointer-events-none h-10 w-10 rounded-xl object-cover shadow-glow" />
           <div className="pointer-events-none">
             <div className="font-bold tracking-tight text-theme">Signum</div>
@@ -134,7 +173,7 @@ export default function Layout() {
           </div>
         </DragRegion>
 
-        <nav className="mt-5 space-y-1.5" data-no-drag>
+        <nav className="app-nav mt-5 space-y-1.5" data-no-drag>
           {nav.map(([to, label, Icon, anchor]) => (
             <NavLink
               key={to}
@@ -142,7 +181,7 @@ export default function Layout() {
               end={to === "/"}
               data-tour={anchor}
               className={({ isActive }) =>
-                `flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition ${isActive ? "nav-link-active" : "nav-link hover:bg-black/5 dark:hover:bg-white/[0.04]"}`}
+                `nav-item flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition ${isActive ? "nav-link-active" : "nav-link hover:bg-black/5 dark:hover:bg-white/[0.04]"}`}
             >
               <Icon size={18} strokeWidth={2} />{label}
             </NavLink>
@@ -154,7 +193,7 @@ export default function Layout() {
             to="/settings"
             data-tour="nav-settings"
             className={({ isActive }) =>
-              `flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition ${isActive ? "nav-link-active" : "nav-link hover:bg-black/5 dark:hover:bg-white/[0.04]"}`}
+              `nav-item flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition ${isActive ? "nav-link-active" : "nav-link hover:bg-black/5 dark:hover:bg-white/[0.04]"}`}
           >
             <Settings size={18} />Настройки
           </NavLink>
@@ -166,14 +205,14 @@ export default function Layout() {
           {                                                                                            }
           <DragRegion className="h-11 min-h-[44px] min-w-0 flex-1 cursor-grab active:cursor-grabbing" />
           <div className="flex shrink-0 items-center" data-no-drag>
-            <WindowButton label="Свернуть" onClick={() => void appWindow.minimize()}><Minus size={16} /></WindowButton>
-            <WindowButton label="Развернуть" onClick={() => void appWindow.toggleMaximize()}><Maximize2 size={15} strokeWidth={1.75} /></WindowButton>
-            <WindowButton label="Закрыть" danger onClick={() => void appWindow.close()}><X size={17} /></WindowButton>
+            <WindowButton label="Свернуть" glyph={captionGlyph.minimize} onClick={() => void appWindow.minimize()}><Minus size={16} /></WindowButton>
+            <WindowButton label="Развернуть" glyph={captionGlyph.maximize} onClick={() => void appWindow.toggleMaximize()}><Maximize2 size={15} strokeWidth={1.75} /></WindowButton>
+            <WindowButton label="Закрыть" glyph={captionGlyph.close} danger onClick={() => void appWindow.close()}><X size={17} /></WindowButton>
           </div>
         </header>
         <UpdateBanners />
         <IcloudSetupGate />
-        <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto">
+        <main ref={mainRef} className="app-content min-h-0 flex-1 overflow-y-auto">
           <Suspense fallback={<PageSkeleton />}>
             <Outlet />
           </Suspense>
