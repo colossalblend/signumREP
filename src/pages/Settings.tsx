@@ -1079,6 +1079,22 @@ export default function Settings() {
               aria-label="Подробные ошибки"
             />
           </div>
+          <div className="mt-3 flex items-start justify-between gap-4 rounded-xl border border-amber-400/15 bg-amber-400/[0.05] p-4">
+            <span>
+              <span className="block text-xs font-medium text-slate-200">Скрытая консоль входа</span>
+              <span className="mt-1 block text-[10px] leading-4 text-amber-300/80">
+                Вход в Apple ID идёт в скрытой консоли, код 2FA вводится в Signum. Если выключить, при входе откроется
+                обычное окно консоли с движком: в нём видно, что он пишет, и код 2FA вводится прямо там. Только Windows.
+                После изменения нажмите «Сохранить».
+              </span>
+            </span>
+            <ToggleSwitch
+              className="mt-0.5"
+              checked={!settings.visible_login_console}
+              onChange={checked => setSettings(s => ({ ...s, visible_login_console: !checked }))}
+              aria-label="Скрытая консоль входа"
+            />
+          </div>
           <button type="button" className="btn-secondary mt-3 w-full" onClick={hideDevMenu}>Скрыть меню разработчика</button>
         </section>
       )}

@@ -264,6 +264,106 @@ fn prompt_count(lowered: &str) -> usize {
         .sum()
 }
 
+// ── Видимая консоль (меню разработчика, Windows) ────────────────────────────
+
+/// Вход в настоящем окне консоли — как у IPA_Downloader. Движок видит живой
+/// терминал, сам спрашивает код 2FA в этом окне, человек вводит его там же.
+/// Signum вывод не читает и ждёт только код выхода; окно не закрывается,
+/// пока человек не нажмёт Enter, чтобы можно было прочитать ответ движка.
+#[cfg(target_os = "windows")]
+mod visible_console {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    const SCRIPT: &str = "$ErrorActionPreference = 'Continue'; \
+        $host.UI.RawUI.WindowTitle = 'Signum - вход в Apple ID (видимая консоль)'; \
+        $a = @(ConvertFrom-Json $env:SIGNUM_IPATOOL_ARGS); \
+        Write-Host 'Signum: движок запущен в видимой консоли. Если он спросит код 2FA - введите его здесь.'; \
+        Write-Host ''; \
+        & $env:SIGNUM_IPATOOL @a; \
+        $c = $LASTEXITCODE; \
+        Write-Host ''; \
+        Write-Host ('Код выхода движка: ' + $c); \
+        Read-Host 'Нажмите Enter, чтобы закрыть окно и вернуться в Signum' | Out-Null; \
+        exit $c";
+
+    pub(super) async fn login(program: &str, args: &[String]) -> Result<(), String> {
+        let args: Vec<String> = args
+            .iter()
+            .filter(|arg| arg.as_str() != "--non-interactive")
+            .cloned()
+            .collect();
+        let program_path = crate::windows_plain_path(Path::new(program));
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            SCRIPT,
+        ]);
+        crate::apply_ipatool_child_env(&mut command, program, &program_path, &args);
+        command.env("SIGNUM_IPATOOL", &program_path);
+        command.env(
+            "SIGNUM_IPATOOL_ARGS",
+            serde_json::to_string(&args).unwrap_or_else(|_| "[]".into()),
+        );
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        command.creation_flags(CREATE_NEW_CONSOLE);
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("Не удалось открыть окно консоли для входа: {error}"))?;
+        let pid = child.id();
+        crate::ipatool_debug_log(&format!(
+            "visible-console login spawned pid={pid} args=[{}]",
+            crate::redact_cmd_args(&args)
+        ));
+        let started = Instant::now();
+        loop {
+            if crate::active_login_cancelled() || started.elapsed() >= OVERALL_TIMEOUT {
+                kill_tree(pid);
+                let _ = child.wait();
+                crate::ipatool_debug_log("visible-console login cancelled or timed out");
+                return Err(if started.elapsed() >= OVERALL_TIMEOUT {
+                    "Вход в консоли не завершился за 10 минут. Закройте окно и попробуйте ещё раз.".into()
+                } else {
+                    "Вход отменён.".into()
+                });
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let code = status.code();
+                    crate::ipatool_debug_log(&format!(
+                        "visible-console login exit code={code:?} elapsed_ms={}",
+                        started.elapsed().as_millis()
+                    ));
+                    return if code == Some(0) {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Вход в видимой консоли не прошёл (код выхода {}). Ответ движка — в окне консоли.",
+                            code.map(|c| c.to_string()).unwrap_or_else(|| "неизвестен".into())
+                        ))
+                    };
+                }
+                Ok(None) => {}
+                Err(error) => return Err(format!("Окно консоли входа: {error}")),
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Окно консоли — это powershell, а движок — его потомок: гасим всё дерево.
+    fn kill_tree(pid: u32) {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
 // ── Реализация: Windows (ConPTY) и macOS/Linux (openpty) ────────────────────
 
 #[cfg(any(target_os = "windows", unix))]
@@ -358,6 +458,11 @@ mod imp {
     ) -> Option<Result<(), String>> {
         if !crate::is_cpp_ipatool(program) {
             return None;
+        }
+        #[cfg(target_os = "windows")]
+        if code.is_none() && crate::VISIBLE_LOGIN_CONSOLE.load(Ordering::Relaxed) {
+            cancel_parked("visible console login");
+            return Some(visible_console::login(program, args).await);
         }
         if PTY_DISABLED_AFTER_HANG.load(Ordering::Relaxed) {
             crate::ipatool_debug_log("pty-login skipped: PTY hung earlier in this run, classic login");

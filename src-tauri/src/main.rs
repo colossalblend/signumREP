@@ -90,6 +90,8 @@ const ACCOUNT_VERSION_PROBE_TIMEOUT_SECS: u64 = 75;
 /// build (VK/Mail.ru can have 80–200). Newest external IDs first.
 const ACCOUNT_VERSION_PICKER_LIMIT: usize = 12;
 static DETAILED_ERRORS_ENABLED: AtomicBool = AtomicBool::new(false);
+/// Вход в видимой консоли вместо скрытой (меню разработчика).
+pub(crate) static VISIBLE_LOGIN_CONSOLE: AtomicBool = AtomicBool::new(false);
 const DEMO_MODE: bool = false;
 const DEMO_ACCOUNT_EMAIL: &str = "demo@signum.app";
 const DEMO_HAPP_BUNDLE_ID: &str = "cc.happ.happ";
@@ -336,6 +338,11 @@ struct AppSettings {
     lite_design: bool,
     #[serde(default)]
     detailed_errors: bool,
+    /// Меню разработчика: вход в Apple ID в видимом окне консоли вместо
+    /// скрытой (ConPTY). Для проверки, что выводит движок и как он
+    /// спрашивает код 2FA. Только Windows; по умолчанию выключено.
+    #[serde(default)]
+    visible_login_console: bool,
     /// Отправлять журнал работы после закрытия приложения.
     ///
     /// По умолчанию включено: без журналов ошибки у людей приходится разбирать
@@ -5633,6 +5640,7 @@ fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
         auto_purchase_new_apps: false,
         lite_design: false,
         detailed_errors: false,
+        visible_login_console: false,
         auto_diag: true,
         lite_static_loaders: true,
         lite_reduce_motion: true,
@@ -5805,10 +5813,12 @@ fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
             let _ = fs::write(&path, serde_json::to_string_pretty(&settings).unwrap_or_default());
         }
         DETAILED_ERRORS_ENABLED.store(settings.detailed_errors, Ordering::Relaxed);
+        VISIBLE_LOGIN_CONSOLE.store(settings.visible_login_console, Ordering::Relaxed);
         Ok(settings)
     } else {
         let settings = default_settings(app)?;
         DETAILED_ERRORS_ENABLED.store(settings.detailed_errors, Ordering::Relaxed);
+        VISIBLE_LOGIN_CONSOLE.store(settings.visible_login_console, Ordering::Relaxed);
         Ok(settings)
     }
 }
@@ -5914,6 +5924,7 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
         }
     }
     DETAILED_ERRORS_ENABLED.store(settings.detailed_errors, Ordering::Relaxed);
+    VISIBLE_LOGIN_CONSOLE.store(settings.visible_login_console, Ordering::Relaxed);
     // Session toggle only drops RAP cookies — NEVER password or purchase-list cache.
     // Password lives in history-secrets independently so history still works offline
     // of the cookie session (user re-auth via password / 2FA without retyping from scratch).
@@ -9388,6 +9399,7 @@ async fn fetch_purchase_history(
             auto_purchase_new_apps: false,
             lite_design: false,
             detailed_errors: false,
+            visible_login_console: false,
             auto_diag: true,
             lite_static_loaders: true,
             lite_reduce_motion: true,

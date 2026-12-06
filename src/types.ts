@@ -629,6 +629,8 @@ export interface AppSettings {
   auto_purchase_new_apps: boolean;
   lite_design: boolean;
   detailed_errors: boolean;
+  /** Меню разработчика: вход в видимом окне консоли (Windows). */
+  visible_login_console?: boolean;
   auto_diag: boolean;
   lite_static_loaders: boolean;
   lite_reduce_motion: boolean;
