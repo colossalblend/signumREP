@@ -4,13 +4,13 @@
   "architecture": "x86_64",
   "helper": "none; KBSync and SAP signing are built into the engine",
   "verified_at": "2026-12-06",
-  "device_tools": "kda2495/IPA_Downloader 4.5.1",
+  "device_tools": "kda2495/IPA_Downloader 4.6.2",
   "ideviceinfo_sha256": "c4e281d346df0682153f08afec3011bf4358c2ab81465df25a2e93a7ab80f7da",
   "idevice_id_sha256": "89381d508179ea7a3d77d40aeede09b276d0c99f76645270015e1e2c058aecfc",
   "ideviceinstaller_sha256": "f2536f892a9c696c57cef212e4740c99d40eb72b4d55b4e4f5f2a33937f4d5b7",
   "libimobiledevice_sha256": "6130f1fd6fee34415e71ecae48311517bdec976c92ea5f9a24377415004ad1bc",
   "libplist_sha256": "cd2df8bec2e94c867dea2fc77177fe67f7934d4e106d75b06a7982f3ae6cf42f",
-  "notes": "1.3.7 is taken from the upstream GitHub release; IPA_Downloader 4.5.1 still bundles 1.3.4. Device tools stay from the IPA_Downloader bundle.",
+  "notes": "1.3.7 is taken from the upstream GitHub release; IPA_Downloader 4.6.2 bundles 1.3.6, its master already 1.3.7 (identical bytes). Device tools stay from the IPA_Downloader bundle.",
   "source_url": "https://github.com/Sorvigolova/ipatool/releases/tag/v1.3.7",
   "v5": "Sorvigolova/ipatool 1.3.7 ipatool-cpp (linux_amd64)",
   "v5_source": "https://github.com/Sorvigolova/ipatool/releases/tag/v1.3.7",
@@ -18,7 +18,7 @@
   "v5_archive_name": "ipatool-cpp-1.3.7-linux-amd64.zip",
   "v5_archive_sha256": "68c702290b11ac7f06103742d8bdba46fa9e52adab490bbd2247ee8a88afff63",
   "v5_archive_size": 25786959,
-  "v5_binary_sha256": "recompute when unpacking the 1.3.7 archive into linux_x64/ipatool-v5",
+  "v5_binary_sha256": "97a61a7c4146f4cd1caebd542babc40fffb7a138afed37f8eccb2f7027d7c3c4",
   "v5_linux_notes": {
     "libproxy": "Proxy detection dlopen()s libproxy.so.1 at runtime (GNOME/GSettings, KDE, NetworkManager, PAC/WPAD). It is OPTIONAL: if the library is missing the engine falls back to the *_PROXY env vars only. Package it as Recommends (Debian: libproxy1v5 / libproxy1), never Depends.",
     "dlopen": "The dynamic Linux build links CMAKE_DL_LIBS for dlopen on glibc < 2.34; the static build already links dl.",
@@ -37,5 +37,11 @@
     "archive_sha256": "1f60c94b67241ed751f50b6dc9966ca79549d81499ba00cf7b4dcaf4559966ef",
     "via": "kda2495/IPA_Downloader 4.5.1 MainApp/linux_amd64"
   },
-  "ipa_downloader_sha256": "b7888586773a5a4f1e51616515231208dd94de64cbd0408c5cac805c3c4b7486"
+  "ipa_downloader_sha256": "8e41b953a6d6a5da5268ff1623b0a75c794ede2d9f3241681ca55be4ec46fe28",
+  "device_tools_release": "https://github.com/kda2495/IPA_Downloader/releases/tag/4.6.2",
+  "device_tools_note": "IPA_Downloader 4.6.2 (tag 37890de; re-checked against master e3c7a72) ships byte-identical idevice_id/ideviceinfo/ideviceinstaller and libimobiledevice/libplist to 4.5.1 for linux_amd64: the sha256 values here are unchanged and were re-verified on 2026-12-06.",
+  "v5_binary_sha256_note": "Computed from the unpacked upstream v1.3.7 release archive; byte-identical to IPA_Downloader master e3c7a72 MainApp/linux_amd64 (the 4.6.2 tag itself still bundles 1.3.6).",
+  "ipa_downloader_version": "4.6.2",
+  "ipa_downloader_master_sha256": "661e2af6014f99090e3b3896bf492a9cec314730d55b0bf76692f73957607a28",
+  "v5_vendored_source": "third_party/ipatool-cpp (upstream v1.3.7 852bb24 + Signum patches, see SIGNUM-VENDOR.md)"
 }

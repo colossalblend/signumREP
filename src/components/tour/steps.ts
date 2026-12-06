@@ -35,16 +35,16 @@ export const STEPS: TourStep[] = [
     anchor: "catalog-demo-card",
     eyebrow: "Каталог",
     title: "Начните с Каталога",
-    text: "Здесь собраны популярные приложения. Для обучения мы добавили «Тест приложение» — оно исчезнет, когда вы закроете инструкцию.",
+    text: "Здесь собраны популярные приложения. «Тест приложение» — демо для обучения, после него оно исчезнет.",
     pad: 10,
     prefer: "right",
     state: ctx => catalog(ctx, false),
   },
   {
     anchor: "install-sheet",
-    eyebrow: "Шаг 1",
-    title: "Откройте карточку",
-    text: "Нажмите на приложение — Signum спросит Apple, какие версии доступны на вашем Apple ID, и откроет окно установки.",
+    eyebrow: "Карточка",
+    title: "Откройте приложение",
+    text: "Нажмите на карточку — Signum узнает у Apple доступные версии и откроет окно установки.",
     pad: 10,
     prefer: "left",
     state: ctx => catalog(ctx, true),
@@ -62,7 +62,7 @@ export const STEPS: TourStep[] = [
     anchor: "sheet-versions",
     eyebrow: "Выбор версии",
     title: "Любая версия из покупок",
-    text: "Signum показывает все сборки, привязанные к вашему Apple ID. Пометка «В покупках» значит, что версию можно поставить.",
+    text: "Здесь сборки, привязанные к вашему Apple ID. Справа — минимальная iOS; «Не запустится» значит, что ваш iPhone эту версию не потянет.",
     prefer: "left",
     state: ctx => catalog(ctx, true),
   },
@@ -70,7 +70,7 @@ export const STEPS: TourStep[] = [
     anchor: "sheet-install",
     eyebrow: "Установка",
     title: "«Установить на iPhone»",
-    text: "Скачает выбранную версию, подпишет её и поставит на подключённый телефон — всё одной кнопкой.",
+    text: "Скачает выбранную версию и поставит её на подключённый iPhone — одной кнопкой.",
     pad: 7,
     radius: 14,
     prefer: "left",
@@ -80,7 +80,7 @@ export const STEPS: TourStep[] = [
     anchor: "sheet-export",
     eyebrow: "Файл",
     title: "«Скачать файл»",
-    text: "Сохранит готовый IPA на компьютер, без установки. Пригодится, чтобы поставить позже или на другой телефон.",
+    text: "Сохранит IPA на компьютер без установки — чтобы поставить позже или на другой iPhone.",
     pad: 7,
     radius: 14,
     prefer: "left",
@@ -90,7 +90,7 @@ export const STEPS: TourStep[] = [
     anchor: "sheet-other",
     eyebrow: "Ещё версии",
     title: "«Выбрать другую версию»",
-    text: "Полный список сборок из покупок Apple ID — со значками совместимости с вашей iOS.",
+    text: "Полный список сборок из покупок с пометками совместимости с вашей iOS.",
     pad: 7,
     radius: 14,
     prefer: "left",
@@ -100,7 +100,7 @@ export const STEPS: TourStep[] = [
     anchor: "install-job",
     eyebrow: "Установки",
     title: "Следите за прогрессом",
-    text: "Загрузка, подпись и установка идут в очереди. Здесь же видно ошибку, если что-то пойдёт не так.",
+    text: "Загрузка и установка идут по очереди. Если что-то пойдёт не так, ошибка будет здесь.",
     prefer: "below",
     state: ({ navigate, signal }) => {
       signal("offer-close");
@@ -117,9 +117,9 @@ export const STEPS: TourStep[] = [
   },
   {
     anchor: "find-input",
-    eyebrow: "Единый поиск",
+    eyebrow: "Поиск",
     title: "Введите название",
-    text: "Signum сначала показывает совпадения из каталога, а затем автоматически ищет в App Store. Переключать источник не нужно.",
+    text: "Сначала покажем совпадения из каталога, затем сами поищем в App Store.",
     prefer: "below",
     state: ({ navigate, signal }) => {
       navigate("/");
@@ -138,7 +138,7 @@ export const STEPS: TourStep[] = [
     anchor: "find-hit",
     eyebrow: "Результат",
     title: "Откройте найденное",
-    text: "Карточка из поиска открывает то же окно установки — с выбором версии и теми же кнопками.",
+    text: "Найденное открывается в том же окне установки — с выбором версии.",
     prefer: "below",
     state: ({ navigate, signal }) => {
       navigate("/");
@@ -149,7 +149,7 @@ export const STEPS: TourStep[] = [
     anchor: "account-credentials",
     eyebrow: "Аккаунт",
     title: "Войдите в Apple ID",
-    text: "Email и пароль от Apple ID. Signum не хранит пароль открытым — он лежит в хранилище системы.",
+    text: "Нужны email и пароль от Apple ID. Пароль хранится в защищённом хранилище системы.",
     prefer: "right",
     state: ({ navigate, signal }) => {
       navigate("/account");
@@ -167,7 +167,7 @@ export const STEPS: TourStep[] = [
     anchor: "account-2fa",
     eyebrow: "Подтверждение",
     title: "Код из шести цифр",
-    text: "Apple пришлёт код на доверенный iPhone или по SMS. Введите его здесь — и аккаунт подключён.",
+    text: "Apple пришлёт код на доверенный iPhone или по SMS. Введите его — и аккаунт подключён.",
     prefer: "right",
     state: ({ navigate, signal }) => {
       navigate("/account");
@@ -178,7 +178,7 @@ export const STEPS: TourStep[] = [
     anchor: "account-country",
     eyebrow: "Страна",
     title: "Магазин Apple ID",
-    text: "От страны зависит, какие приложения доступны. Signum умеет временно сменить её и вернуть обратно.",
+    text: "От страны зависит, какие приложения доступны. Её можно сменить прямо здесь.",
     prefer: "right",
     state: ({ navigate, signal }) => {
       navigate("/account");
@@ -189,7 +189,7 @@ export const STEPS: TourStep[] = [
     anchor: "account-history",
     eyebrow: "История покупок",
     title: "Не помните название?",
-    text: "Здесь все приложения, которые вы когда-либо скачивали на этот Apple ID. Отметьте нужные и ставьте сразу пачкой.",
+    text: "Все приложения, когда-либо скачанные на этот Apple ID. Отметьте нужные и ставьте пачкой.",
     prefer: "right",
     state: ({ navigate, signal }) => {
       navigate("/account");
@@ -199,8 +199,8 @@ export const STEPS: TourStep[] = [
   {
     anchor: "ipa-file",
     eyebrow: "IPA-файл",
-    title: "Signum читает файл сам",
-    text: "Выберите IPA — Signum сам определит тип. Такому файлу нужна подпись вашим Apple ID; зашифрованный из App Store ставится сразу, подписывать не надо.",
+    title: "Свой IPA-файл",
+    text: "Выберите IPA — Signum сам определит тип. Файл из App Store ставится сразу, остальным нужна подпись.",
     prefer: "right",
     state: ({ navigate }) => navigate("/ipa-signing"),
     async anim(ctx) {
@@ -213,7 +213,17 @@ export const STEPS: TourStep[] = [
     anchor: "ipa-cert",
     eyebrow: "Подпись",
     title: "Бесплатно или своим сертификатом",
-    text: "Через Apple ID — быстро, но приложение живёт 7 дней. Свой сертификат разработчика даёт срок до года.",
+    text: "Бесплатная подпись Apple ID действует 7 дней. Сертификат разработчика — до года.",
+    prefer: "right",
+    state: ({ navigate }) => navigate("/ipa-signing"),
+  },
+  {
+    anchor: "nav-devices",
+    eyebrow: "Устройства",
+    title: "Подключите iPhone",
+    text: "Подключите телефон кабелем и нажмите «Доверять». Здесь видно, какой iPhone выбран для установки.",
+    pad: 4,
+    radius: 14,
     prefer: "right",
     state: ({ navigate }) => navigate("/ipa-signing"),
   },

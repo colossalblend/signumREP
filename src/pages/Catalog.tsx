@@ -20,7 +20,7 @@ import { formatMinIos, formatVersionWithIos } from "../lib/format";
 import { command, errorMessage, logUi, fetchAppStoreVersions, resolveAppStoreVersionsIos, namedAppStoreVersions } from "../lib/tauri";
 import {
   hideTourOffer,
-  resetOnboarding,
+  requestTourStart,
   TOUR_APP_ID,
   TOUR_DEVICE_IOS,
   tourCatalogApp,
@@ -244,7 +244,9 @@ export default function Catalog() {
     try {
                                                                         
       setAppRestoreScan(null);
-      setOffer(null);
+      // Демо-окно обучения не закрываем: при продолжении обучения с середины
+      // оно открывается раньше, чем отработает первая загрузка каталога.
+      setOffer(current => (current?.app_id === TOUR_APP_ID ? current : null));
       setAppRestoreOpen(false);
       const feed = await command<CatalogFeed>("fetch_catalog_feed");
       setApps(feed.apps ?? []);
@@ -872,8 +874,8 @@ export default function Catalog() {
               className="btn-primary"
               onClick={() => {
                 hideTourOffer();
-                resetOnboarding();
-                window.location.reload();
+                setTourOffer(false);
+                requestTourStart(0);
               }}
             >
               <GraduationCap size={15} />

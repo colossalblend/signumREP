@@ -1,0 +1,135 @@
+name: Build ipatool-cpp (engine v5)
+
+# Собирает движок v5 из вендорных исходников third_party/ipatool-cpp/upstream
+# (Sorvigolova/ipatool, тег в SIGNUM-VENDOR.md) с патчами Signum из
+# third_party/ipatool-cpp/patches. Рецепт по платформам повторяет upstream
+# .github/workflows/release.yml: статическая сборка, на *nix mbedTLS/curl/unicorn
+# собираются из исходников, на Windows — MSVC + vcpkg (static) с overlay mbedtls.
+#
+# Linux и macOS собираются тем же scripts/build-ipatool-cpp.sh, что и локально.
+# Результат — артефакты Actions (в релиз не публикуется): разложить по
+# apple-tools/<платформа>/v5/ и обновить sha256 в SOURCE.json.
+
+"on":
+  workflow_dispatch:
+  push:
+    paths:
+      - "third_party/ipatool-cpp/**"
+      - "scripts/build-ipatool-cpp.sh"
+      - ".github/workflows/build-ipatool-cpp.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-latest
+            arch: ""
+          - name: macOS-arm64
+            os: macos-15            # Apple Silicon
+            arch: arm64
+          - name: macOS-amd64
+            os: macos-15-intel      # последний Intel-образ
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # libcurl4-openssl-dev нужен только find_package(CURL); статический
+          # бинарь линкуется с curl, собранным из исходников.
+          sudo apt-get install -y build-essential cmake pkg-config python3 \
+            libcurl4-openssl-dev libminizip-dev zlib1g-dev libbz2-dev
+
+      - name: Build (static)
+        run: |
+          ARCH_OPT=()
+          if [ -n "${{ matrix.arch }}" ]; then ARCH_OPT=(--arch "${{ matrix.arch }}"); fi
+          ./scripts/build-ipatool-cpp.sh --static "${ARCH_OPT[@]}" --out dist
+
+      - name: Checksums
+        run: |
+          cd dist
+          if command -v sha256sum >/dev/null; then sha256sum * | tee SHA256SUMS
+          else shasum -a 256 * | tee SHA256SUMS; fi
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ipatool-cpp-signum-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: windows-amd64
+    runs-on: windows-2022     # VS 2022; windows-latest уже на VS 2026
+    env:
+      VCPKG_DEFAULT_TRIPLET: x64-windows-static
+      VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Enable vcpkg GitHub Actions cache backend
+        uses: actions/github-script@v8
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Prepare patched sources
+        shell: pwsh
+        run: |
+          $src = "$env:RUNNER_TEMP\ipatool-src"
+          New-Item -ItemType Directory -Force $src | Out-Null
+          Copy-Item -Recurse -Force "third_party\ipatool-cpp\upstream\*" $src
+          Get-ChildItem "third_party\ipatool-cpp\patches\*.patch" | Sort-Object Name | ForEach-Object {
+            Write-Host "==> patch $($_.Name)"
+            # Вне репозитория Signum: пути в патчах считаются от $src.
+            Push-Location $src
+            git -c core.autocrlf=false apply --whitespace=nowarn $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "patch failed: $($_.Name)" }
+            Pop-Location
+          }
+          "IPATOOL_SRC=$src" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Install dependencies (vcpkg)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
+            curl nlohmann-json minizip mbedtls unicorn --triplet x64-windows-static `
+            --overlay-ports="$env:IPATOOL_SRC\vcpkg-overlays"
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S "$env:IPATOOL_SRC" -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DSTATIC_BUILD=ON -DVCPKG_TARGET_TRIPLET=x64-windows-static
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path "$env:IPATOOL_SRC\CMakeLists.txt" -Pattern 'project\(ipatool VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $name = "ipatool-cpp-$ver-signum-windows-amd64.exe"
+          Copy-Item build\Release\ipatool.exe "dist\$name"
+          $h = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+          "$h  $name" | Tee-Object -FilePath dist\SHA256SUMS
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ipatool-cpp-signum-windows-amd64
+          path: dist/*
+          if-no-files-found: error

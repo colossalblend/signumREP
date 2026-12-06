@@ -68,11 +68,59 @@ export function hideTourOffer() {
 }
 
 export function markTourCompleted() {
+  saveTourStep(0);
   try {
     localStorage.setItem(DONE_KEY, "1");
   } catch {
     /* ignore */
   }
+}
+
+/**
+ * Шаг, на котором обучение закрыли. Сохраняется при «Пропустить»/Esc, чтобы
+ * позже можно было продолжить с того же места, и стирается после прохождения.
+ */
+const STEP_KEY = "signum_tour_step_v1";
+
+export function savedTourStep(): number {
+  try {
+    const value = Number(localStorage.getItem(STEP_KEY));
+    return Number.isInteger(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveTourStep(index: number) {
+  try {
+    if (index > 0) localStorage.setItem(STEP_KEY, String(index));
+    else localStorage.removeItem(STEP_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Запуск обучения без перезагрузки окна. Layout подписан на эти запросы и
+ * показывает оверлей; `from` — номер шага, с которого начать.
+ */
+type StartListener = (from: number) => void;
+const startListeners = new Set<StartListener>();
+
+export function onTourStartRequest(fn: StartListener) {
+  startListeners.add(fn);
+  return () => {
+    startListeners.delete(fn);
+  };
+}
+
+export function requestTourStart(from = 0) {
+  if (startListeners.size === 0) {
+    // Layout ещё не смонтирован — запуск произойдёт при следующем старте.
+    resetOnboarding();
+    return;
+  }
+  for (const fn of startListeners) fn(from);
 }
 
 let active = false;

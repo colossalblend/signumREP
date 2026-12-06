@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Checkbox from "../components/Checkbox";
+import LoginProgress, { type LoginKind } from "../components/LoginProgress";
 import PageHeader from "../components/PageHeader";
 import SelectMenu from "../components/SelectMenu";
 import { formatAuthError, isTwoFactorError } from "../lib/auth";
@@ -59,6 +60,8 @@ function appMatchesQuery(item: PurchaseHistoryApp, query: string): boolean {
 
 type LoginStep = "credentials" | "two_factor" | "history_two_factor";
 
+const LOGIN_CANCELLED = "Вход отменён. Если Apple успеет его завершить, аккаунт появится в списке сам.";
+
 export default function Account() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -70,6 +73,11 @@ export default function Account() {
   const [showLoginForm, setShowLoginForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  // Ожидание входа: этап и секундомер в форме. Номер запроса отсекает ответ,
+  // пришедший после «Отменить» или после нового нажатия.
+  const [loginWait, setLoginWait] = useState<{ kind: LoginKind; startedAt: number } | null>(null);
+  const [loginError, setLoginError] = useState("");
+  const loginRequestRef = useRef(0);
                                                                            
   const [authReady, setAuthReady] = useState(false);
   const [status, setStatus] = useState<AuthStatus>({ authenticated: false, accounts: [] });
@@ -760,6 +768,8 @@ export default function Account() {
   }
 
   function resetLogin() {
+    if (loginWait) cancelLogin(false);
+    setLoginError("");
     setStep("credentials");
     setCode("");
     setPassword("");
@@ -810,12 +820,11 @@ export default function Account() {
     const pw = (password || passwordRef.current).trim();
     if (password.trim()) passwordRef.current = password.trim();
     const codeDigits = (twoFactorCode || "").replace(/\D/g, "").slice(0, 6);
+    const request = ++loginRequestRef.current;
     setBusy(true);
-    setMessage(
-      codeDigits
-        ? "Проверяем код…"
-        : "Подключаем Apple ID…",
-    );
+    setMessage("");
+    setLoginError("");
+    setLoginWait({ kind: codeDigits ? "code" : "credentials", startedAt: Date.now() });
     try {
       const result = await command<LoginAppleResult>("login_apple", {
         input: {
@@ -825,8 +834,15 @@ export default function Account() {
           two_factor_code: codeDigits.length >= 6 ? codeDigits : null,
         },
       });
+      if (request !== loginRequestRef.current) {
+        // Вход отменили, а Apple всё же ответил: если аккаунт добавился,
+        // просто обновляем список, форму не трогаем.
+        if (!result.needs2fa) void load();
+        return;
+      }
       await applyLoginResult(result);
     } catch (err) {
+      if (request !== loginRequestRef.current) return;
       const raw =
         err instanceof Error && err.message
           ? err.message
@@ -840,7 +856,7 @@ export default function Account() {
         return;
       }
       const shown = formatAuthError(errorMessage(err));
-      setMessage(shown);
+      setLoginError(shown || "Не удалось войти. Попробуйте ещё раз.");
       if (codeDigits) {
         setStep("two_factor");
         if (/не подошёл|не подошел|устарел/.test(shown.toLowerCase())) {
@@ -848,7 +864,22 @@ export default function Account() {
         }
       }
     } finally {
-      setBusy(false);
+      if (request === loginRequestRef.current) {
+        setBusy(false);
+        setLoginWait(null);
+      }
+    }
+  }
+
+  /** Перестать ждать ответ Apple. Отдельной команды отмены у бэкенда нет,
+   *  поэтому запрос доживает в фоне, а его результат здесь игнорируется. */
+  function cancelLogin(notify = true) {
+    logUi("отменил ожидание входа");
+    ++loginRequestRef.current;
+    setBusy(false);
+    setLoginWait(null);
+    if (notify) {
+      setLoginError(LOGIN_CANCELLED);
     }
   }
 
@@ -889,8 +920,11 @@ export default function Account() {
     logUi("нажал «Запросить новый код»");
     if (busy) return;
     const pw = (password || passwordRef.current).trim();
+    const request = ++loginRequestRef.current;
     setBusy(true);
-    setMessage("Запрашиваем новый код…");
+    setMessage("");
+    setLoginError("");
+    setLoginWait({ kind: "resend", startedAt: Date.now() });
     setCode("");
     try {
       const result = await command<LoginAppleResult>("login_apple", {
@@ -901,21 +935,26 @@ export default function Account() {
           resend_code: true,
         },
       });
+      if (request !== loginRequestRef.current) return;
       setMessage(
         result.message
           || "Новый код отправлен. Смотрите push на iPhone.",
       );
       setStep("two_factor");
     } catch (err) {
+      if (request !== loginRequestRef.current) return;
       const raw = errorMessage(err);
       if (isTwoFactorError(raw)) {
         setMessage("Новый код отправлен. Смотрите push на iPhone.");
         setStep("two_factor");
       } else {
-        setMessage(formatAuthError(raw) || "Не удалось запросить новый код. Подождите минуту и попробуйте снова.");
+        setLoginError(formatAuthError(raw) || "Не удалось запросить новый код. Подождите минуту и попробуйте снова.");
       }
     } finally {
-      setBusy(false);
+      if (request === loginRequestRef.current) {
+        setBusy(false);
+        setLoginWait(null);
+      }
     }
   }
 
@@ -1036,6 +1075,19 @@ export default function Account() {
   const catalogUnavailable = !!activeAccount && !sessionOk && (historyPasswordSaved || !!catalogErrorText);
   const canReuseSavedPassword = !!activeEmail && email.trim() === activeEmail && historyPasswordSaved;
 
+  const loginStatus = loginWait ? (
+    <LoginProgress kind={loginWait.kind} startedAt={loginWait.startedAt} onCancel={() => cancelLogin()} />
+  ) : loginError === LOGIN_CANCELLED ? (
+    <p role="status" className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 text-xs leading-5 text-slate-400">
+      {loginError}
+    </p>
+  ) : loginError ? (
+    <p role="alert" className="flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.06] p-3 text-xs leading-5 text-rose-200">
+      <AlertTriangle size={15} className="mt-0.5 shrink-0 text-rose-300" />
+      <span className="min-w-0 whitespace-pre-wrap">{loginError}</span>
+    </p>
+  ) : null;
+
   const loginForm = (
     <>
       {(step === "credentials" || (tourDemo && !tourTwoFactor)) && (
@@ -1048,7 +1100,7 @@ export default function Account() {
               autoComplete="username"
               value={tourDemo ? tourEmail : email}
               readOnly={tourDemo}
-              onChange={e => setEmail(e.target.value)}
+              onChange={e => { setEmail(e.target.value); setLoginError(""); }}
               placeholder="name@icloud.com"
               required={!tourDemo}
             />
@@ -1062,7 +1114,7 @@ export default function Account() {
                 autoComplete="current-password"
                 value={tourDemo ? tourPassword : password}
                 readOnly={tourDemo}
-                onChange={e => setPassword(e.target.value)}
+                onChange={e => { setPassword(e.target.value); setLoginError(""); }}
                 required={!canReuseSavedPassword && !tourDemo}
               />
               <button
@@ -1084,6 +1136,7 @@ export default function Account() {
             {busy ? <LoaderCircle className="animate-spin" size={16} /> : <KeyRound size={16} />}
             {busy ? "Подключаем…" : hasAccounts ? "Добавить аккаунт" : "Войти в Apple ID"}
           </button>
+          {!tourDemo && loginStatus}
         </form>
       )}
 
@@ -1122,6 +1175,7 @@ export default function Account() {
               Подтвердить
             </button>
           </div>
+          {!tourDemo && loginStatus}
         </form>
       )}
     </>

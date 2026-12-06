@@ -1057,7 +1057,8 @@ html.light .tour-done { background: rgba(244, 246, 251, 0.92); }
   text-wrap: balance;
   color: var(--app-text);
 }
-.tour-done-btn { margin-top: 26px; }
+.tour-done-text { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--app-muted); }
+.tour-done-btn { margin-top: 22px; }
 
 @media (prefers-reduced-motion: reduce) {
   .tour-progress i, .tour-done, .tour-done-mark { transition: none; animation: none; }
@@ -1575,4 +1576,21 @@ html.light .market-success-core { color: #047857; background: #d1fae5; }
   .market-step-glyph, .market-step-glyph svg, .market-backdrop.is-closing,
   .market-backdrop.is-closing .market-sheet { animation: none !important; }
   .market-seller:hover, .market-row:hover, .app-card:hover .market-card-icon { transform: none; }
+}
+
+/* Скелеты загрузки: мягкий перелив вместо крутящегося индикатора. */
+.skeleton {
+  border-radius: 8px;
+  background:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--app-text) 7%, transparent) 50%, transparent 100%)
+      0 0 / 200% 100% no-repeat,
+    color-mix(in srgb, var(--app-text) 6%, transparent);
+  animation: signum-skeleton 1.4s ease-in-out infinite;
+}
+@keyframes signum-skeleton {
+  from { background-position: 150% 0, 0 0; }
+  to { background-position: -50% 0, 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
 }

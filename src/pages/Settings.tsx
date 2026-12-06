@@ -7,7 +7,8 @@ import PageHeader from "../components/PageHeader";
 import ToggleSwitch from "../components/ToggleSwitch";
 import { applyAppearance } from "../lib/appearance";
 import { command, errorMessage, setDetailedErrors } from "../lib/tauri";
-import { resetOnboarding } from "../lib/tourStore";
+import { requestTourStart, savedTourStep, useTourDemo } from "../lib/tourStore";
+import { STEPS as TOUR_STEPS } from "../components/tour/steps";
 import type { AppSettings, AppVersionInfo, CachedIpa, IcloudEnsureResult, IcloudSetupProgress, IpatoolEngine, IpatoolKeychainMode, OtaUpdateInfo } from "../types";
 
 function isWindowsClient(): boolean {
@@ -120,6 +121,9 @@ function settingsSnapshot(s: AppSettings): string {
 
 export default function Settings() {
   const navigate = useNavigate();
+  // Перечитываем сохранённый шаг, когда обучение закрывается.
+  const tourRunning = useTourDemo();
+  const tourResumeStep = useMemo(() => (tourRunning ? 0 : savedTourStep()), [tourRunning]);
   const [settings, setSettings] = useState<AppSettings>(empty);
   const [savedSettings, setSavedSettings] = useState<AppSettings | null>(null);
   const [busy, setBusy] = useState(true);
@@ -442,17 +446,18 @@ export default function Settings() {
             на iPhone. Ничего менять не придётся — просто пройдём по шагам.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-secondary shrink-0"
-          onClick={() => {
-            resetOnboarding();
-            window.location.reload();
-          }}
-        >
-          <GraduationCap size={15} />
-          Пройти заново
-        </button>
+        <div className="flex shrink-0 flex-wrap gap-2">
+          {tourResumeStep > 0 && tourResumeStep < TOUR_STEPS.length && (
+            <button type="button" className="btn-primary" onClick={() => requestTourStart(tourResumeStep)}>
+              <Play size={15} />
+              Продолжить с шага {tourResumeStep + 1}
+            </button>
+          )}
+          <button type="button" className="btn-secondary" onClick={() => requestTourStart(0)}>
+            <GraduationCap size={15} />
+            {tourResumeStep > 0 ? "Сначала" : "Пройти заново"}
+          </button>
+        </div>
       </section>
 
       <section className="panel mt-5 p-6">
