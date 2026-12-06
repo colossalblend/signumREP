@@ -7666,6 +7666,20 @@ async fn fetch_app_store_versions(
     } else {
         (input.limit as usize).clamp(1, 40)
     };
+    let page_key = format!("{adam_id}:{offset}:{limit}");
+    // Готовая страница из кэша активного Apple ID отдаётся без ipatool_lock:
+    // иначе список версий стоял бы в очереди за фоновой покупкой лицензии
+    // (prefetch_app_license) или чужой загрузкой, хотя ipatool ему не нужен.
+    if !input.refresh && !DEMO_MODE {
+        let owner_matches = stored_auth_email(&app)
+            .map(|email| normalize_account_email(&email))
+            .is_some_and(|email| state.account_cache_owner.lock().unwrap().as_deref() == Some(email.as_str()));
+        if owner_matches {
+            if let Some(page) = state.version_page_cache.lock().unwrap().get(&page_key).cloned() {
+                return Ok(page);
+            }
+        }
+    }
     let _guard = state.ipatool_lock.lock().await;
     ensure_active_ipatool_session(&app).await?;
     if DEMO_MODE {
@@ -7689,7 +7703,6 @@ async fn fetch_app_store_versions(
         });
     }
 
-    let page_key = format!("{adam_id}:{offset}:{limit}");
     // «Обновить» right after an answer (or a second request queued behind the
     // first on ipatool_lock) re-uses it instead of another 5–15 s spawn.
     let refresh = input.refresh && recent_version_list_check(&app, adam_id).is_none();
@@ -16990,6 +17003,10 @@ async fn purchase_app_only(
             // is now wrong; without this the picker kept saying «нет в
             // покупках» until the cache expired or «Обновить» was pressed.
             if let Some(id) = store_id {
+                // Задача установки/скачивания с этого Apple ID не повторит purchase.
+                if let Some(email) = active_account_email(&app) {
+                    remember_prefetched_license(&email, id);
+                }
                 forget_version_list_checks(Some(id));
                 state.version_probe_cache.lock().unwrap().remove(id);
                 state.version_picker_cache.lock().unwrap().remove(id);

@@ -4,7 +4,7 @@ import {
   Smartphone, UserRound, X,
 } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import signumIcon from "../../assets/signum-icon.png";
 import { applyAppearance } from "../lib/appearance";
 import { command, setDetailedErrors } from "../lib/tauri";
@@ -17,7 +17,7 @@ import DragRegion from "./DragRegion";
 import IcloudSetupGate from "./IcloudSetupGate";
 import InstallMethodDialog from "./InstallMethodDialog";
 import InstallServerModal from "./InstallServerModal";
-import { hasSeenOnboarding, onTourStartRequest } from "../lib/tourStore";
+import { hasSeenOnboarding, isTourActive, onTourStartRequest } from "../lib/tourStore";
 import TourBoundary from "./tour/TourBoundary";
 import TourOverlay from "./tour/TourOverlay";
 import Signing2faGate from "./Signing2faGate";
@@ -57,6 +57,37 @@ export default function Layout() {
     () => onTourStartRequest(from => setTour(current => ({ key: (current?.key ?? 0) + 1, from }))),
     [],
   );
+
+  // Ctrl/Cmd+K — поиск с любого экрана: переходим в Каталог и ставим фокус
+  // в строку поиска, как только она появится.
+  const navigate = useNavigate();
+  useEffect(() => {
+    let frame = 0;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== "k" && e.code !== "KeyK") return;
+      if (isTourActive() || document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      navigate("/");
+      window.cancelAnimationFrame(frame);
+      const startedAt = performance.now();
+      const focus = () => {
+        const input = document.querySelector<HTMLInputElement>("input[data-global-search]");
+        if (input) {
+          input.focus();
+          input.select();
+          return;
+        }
+        if (performance.now() - startedAt < 2000) frame = window.requestAnimationFrame(focus);
+      };
+      frame = window.requestAnimationFrame(focus);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.cancelAnimationFrame(frame);
+    };
+  }, [navigate]);
 
   useEffect(() => {
     command<AppSettings>("get_settings")
