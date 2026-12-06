@@ -901,7 +901,7 @@ pub fn stop_diag_recording(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_diag_log(app: AppHandle, path: String) -> Result<(), String> {
     export_to(&app, &path)
 }
