@@ -1,12 +1,7 @@
 import { createHashRouter, Navigate, RouterProvider } from "react-router-dom";
 import Layout from "./components/Layout";
-import About from "./pages/About";
-import Account from "./pages/Account";
 import Catalog from "./pages/Catalog";
-import Devices from "./pages/Devices";
-import Installs from "./pages/Installs";
-import IpaSigning from "./pages/IpaSigning";
-import Settings from "./pages/Settings";
+import { About, Account, Devices, Installs, IpaSigning, Settings } from "./routes";
 
 const router = createHashRouter([{ path: "/", element: <Layout />, children: [
   { index: true, element: <Catalog /> },
