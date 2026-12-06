@@ -25,6 +25,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -205,6 +209,9 @@ fun SignumRoot(engine: SignumEngine) {
                         else Modifier.background(c.spaceBrush),
                     )
                     .statusBarsPadding()
+                    // В альбомной ориентации панель навигации и вырез камеры —
+                    // сбоку: без этого содержимое и вкладки уходили под них.
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .imePadding()
                     .then(if (overlayOpen) Modifier.clearAndSetSemantics { } else Modifier),
             ) {

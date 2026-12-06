@@ -179,12 +179,15 @@ private fun qrBitmap(content: String): Bitmap? {
     return runCatching {
         val hints = mapOf(EncodeHintType.MARGIN to 1, EncodeHintType.CHARACTER_SET to "UTF-8")
         val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 512, 512, hints)
-        val bmp = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+        // Один массив и один createBitmap вместо 262 тысяч вызовов setPixel —
+        // окно сервера открывалось с заметным подвисанием.
+        val pixels = IntArray(matrix.width * matrix.height)
         for (y in 0 until matrix.height) {
+            val row = y * matrix.width
             for (x in 0 until matrix.width) {
-                bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+                pixels[row + x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
             }
         }
-        bmp
+        Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
     }.getOrNull()
 }
