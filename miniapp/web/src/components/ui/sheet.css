@@ -11,6 +11,12 @@
   position: absolute;
   inset: 0;
   background: var(--scrim);
+}
+
+/* Лёгкое размытие страницы под шитом — только на полном профиле. Полноэкранный
+   backdrop-filter, у которого анимируется прозрачность, — один из самых дорогих
+   кадров в WebView; на lite хватает затемнения. */
+:root[data-performance="full"] .sheet-backdrop {
   -webkit-backdrop-filter: blur(3px);
   backdrop-filter: blur(3px);
 }

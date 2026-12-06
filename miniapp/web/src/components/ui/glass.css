@@ -1,4 +1,13 @@
-/* ─────────────── Liquid Glass ─────────────── */
+/* ─────────────── Liquid Glass ───────────────
+   Два вида стекла:
+   • «Лежащее» (.glass) — карточки, списки, кнопки в потоке страницы. Под ними только
+     неподвижный «сочный» фон из мягких градиентов: размытие такого фона даёт ту же
+     картинку, что и сам фон, а стоит пересчёта blur() на КАЖДОМ кадре прокрутки для
+     каждой карточки. Поэтому здесь нет backdrop-filter — полупрозрачная заливка,
+     кромка, блик и тень дают тот же вид без работы GPU («заранее размытый» фон).
+   • «Парящее» (.glass--chrome, .glass--float) — таб-бар, компактная шапка, шиты, тосты:
+     под ними прокручивается настоящий контент, им размытие нужно по-настоящему.
+     Только они получают backdrop-filter и SVG-преломление. */
 
 .glass {
   --glass-radius: var(--r-lg);
@@ -19,8 +28,6 @@
       color-mix(in srgb, var(--glass-tint-color) var(--glass-tint-amount), transparent) 100%
     ),
     var(--glass-fill);
-  -webkit-backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s));
-  backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s));
   box-shadow:
     inset 0 -14px 28px -22px var(--glass-inner-shade),
     inset 0 1px 1px -0.5px var(--glass-rim-hi),
@@ -30,7 +37,14 @@
     background-color var(--dur-3) var(--ease-out);
 }
 
-:root[data-lg="refract"] .glass[data-refract="true"] {
+.glass--chrome,
+.glass--float {
+  -webkit-backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s));
+  backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s));
+}
+
+:root[data-lg="refract"] .glass--chrome[data-refract="true"],
+:root[data-lg="refract"] .glass--float[data-refract="true"] {
   -webkit-backdrop-filter: var(--glass-filter) blur(calc(var(--glass-b) * 0.45)) saturate(var(--glass-s));
   backdrop-filter: var(--glass-filter) blur(calc(var(--glass-b) * 0.45)) saturate(var(--glass-s));
 }
@@ -156,26 +170,41 @@
   backdrop-filter: none !important;
 }
 
-/* На слабом GPU сохраняем полупрозрачность и кромку, но уменьшаем радиус blur
-   и гарантированно не включаем SVG displacement. Это дешевле именно во время
-   прокрутки, когда фон под каждой карточкой меняется каждый кадр. */
+/* lite (Android WebView, слабые устройства): парящее стекло с меньшим радиусом blur
+   и плотнее, SVG-преломление не включается. Лежащее стекло — без тяжёлой тени. */
 :root[data-performance="lite"] .glass {
-  --glass-b: 10px;
-  --glass-s: 1.25;
   --glass-fill: var(--glass-tint-strong);
-  -webkit-backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s)) !important;
-  backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s)) !important;
   box-shadow:
     inset 0 1px 1px -0.5px var(--glass-rim-hi),
     var(--shadow-1);
+}
+
+:root[data-performance="lite"] .glass--chrome,
+:root[data-performance="lite"] .glass--float {
+  --glass-b: 10px;
+  --glass-s: 1.25;
+  -webkit-backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s)) !important;
+  backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s)) !important;
 }
 
 :root[data-performance="lite"] .glass--chrome {
   --glass-b: 8px;
 }
 
-:root[data-performance="lite"] .glass--flat,
+:root[data-performance="lite"] .glass--flat {
+  box-shadow: inset 0 1px 1px -0.5px var(--glass-rim-hi);
+}
+
 :root[data-performance="lite"] .glass.glass--entering {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Самые слабые телефоны (Telegram LOW, ≤2 ядер/ГБ, экономия трафика): никакого
+   backdrop-filter вообще — плотная полупрозрачная заливка «как матовое стекло». */
+:root[data-tier="low"] .glass--chrome,
+:root[data-tier="low"] .glass--float {
+  --glass-fill: var(--surface-strong);
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }

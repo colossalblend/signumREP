@@ -28,7 +28,20 @@ export function TabBar({ items }: { items: TabItem[] }) {
   const { pathname } = useLocation();
   return (
     <LayoutGroup id="tabbar">
-      <nav className="tabbar glass glass--chrome" data-refract="true" aria-label="Разделы" style={{ "--tabs": items.length } as CSSProperties}>
+      {/* Появление/уход анимируем на самом fixed-элементе. Раньше оболочка заворачивала таб-бар
+          в motion.div с transform — а transform у предка делает его контейнером для position:
+          fixed, и на время анимации бар позиционировался от этой обёртки в конце страницы:
+          прыгал за нижний край и обратно при возврате на корневой экран. */}
+      <motion.nav
+        className="tabbar glass glass--chrome"
+        data-refract="true"
+        aria-label="Разделы"
+        style={{ "--tabs": items.length } as CSSProperties}
+        initial={{ y: 96, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        exit={{ y: 96, opacity: 0 }}
+        transition={springs.sheet}
+      >
         {items.map((item) => {
           const active = isActive(pathname, item);
           return (
@@ -49,7 +62,7 @@ export function TabBar({ items }: { items: TabItem[] }) {
             </Link>
           );
         })}
-      </nav>
+      </motion.nav>
     </LayoutGroup>
   );
 }
