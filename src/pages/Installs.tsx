@@ -101,7 +101,7 @@ export default function Installs() {
         return;
       }
       setJobs(current => {
-        return current.map(job => job.id === payload.job_id ? { ...job, phase: payload.phase, percent: payload.percent, message: payload.message, status: payload.status, error: payload.error } : job);
+        return current.map(job => job.id === payload.job_id ? { ...job, phase: payload.phase, percent: payload.percent, message: payload.message, status: payload.status, error: payload.error, error_hint: payload.error_hint } : job);
       });
       if (payload.status === "done") {
         tryShowPostInstallActivation(payload.job_id);
@@ -364,7 +364,8 @@ function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChang
       ? "Не удалось скачать файл. Проверьте интернет, вход в Apple ID и доступ к папке экспорта. Подключать iPhone для скачивания не нужно."
       : errorMessage(job.error)
     : job.message;
-  const actionHint = job.error ? errorHint(details, exportJob) : "";
+  // Подсказка из Rust точнее общей; если в тексте ошибки уже есть «Что сделать» — не дублируем.
+  const actionHint = !job.error ? "" : job.error_hint ?? (/что сделать/i.test(details) ? "" : errorHint(details, exportJob));
   const canCancel = job.status === "queued" || job.status === "running";
   const indeterminate = job.status === "running" && job.percent < 1;
 

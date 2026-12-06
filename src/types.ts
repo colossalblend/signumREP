@@ -384,6 +384,8 @@ export interface InstallJob {
   message: string;
   status: JobStatus;
   error?: string;
+  /** «Что сделать» по ошибке Apple/ipatool, подобранное в Rust (apple_errors). */
+  error_hint?: string;
   created_at: number;
   kind?: InstallJobKind;
   retryable?: boolean;
@@ -396,6 +398,7 @@ export interface ProgressEvent {
   message: string;
   status: JobStatus;
   error?: string;
+  error_hint?: string;
 }
 
 export type SessionState = "active" | "saved" | "expired" | "needs_2fa" | "damaged" | "not_saved";
