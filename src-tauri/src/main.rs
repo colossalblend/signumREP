@@ -2168,13 +2168,26 @@ fn hide_window_to_tray(app: &AppHandle) {
     );
 }
 
+/// Окно не перед глазами пользователя: свёрнуто или он переключился на другое приложение.
+fn window_is_unattended(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    window.is_minimized().unwrap_or(false) || !window.is_focused().unwrap_or(true)
+}
+
+/// Короткие задачи не стоят уведомления, даже если окно не в фокусе.
+const JOB_NOTIFY_MIN_SECS: u64 = 20;
+
 fn notify_job_finished(app: &AppHandle, job: &InstallJob, success: bool) {
-    if !app
+    let in_background = app
         .state::<AppState>()
         .background_mode
         .load(Ordering::Relaxed)
-        && !window_is_hidden(app)
-    {
+        || window_is_hidden(app);
+    let long_and_unattended = now().saturating_sub(job.created_at) >= JOB_NOTIFY_MIN_SECS
+        && window_is_unattended(app);
+    if !in_background && !long_and_unattended {
         return;
     }
     let title = job.title.trim();
