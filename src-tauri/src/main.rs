@@ -11833,13 +11833,17 @@ fn format_process_error(program: &str, code: i32, text: &str) -> String {
     // Same bundle id, different signing identity: iOS refuses to overwrite it,
     // and the raw "BundleIDConflictWithOtherIdentifier" told the user nothing.
     if lowered.contains("bundleidconflictwithotheridentifier") {
-        return "На iPhone уже стоит приложение с таким же идентификатором, но подписанное другим сертификатом. Удалите его с телефона и повторите установку."
+        return "На iPhone уже стоит приложение с таким же идентификатором, но подписанное другим сертификатом. \
+                Чтобы поставить эту сборку, его придётся удалить с телефона — удаление сотрёт данные приложения. \
+                Сначала сохраните их: «Устройства» → «Резервные копии данных», затем удалите приложение и повторите установку."
             .into();
     }
     if lowered.contains("applicationalreadyinstalled")
         || lowered.contains("already installed")
     {
-        return "Такое приложение уже установлено на iPhone. Удалите его и повторите установку."
+        return "Такое приложение уже установлено на iPhone, и iOS не ставит эту сборку поверх. \
+                Удаление сотрёт данные приложения — если они нужны, сначала сохраните их: \
+                «Устройства» → «Резервные копии данных», затем удалите приложение и повторите установку."
             .into();
     }
     if lowered.contains("devicelocked") || lowered.contains("mismatchedapplicationidentifierentitlement")
@@ -16213,7 +16217,7 @@ async fn enqueue_placeholder_restore_locked(
         temporary_us_region: false,
         temporary_region: None,
     };
-    enqueue_catalog_install_inner(app.clone(), state, input).await
+    enqueue_catalog_install_inner(app.clone(), state, input, None).await
 }
 
 /// Restore one or more apps that iOS has offloaded. Their app records are
@@ -19329,23 +19333,77 @@ async fn process_catalog(
     }
     require_auth(app)?;
     ensure_not_cancelled(&state, job_id)?;
+    // Откат с сохранением данных: копия данных — до загрузки и установки.
+    // Не удалась — старую версию не ставим вовсе.
+    let rollback = app_data_backup::rollback_plan(app, job_id);
+    let rollback_udid = match (&rollback, device.as_ref()) {
+        (Some(_), None) => {
+            return Err(app_data_backup::plan::backup_failed_message(
+                "Сохранение данных работает только при установке с этого компьютера \
+                 (кабель или Wi‑Fi), а сейчас выбрана установка через сервер.",
+            ))
+        }
+        (Some(_), Some(dev)) => {
+            let udid = dev.udid.clone();
+            update_job(app, job_id, "backup_data", 1.0, "Сохраняем данные приложения", JobStatus::Running, None)
+                .await;
+            let (progress, progress_task) = rollback_job_progress(app, job_id, 1.0, 30.0);
+            let step = app_data_backup::rollback_backup_step(
+                app,
+                job_id,
+                &udid,
+                input.app_store_id.clone(),
+                progress,
+                job_cancel_flag(&state, job_id),
+            )
+            .await;
+            let _ = progress_task.await;
+            step.map_err(|e| {
+                if is_job_cancelled(&state, job_id) {
+                    "Установка отменена".to_string()
+                } else {
+                    app_data_backup::plan::backup_failed_message(&e)
+                }
+            })?;
+            ensure_not_cancelled(&state, job_id)?;
+            Some(udid)
+        }
+        _ => None,
+    };
+    let (download_to, install_from, install_to) = if rollback_udid.is_some() {
+        (78.0, 78.0, 86.0)
+    } else {
+        (85.0, 85.0, 96.0)
+    };
+    let download_from = if rollback_udid.is_some() { 31.0 } else { 3.0 };
     let _guard = lock_ipatool(&state.ipatool_lock, "загрузки приложения").await;
     ensure_active_ipatool_session(app).await?;
     let guard = begin_temporary_region(app, job_id, input, 1.0).await?;
     let operation = async {
-        let ipa =
-            download_catalog_ipa_inner(app, job_id, &guard.operation_input, 3.0, 85.0).await?;
+        let ipa = download_catalog_ipa_inner(
+            app,
+            job_id,
+            &guard.operation_input,
+            download_from,
+            download_to,
+        )
+        .await?;
         update_job(
             app,
             job_id,
             "install",
-            85.0,
+            install_from,
             "Установка на iPhone",
             JobStatus::Running,
             None,
         )
         .await;
-        install_ipa(app, job_id, &ipa, 85.0, 96.0).await?;
+        install_ipa(app, job_id, &ipa, install_from, install_to)
+            .await
+            .map_err(|e| match rollback_udid {
+                Some(_) => app_data_backup::plan::install_error_message(&e, true),
+                None => e,
+            })?;
         cleanup_catalog_download(job_id, &ipa);
         Ok(())
     }
@@ -19356,7 +19414,75 @@ async fn process_catalog(
     }
     let restore = finish_temporary_region(app, job_id, &guard, 97.0).await;
     clear_account_version_cache(&state);
-    combine_region_outcome(operation, restore, "Приложение установлено на iPhone")
+    drop(_guard);
+    let Some(udid) = rollback_udid else {
+        return combine_region_outcome(operation, restore, "Приложение установлено на iPhone");
+    };
+    if operation.is_err() {
+        return combine_region_outcome(operation, restore, "Приложение установлено на iPhone");
+    }
+    // Старая версия стоит — возвращаем данные из копии.
+    update_job(app, job_id, "restore_data", 87.0, "Возвращаем данные приложения", JobStatus::Running, None).await;
+    let (progress, progress_task) = rollback_job_progress(app, job_id, 87.0, 99.0);
+    let step = app_data_backup::rollback_restore_step(
+        app,
+        job_id,
+        &udid,
+        progress,
+        job_cancel_flag(&state, job_id),
+    )
+    .await;
+    let _ = progress_task.await;
+    step.map_err(|e| app_data_backup::plan::restore_failed_message(&e))?;
+    app_data_backup::finish_rollback(app, job_id);
+    combine_region_outcome(
+        Ok(()),
+        restore,
+        "Старая версия установлена, данные приложения возвращены. iPhone перезагрузится.",
+    )
+}
+
+/// Флаг отмены задачи (тот же, что выставляет «Отменить»).
+fn job_cancel_flag(state: &AppState, job_id: &str) -> Arc<AtomicBool> {
+    state
+        .cancel_flags
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(job_id.to_string())
+        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+        .clone()
+}
+
+/// Прогресс копии/восстановления данных → прогресс задачи в отрезке `from..to`.
+/// Обновления идут по порядку через одну задачу; её нужно дождаться
+/// (`JoinHandle`), когда шаг закончился, — иначе запоздалое «в работе»
+/// перезапишет итог задачи.
+fn rollback_job_progress(
+    app: &AppHandle,
+    job_id: &str,
+    from: f64,
+    to: f64,
+) -> (app_data_backup::ops::Progress, tauri::async_runtime::JoinHandle<()>) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, f64, String)>();
+    let app = app.clone();
+    let job_id = job_id.to_string();
+    let handle = tauri::async_runtime::spawn(async move {
+        while let Some((phase, percent, message)) = rx.recv().await {
+            update_job(&app, &job_id, &phase, percent, &message, JobStatus::Running, None).await;
+        }
+    });
+    let progress: app_data_backup::ops::Progress = Arc::new(move |phase: &str, percent: f64, message: &str| {
+        let phase = match phase {
+            "restore" | "prepare" => "restore_data",
+            _ => "backup_data",
+        };
+        let _ = tx.send((
+            phase.to_string(),
+            app_data_backup::ops::scale(percent, from, to),
+            message.to_string(),
+        ));
+    });
+    (progress, handle)
 }
 
 async fn process_catalog_export(
@@ -20546,6 +20672,7 @@ async fn enqueue_catalog_install_inner(
     app: AppHandle,
     state: &AppState,
     input: CatalogInstallInput,
+    rollback: Option<app_data_backup::RollbackRequest>,
 ) -> Result<String, String> {
     let mut input = normalize_catalog_install_input(input)?;
     require_confirmed_catalog_ownership(&input)?;
@@ -20567,6 +20694,21 @@ async fn enqueue_catalog_install_inner(
         retryable: true,
         retry_payload: Some(RetryPayload::Catalog(input.clone())),
     };
+    let mut job = job;
+    if let Some(request) = rollback {
+        if request.preserve_data {
+            job.subtitle = format!("{} · откат с сохранением данных", job.subtitle);
+        }
+        // План — до постановки в очередь: исполнитель может взять задачу сразу.
+        app_data_backup::register_rollback(
+            &app,
+            &id,
+            &input.bundle_id,
+            &input.title,
+            input.version.clone(),
+            request,
+        )?;
+    }
     state.jobs.lock().await.insert(id.clone(), job.clone());
     register_cancel_flag(&state, &id);
     persist_pending_job(
@@ -20600,7 +20742,25 @@ async fn enqueue_catalog_install(
     state: State<'_, AppState>,
     input: CatalogInstallInput,
 ) -> Result<String, String> {
-    enqueue_catalog_install_inner(app, state.inner(), input).await
+    enqueue_catalog_install_inner(app, state.inner(), input, None).await
+}
+
+/// Откат на выбранную версию. С `preserve_data`: копия данных приложения →
+/// установка старой версии поверх → возврат данных. Параметры отката живут
+/// отдельно от `CatalogInstallInput` (см. `app_data_backup::plan`).
+#[tauri::command]
+async fn enqueue_catalog_rollback(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CatalogInstallInput,
+    rollback: app_data_backup::RollbackRequest,
+) -> Result<String, String> {
+    if input.version.as_deref().map(str::trim).unwrap_or("").is_empty()
+        && input.external_version_id.as_deref().map(str::trim).unwrap_or("").is_empty()
+    {
+        return Err("Выберите версию, на которую откатиться.".into());
+    }
+    enqueue_catalog_install_inner(app, state.inner(), input, Some(rollback)).await
 }
 
 #[tauri::command]
@@ -21087,6 +21247,13 @@ async fn clear_finished_install_jobs(state: State<'_, AppState>) -> Result<usize
 async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>) {
     let mut cache = load_cache(&app);
     let records = std::mem::take(&mut cache.pending_jobs);
+    // Данные приложений: временные файлы прошлого запуска и планы отката
+    // задач, которых больше нет в очереди.
+    app_data_backup::cleanup_on_startup(&app);
+    if let Ok(root) = app_data_backup::root_dir(&app) {
+        let alive: HashSet<String> = records.iter().map(|r| r.id.clone()).collect();
+        app_data_backup::plan::retain(&root, |id| alive.contains(id));
+    }
     // Сначала записываем счётчик возобновлений и убираем то, что сами не
     // запустим: если Signum упадёт на этой задаче, при следующем запуске она
     // не пойдёт по кругу.
@@ -21895,6 +22062,7 @@ async fn enqueue_catalog_installs(
                 temporary_us_region: false,
                 temporary_region: None,
             },
+            None,
         )
         .await;
         match queued {
@@ -25574,7 +25742,10 @@ Download error: storefront blocked";
         let _detailed = with_detailed_errors(false);
         let raw = "ERROR: Install failed. Got error \"BundleIDConflictWithOtherIdentifier\" with code 0x00";
         let message = format_process_error("ideviceinstaller.exe", 128, raw);
-        assert!(message.contains("Удалите его с телефона"));
+        assert!(message.contains("удалить с телефона"));
+        // Совет удалить приложение всегда с предупреждением о данных.
+        assert!(message.contains("сотрёт данные"));
+        assert!(message.contains("Резервные копии данных"));
         assert!(!message.contains("BundleIDConflict"));
         // The plain "already installed" case keeps its own wording.
         assert!(
@@ -26513,6 +26684,17 @@ fn main() {
             list_installed_apps,
             enqueue_placeholder_restore,
             enqueue_catalog_install,
+            enqueue_catalog_rollback,
+            app_data_backup::list_app_data_backups,
+            app_data_backup::delete_app_data_backup,
+            app_data_backup::clear_app_data_device_cache,
+            app_data_backup::get_app_data_backup_status,
+            app_data_backup::backup_app_data,
+            app_data_backup::restore_app_data_backup,
+            app_data_backup::export_app_data_backup,
+            app_data_backup::inspect_app_data_file,
+            app_data_backup::import_app_data_file,
+            app_data_backup::cancel_app_data_operation,
             enqueue_catalog_export,
             enqueue_open_exports_folder,
             get_exports_dir,
