@@ -122,6 +122,8 @@ import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.components.rememberCopyText
 import pw.appbank.signum.ui.theme.SignumColors
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import pw.appbank.signum.R
 
 /**
  * Каталог — витрина Signum: баннеры, поиск, разделы карточек, результаты
@@ -285,8 +287,8 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                 s.catalog.isEmpty() && s.catalogError.isBlank() -> {
                     item(key = "catalog-empty", span = { GridItemSpan(maxLineSpan) }) {
                         EmptyState(
-                            title = "Каталог пока пуст",
-                            text = "Потяните экран вниз или нажмите «Обновить», чтобы загрузить его снова.",
+                            title = stringResource(R.string.cat_katalog_poka_pust),
+                            text = stringResource(R.string.cat_potyanite_ekran_vniz_ili),
                             icon = Icons.Outlined.Storefront,
                         )
                     }
@@ -295,14 +297,13 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                     item(key = "catalog-nothing", span = { GridItemSpan(maxLineSpan) }) {
                         val bank = detectBankAlt(s.search)
                         EmptyState(
-                            title = "В каталоге ничего не найдено",
-                            text = "Попробуйте полное название, сокращение или английский вариант.",
+                            title = stringResource(R.string.cat_v_kataloge_nichego_ne),
+                            text = stringResource(R.string.cat_poprobuyte_polnoe_nazvanie_sokraschenie),
                             icon = Icons.Outlined.SearchOff,
                         ) {
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                "В каталоге собраны проверенные приложения и специальные сборки. " +
-                                    "Для остальных названий результаты App Store появятся ниже автоматически.",
+                                stringResource(R.string.cat_v_kataloge_sobrany_proverennye),
                                 color = c.muted,
                                 style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center,
@@ -315,13 +316,13 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                             if (bank != null) {
                                 Spacer(Modifier.height(12.dp))
                                 Text(
-                                    "В каталоге нет подходящей версии ${bank.displayName()}. Можно установить другим способом — по номеру телефона.",
+                                    stringResource(R.string.cat_v_kataloge_net_podhodyaschey, bank.displayName()),
                                     color = c.text,
                                     style = MaterialTheme.typography.bodyMedium,
                                     textAlign = TextAlign.Center,
                                 )
                                 Spacer(Modifier.height(12.dp))
-                                PrimaryButton("Альтернативный способ установки", onClick = vm::openBankAlt, modifier = Modifier.fillMaxWidth())
+                                PrimaryButton(stringResource(R.string.cat_alternativnyy_sposob_ustanovki), onClick = vm::openBankAlt, modifier = Modifier.fillMaxWidth())
                             }
                         }
                     }
@@ -332,7 +333,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
             } else emptyList()
             if (favoriteApps.isNotEmpty()) {
                 item(key = "g-favorites", span = { GridItemSpan(maxLineSpan) }) {
-                    GridSectionHeader("Избранное", favoriteApps.size, star = true)
+                    GridSectionHeader(stringResource(R.string.cat_izbrannoe), favoriteApps.size, star = true)
                 }
                 items(favoriteApps, key = { "fav-${it.id}" }) { app ->
                     CatalogAppCard(
@@ -394,7 +395,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                             Icon(Icons.Outlined.Storefront, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "Результаты App Store",
+                                stringResource(R.string.cat_rezultaty_app_store),
                                 color = c.text,
                                 style = MaterialTheme.typography.titleLarge,
                                 modifier = Modifier
@@ -404,7 +405,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                             if (s.storeSearching || s.devSearching) {
                                 CircularProgressIndicator(Modifier.size(14.dp), color = c.brandSoft, strokeWidth = 2.dp)
                                 Spacer(Modifier.width(6.dp))
-                                Text("Ищем…", color = c.muted, style = MaterialTheme.typography.bodySmall)
+                                Text(stringResource(R.string.cat_ischem), color = c.muted, style = MaterialTheme.typography.bodySmall)
                             } else if (mergedStore.isNotEmpty()) {
                                 CountPill(mergedStore.size)
                             }
@@ -420,7 +421,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                 if (!s.storeSearching && s.storeHits.isNotEmpty() && mergedStore.isEmpty()) {
                     item(key = "store-all-merged", span = { GridItemSpan(maxLineSpan) }) {
                         Notice(
-                            title = "Всё, что нашлось в App Store, уже есть в каталоге выше.",
+                            title = stringResource(R.string.cat_vse_chto_nashlos_v),
                             tone = NoticeTone.Success,
                         )
                     }
@@ -430,8 +431,8 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                 ) {
                     item(key = "store-empty", span = { GridItemSpan(maxLineSpan) }) {
                         EmptyState(
-                            title = "В App Store ничего не найдено",
-                            text = "Попробуйте другое название, ссылку из App Store или номер.",
+                            title = stringResource(R.string.cat_v_app_store_nichego),
+                            text = stringResource(R.string.cat_poprobuyte_drugoe_nazvanie_ssylku),
                             icon = Icons.Outlined.SearchOff,
                         )
                     }
@@ -457,7 +458,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                     item(key = "dev-title", span = { GridItemSpan(maxLineSpan) }) {
                         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "Разработчики",
+                                stringResource(R.string.cat_razrabotchiki),
                                 color = c.text,
                                 style = MaterialTheme.typography.titleLarge,
                                 modifier = Modifier.semantics { heading() },
@@ -481,10 +482,10 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
             DialogSurface {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     CircularProgressIndicator(Modifier.size(24.dp), color = c.brandSoft, strokeWidth = 2.5.dp)
-                    Text("Открываем приложение…", color = c.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Text(stringResource(R.string.cat_otkryvaem_prilozhenie), color = c.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(16.dp))
-                SecondaryButton("Отмена", onClick = vm::cancelOpenOffer, modifier = Modifier.fillMaxWidth())
+                SecondaryButton(stringResource(R.string.acc_otmena), onClick = vm::cancelOpenOffer, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -492,11 +493,11 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
     if (s.offerError.isNotBlank() && s.offer == null && !s.offerLoading) {
         Dialog(onDismissRequest = vm::closeOfferError) {
             DialogSurface(scroll = true) {
-                DialogTitle("Не удалось подобрать версию")
+                DialogTitle(stringResource(R.string.cat_ne_udalos_podobrat_versiyu))
                 Spacer(Modifier.height(10.dp))
                 StatusLine(s.offerError, error = true)
                 Spacer(Modifier.height(16.dp))
-                SecondaryButton("Закрыть", onClick = vm::closeOfferError, modifier = Modifier.fillMaxWidth())
+                SecondaryButton(stringResource(R.string.cat_zakryt), onClick = vm::closeOfferError, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -597,21 +598,19 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
         )
         Dialog(onDismissRequest = vm::closeBankAlt) {
             DialogSurface(scroll = true) {
-                DialogTitle("Альтернативный способ" + (bank?.let { " · ${it.displayName()}" } ?: ""))
+                DialogTitle(stringResource(R.string.cat_alternativnyy_sposob) + (bank?.let { " · ${it.displayName()}" } ?: ""))
                 Spacer(Modifier.height(10.dp))
                 if (bank == null) {
                     DialogBody(
-                        "Этот способ есть только у Совкомбанка и Рокетбанка. Для остальных выберите " +
-                            "другую версию в списке или поставьте приложение из покупок Apple ID.",
+                        stringResource(R.string.cat_etot_sposob_est_tolko),
                     )
                     Spacer(Modifier.height(16.dp))
-                    SecondaryButton("Понятно", onClick = vm::closeBankAlt, modifier = Modifier.fillMaxWidth())
+                    SecondaryButton(stringResource(R.string.cat_ponyatno), onClick = vm::closeBankAlt, modifier = Modifier.fillMaxWidth())
                 } else {
                     when (s.bankAltStep) {
                         "phone" -> {
                             DialogBody(
-                                "Банк пришлёт SMS и выдаст свой Apple ID на полчаса. Введите номер, " +
-                                    "на который оформлена карта.",
+                                stringResource(R.string.cat_bank_prishlet_sms_i),
                             )
                             Spacer(Modifier.height(12.dp))
                             SignumField(
@@ -622,7 +621,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                             )
                             Spacer(Modifier.height(12.dp))
                             PrimaryButton(
-                                "Получить код",
+                                stringResource(R.string.cat_poluchit_kod),
                                 onClick = { vm.bankAltSendSms(bank.name.lowercase()) },
                                 loading = s.bankAltBusy,
                                 enabled = s.bankAltPhone.isNotBlank(),
@@ -630,17 +629,17 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                             )
                         }
                         "code" -> {
-                            DialogBody("Введите код из SMS.")
+                            DialogBody(stringResource(R.string.cat_vvedite_kod_iz_sms))
                             Spacer(Modifier.height(12.dp))
                             SignumField(
                                 s.bankAltCode,
                                 vm::setBankAltCode,
-                                placeholder = "Код из SMS",
+                                placeholder = stringResource(R.string.cat_kod_iz_sms),
                                 keyboard = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                             )
                             Spacer(Modifier.height(12.dp))
                             PrimaryButton(
-                                "Подтвердить",
+                                stringResource(R.string.acc_podtverdit),
                                 onClick = vm::bankAltConfirm,
                                 loading = s.bankAltBusy,
                                 enabled = s.bankAltCode.isNotBlank(),
@@ -650,20 +649,20 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                         else -> {
                             // Логин и пароль показываем крупно и с возможностью
                             // скопировать: их придётся вводить на самом iPhone.
-                            DialogBody("Войдите этим Apple ID на iPhone: App Store → аккаунт → выйти → войти.")
+                            DialogBody(stringResource(R.string.cat_voydite_etim_apple_id))
                             Spacer(Modifier.height(12.dp))
-                            CopyRow("Логин", s.bankAltLogin)
+                            CopyRow(stringResource(R.string.cat_login), s.bankAltLogin)
                             Spacer(Modifier.height(8.dp))
-                            CopyRow("Пароль", s.bankAltPassword)
+                            CopyRow(stringResource(R.string.acc_parol), s.bankAltPassword)
                             if (s.bankAltLink.isNotBlank()) {
                                 Spacer(Modifier.height(8.dp))
-                                CopyRow("Ссылка", s.bankAltLink)
+                                CopyRow(stringResource(R.string.cat_ssylka), s.bankAltLink)
                             }
                         }
                     }
                     StatusLine(s.bankAltMessage)
                     Spacer(Modifier.height(12.dp))
-                    SecondaryButton("Закрыть", onClick = vm::closeBankAlt, modifier = Modifier.fillMaxWidth())
+                    SecondaryButton(stringResource(R.string.cat_zakryt), onClick = vm::closeBankAlt, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -690,12 +689,12 @@ private fun CatalogHeader(
     val groups = remember(s.groups) { s.groups.sortedByDescending { it.priority ?: 0 } }
     Column {
         PageHeader(
-            title = "Каталог",
-            subtitle = deviceIos?.let { "Банки и важные приложения · iPhone iOS $it" }
-                ?: "Банки и важные приложения для вашего iPhone",
+            title = stringResource(R.string.cat_katalog),
+            subtitle = deviceIos?.let { stringResource(R.string.cat_banki_i_vazhnye_prilozheniya, it) }
+                ?: stringResource(R.string.cat_banki_i_vazhnye_prilozheniya_2),
         ) {
             SecondaryButton(
-                "Обновить",
+                stringResource(R.string.dev_obnovit),
                 onClick = onRefresh,
                 icon = Icons.Outlined.Refresh,
                 loading = s.catalogLoading,
@@ -706,51 +705,51 @@ private fun CatalogHeader(
         if (deviceIos == null) {
             Spacer(Modifier.height(14.dp))
             PromoBanner(
-                title = "iPhone по проводу",
-                text = "Подключите кабель, разблокируйте iPhone и нажмите «Доверять».",
+                title = stringResource(R.string.cat_iphone_po_provodu),
+                text = stringResource(R.string.cat_podklyuchite_kabel_razblokiruyte_iphone),
             )
         }
         Spacer(Modifier.height(14.dp))
         SearchField(
             s.search,
             onSearch,
-            placeholder = "Название, ссылка App Store, номер или разработчик",
+            placeholder = stringResource(R.string.cat_nazvanie_ssylka_app_store),
         )
         if (groups.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             ChipRow {
-                FilterChip("Все", s.groupFilter == "all") { onGroup("all") }
+                FilterChip(stringResource(R.string.dev_vse), s.groupFilter == "all") { onGroup("all") }
                 groups.forEach { g ->
                     FilterChip(g.title, s.groupFilter == g.id) { onGroup(g.id) }
                 }
             }
         }
         Spacer(Modifier.height(4.dp))
-        ChipRow(label = "Сортировка") {
-            FilterChip("По каталогу", catalogSort == "default") { onSort("default") }
-            FilterChip("По названию", catalogSort == "name") { onSort("name") }
-            FilterChip("По минимальной iOS", catalogSort == "ios") { onSort("ios") }
+        ChipRow(label = stringResource(R.string.cat_sortirovka)) {
+            FilterChip(stringResource(R.string.cat_po_katalogu), catalogSort == "default") { onSort("default") }
+            FilterChip(stringResource(R.string.cat_po_nazvaniyu), catalogSort == "name") { onSort("name") }
+            FilterChip(stringResource(R.string.cat_po_minimalnoy_ios), catalogSort == "ios") { onSort("ios") }
         }
         if (deviceIos != null) {
-            ChipRow(label = "Совместимость") {
-                FilterChip("Все", compatibility == "all") { onCompatibility("all") }
-                FilterChip("Подходит для iOS $deviceIos", compatibility == "yes", tone = ChipTone.Good) { onCompatibility("yes") }
-                FilterChip("Не подходит", compatibility == "no", tone = ChipTone.Warn) { onCompatibility("no") }
+            ChipRow(label = stringResource(R.string.cat_sovmestimost)) {
+                FilterChip(stringResource(R.string.dev_vse), compatibility == "all") { onCompatibility("all") }
+                FilterChip(stringResource(R.string.cat_podhodit_dlya_ios, deviceIos), compatibility == "yes", tone = ChipTone.Good) { onCompatibility("yes") }
+                FilterChip(stringResource(R.string.cat_ne_podhodit), compatibility == "no", tone = ChipTone.Warn) { onCompatibility("no") }
             }
         }
         StatusLine(s.catalogError, error = true)
         if (s.regionNotice.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Notice(title = "Страна магазина", text = s.regionNotice, tone = NoticeTone.Warning) {
-                TextAction("Понятно", onClick = onDismissRegion)
+            Notice(title = stringResource(R.string.set_strana_magazina), text = s.regionNotice, tone = NoticeTone.Warning) {
+                TextAction(stringResource(R.string.cat_ponyatno), onClick = onDismissRegion)
             }
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (s.selectMode) {
                 PrimaryButton(
-                    if (s.bulkBusy) "Ставим…"
-                    else "Установить выбранные" + if (s.selectedAppIds.isEmpty()) "" else " · ${s.selectedAppIds.size}",
+                    if (s.bulkBusy) stringResource(R.string.inst_stavim)
+                    else stringResource(R.string.cat_ustanovit_vybrannye) + if (s.selectedAppIds.isEmpty()) "" else " · ${s.selectedAppIds.size}",
                     onClick = onInstallSelected,
                     enabled = s.selectedAppIds.isNotEmpty(),
                     loading = s.bulkBusy,
@@ -758,10 +757,10 @@ private fun CatalogHeader(
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
-                TextAction("Отмена", onClick = { onSelectMode(false) }, color = c.muted)
+                TextAction(stringResource(R.string.acc_otmena), onClick = { onSelectMode(false) }, color = c.muted)
             } else {
                 Spacer(Modifier.weight(1f))
-                TextAction("Выбрать несколько", onClick = { onSelectMode(true) })
+                TextAction(stringResource(R.string.cat_vybrat_neskolko), onClick = { onSelectMode(true) })
             }
         }
     }
@@ -876,12 +875,12 @@ private fun OfferDialog(
         Spacer(Modifier.height(14.dp))
         val store = offer.source == "app_store"
         Notice(
-            title = if (store) "App Store" else "Восстановление из покупок",
+            title = if (store) "App Store" else stringResource(R.string.cat_vosstanovlenie_iz_pokupok),
             text = buildString {
                 append(offer.message)
                 if (!offer.minIos.isNullOrBlank()) {
                     if (isNotEmpty()) append("\n")
-                    append("Минимальная система: iOS ${offer.minIos}")
+                    append(stringResource(R.string.cat_minimalnaya_sistema_ios, offer.minIos))
                 }
             },
             tone = if (store) NoticeTone.Success else NoticeTone.Warning,
@@ -889,8 +888,12 @@ private fun OfferDialog(
         if (offer.deviceCompatible == false) {
             Spacer(Modifier.height(10.dp))
             Notice(
-                title = "iPhone не поддерживает это приложение",
-                text = "Нужна iOS ${offer.minIos}${offer.deviceIos?.let { ", у вас $it" } ?: ""}. Установить можно, но приложение не запустится.",
+                title = stringResource(R.string.cat_iphone_ne_podderzhivaet_eto),
+                text = stringResource(
+                    R.string.cat_nuzhna_ios_ustanovit_mozhno,
+                    offer.minIos.orEmpty(),
+                    offer.deviceIos?.let { stringResource(R.string.cat_u_vas, it) } ?: "",
+                ),
                 tone = NoticeTone.Warning,
             )
         }
@@ -906,12 +909,12 @@ private fun OfferDialog(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Версия для скачивания", color = c.text, style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.cat_versiya_dlya_skachivaniya), color = c.text, style = MaterialTheme.typography.titleSmall)
                     if (!versionsLoading && versions.isNotEmpty()) {
                         val shown = minOf(versionsVisibleCount, filtered.size)
                         Text(
-                            if (versionsSearch.isNotBlank()) "$shown из ${filtered.size} (всего ${versions.size})"
-                            else "$shown из ${versions.size}",
+                            if (versionsSearch.isNotBlank()) stringResource(R.string.cat_iz_vsego, shown, filtered.size, versions.size)
+                            else stringResource(R.string.cat_iz, shown, versions.size),
                             color = c.muted,
                             style = MaterialTheme.typography.labelMedium,
                         )
@@ -919,13 +922,13 @@ private fun OfferDialog(
                 }
                 if (!offer.deviceIos.isNullOrBlank() && !offer.appStoreId.isNullOrBlank()) {
                     TextAction(
-                        if (versionFitBusy) "Подбираем…" else "Подобрать",
+                        if (versionFitBusy) stringResource(R.string.cat_podbiraem) else stringResource(R.string.cat_podobrat),
                         onClick = onPickForDevice,
                         enabled = !versionFitBusy && !versionsLoading,
                     )
                 }
                 TextAction(
-                    "Обновить",
+                    stringResource(R.string.dev_obnovit),
                     onClick = onRefreshVersions,
                     enabled = !versionsLoading && !offer.appStoreId.isNullOrBlank(),
                 )
@@ -942,25 +945,25 @@ private fun OfferDialog(
                     if (versionsError.contains("войдите", true) || versionsError.contains("аккаунт", true) ||
                         versionsError.contains("сессия", true) || versionsError.contains("token", true)
                     ) {
-                        TextAction("Открыть «Аккаунт»", onClick = onAccount)
+                        TextAction(stringResource(R.string.cat_otkryt_akkaunt), onClick = onAccount)
                     }
                 }
                 versions.isEmpty() -> {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Приложения ещё нет в покупках этого Apple ID — история версий появится после установки. Сейчас будет скачана последняя версия. Если покупали на другом Apple ID, войдите в него на странице «Аккаунт» и обновите список.",
+                        stringResource(R.string.cat_prilozheniya_esche_net_v),
                         color = c.muted,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 else -> {
                     Spacer(Modifier.height(8.dp))
-                    SearchField(versionsSearch, onSearchVersions, placeholder = "Номер версии или сборки")
+                    SearchField(versionsSearch, onSearchVersions, placeholder = stringResource(R.string.cat_nomer_versii_ili_sborki))
                     Spacer(Modifier.height(6.dp))
                     val page = filtered.take(versionsVisibleCount)
                     if (page.isEmpty()) {
                         Text(
-                            "Ничего не найдено по «${versionsSearch.trim()}».",
+                            stringResource(R.string.cat_nichego_ne_naydeno_po, versionsSearch.trim()),
                             color = c.muted,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(vertical = 6.dp),
@@ -972,7 +975,7 @@ private fun OfferDialog(
                                     title = CatalogResolve.formatAppStoreVersionLabel(version.version, version.externalVersionId),
                                     subtitle = buildString {
                                         append(version.externalVersionId)
-                                        if (version.isLatest) append(" · Последняя")
+                                        if (version.isLatest) append(stringResource(R.string.cat_poslednyaya))
                                         // «В покупках» построчно не пишем: покупка на аккаунте
                                         // одна на все версии сразу, и метка ничего не значила.
                                         version.minIos?.trim()?.takeIf { it.isNotEmpty() }?.let { need ->
@@ -992,7 +995,7 @@ private fun OfferDialog(
                         if (versionsVisibleCount < filtered.size) {
                             Spacer(Modifier.height(6.dp))
                             SecondaryButton(
-                                "Ещё ${minOf(12, filtered.size - versionsVisibleCount)} из ${filtered.size - versionsVisibleCount}",
+                                stringResource(R.string.cat_esche_iz, minOf(12, filtered.size - versionsVisibleCount), filtered.size - versionsVisibleCount),
                                 onClick = onMoreVersions,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -1004,31 +1007,31 @@ private fun OfferDialog(
         Spacer(Modifier.height(16.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton(
-                if (offer.installedOnDevice) "Переустановить на iPhone" else "Установить на iPhone",
+                if (offer.installedOnDevice) stringResource(R.string.cat_pereustanovit_na_iphone) else stringResource(R.string.sign_ustanovit_na_iphone),
                 onClick = onInstall,
                 icon = Icons.Outlined.InstallMobile,
                 modifier = Modifier.fillMaxWidth(),
             )
-            SecondaryButton("Скачать файл", onClick = onExport, icon = Icons.Outlined.Download, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.cat_skachat_fayl), onClick = onExport, icon = Icons.Outlined.Download, modifier = Modifier.fillMaxWidth())
             if (bank != null) {
                 SecondaryButton(
-                    "Альтернативный способ · ${bank.displayName()}",
+                    stringResource(R.string.cat_alternativnyy_sposob_2, bank.displayName()),
                     onClick = onBankAlt,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (activationCount > 0) {
                 SecondaryButton(
-                    if (activationCount == 1) "Активация · QR" else "Активация · все QR ($activationCount)",
+                    if (activationCount == 1) stringResource(R.string.cat_aktivatsiya_qr) else stringResource(R.string.cat_aktivatsiya_vse_qr, activationCount),
                     onClick = onActivation,
                     icon = Icons.Outlined.QrCode2,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (showRestore) {
-                SecondaryButton("Выбрать другую версию", onClick = onOtherVersions, icon = Icons.Outlined.Restore, modifier = Modifier.fillMaxWidth())
+                SecondaryButton(stringResource(R.string.cat_vybrat_druguyu_versiyu), onClick = onOtherVersions, icon = Icons.Outlined.Restore, modifier = Modifier.fillMaxWidth())
             }
-            TextAction("Закрыть", onClick = onClose, color = c.muted, modifier = Modifier.align(Alignment.CenterHorizontally))
+            TextAction(stringResource(R.string.cat_zakryt), onClick = onClose, color = c.muted, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
     }
 }
@@ -1060,19 +1063,19 @@ private fun RestoreDialog(
         }
     }
     DialogSurface(Modifier.heightIn(max = 680.dp), scroll = true) {
-        DialogTitle("Другие версии · $appTitle")
+        DialogTitle(stringResource(R.string.cat_drugie_versii, appTitle))
         Spacer(Modifier.height(4.dp))
         Text(
             when {
-                loading -> "Ищем версии в покупках…"
-                !scan?.deviceIos.isNullOrBlank() -> "Только версии из покупок этого Apple ID · iPhone iOS ${scan?.deviceIos}"
-                else -> "Только версии из покупок этого Apple ID. Подключите iPhone, чтобы проверить совместимость."
+                loading -> stringResource(R.string.cat_ischem_versii_v_pokupkah)
+                !scan?.deviceIos.isNullOrBlank() -> stringResource(R.string.cat_tolko_versii_iz_pokupok, scan?.deviceIos.orEmpty())
+                else -> stringResource(R.string.cat_tolko_versii_iz_pokupok_2)
             },
             color = c.muted,
             style = MaterialTheme.typography.bodySmall,
         )
         if (!loading) {
-            TextAction("Обновить список", onClick = onRefresh)
+            TextAction(stringResource(R.string.cat_obnovit_spisok), onClick = onRefresh)
         }
         Spacer(Modifier.height(8.dp))
         if (loading) {
@@ -1081,21 +1084,21 @@ private fun RestoreDialog(
             }
         } else if (items.isEmpty()) {
             Text(
-                scan?.message?.trim().orEmpty().ifEmpty { "Других версий этого приложения в покупках Apple ID не найдено." },
+                scan?.message?.trim().orEmpty().ifEmpty { stringResource(R.string.cat_drugih_versiy_etogo_prilozheniya) },
                 color = c.muted,
                 style = MaterialTheme.typography.bodyMedium,
             )
         } else {
-            SearchField(search, onSearch, placeholder = "Поиск по версии или названию")
+            SearchField(search, onSearch, placeholder = stringResource(R.string.cat_poisk_po_versii_ili))
             Spacer(Modifier.height(6.dp))
             Text(
-                if (filtered.isEmpty()) "Нет совпадений" else "${minOf(visibleCount, filtered.size)} из ${filtered.size}",
+                if (filtered.isEmpty()) stringResource(R.string.cat_net_sovpadeniy) else stringResource(R.string.cat_iz, minOf(visibleCount, filtered.size), filtered.size),
                 color = c.muted,
                 style = MaterialTheme.typography.labelMedium,
             )
             if (filtered.isEmpty()) {
                 Spacer(Modifier.height(8.dp))
-                Text("Ничего не найдено по «${search.trim()}».", color = c.muted, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.cat_nichego_ne_naydeno_po, search.trim()), color = c.muted, style = MaterialTheme.typography.bodyMedium)
             } else {
                 filtered.take(visibleCount).forEach { item ->
                     RestoreItemRow(item, scan?.deviceIos, onPick)
@@ -1103,7 +1106,7 @@ private fun RestoreDialog(
                 if (visibleCount < filtered.size) {
                     Spacer(Modifier.height(8.dp))
                     SecondaryButton(
-                        "Ещё ${minOf(12, filtered.size - visibleCount)} из ${filtered.size - visibleCount}",
+                        stringResource(R.string.cat_esche_iz, minOf(12, filtered.size - visibleCount), filtered.size - visibleCount),
                         onClick = onMore,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1111,7 +1114,7 @@ private fun RestoreDialog(
             }
         }
         Spacer(Modifier.height(12.dp))
-        SecondaryButton("Назад", onClick = onClose, modifier = Modifier.fillMaxWidth(), enabled = !loading)
+        SecondaryButton(stringResource(R.string.cat_nazad), onClick = onClose, modifier = Modifier.fillMaxWidth(), enabled = !loading)
     }
 }
 
@@ -1138,20 +1141,20 @@ private fun RestoreItemRow(
             Text(item.title, color = c.text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(CatalogSearch.formatVersion(item.version, item.minIos), color = c.brandSoft, style = MaterialTheme.typography.bodySmall)
             if (item.installedOnDevice) {
-                Text("Уже на iPhone" + (item.installedVersion?.let { " · v$it" } ?: ""), color = c.info, style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.cat_uzhe_na_iphone) + (item.installedVersion?.let { " · v$it" } ?: ""), color = c.info, style = MaterialTheme.typography.labelMedium)
             }
             if (item.deviceCompatible == false) {
-                Text("Не запустится на iOS ${deviceIos ?: "устройства"}", color = c.warning, style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.cat_ne_zapustitsya_na_ios, deviceIos ?: stringResource(R.string.cat_ustroystva)), color = c.warning, style = MaterialTheme.typography.labelMedium)
             }
             Spacer(Modifier.height(4.dp))
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                StatusChip(if (item.inStore) "App Store" else "Не в Store", if (item.inStore) c.success else c.muted)
-                if (item.installedOnDevice) StatusChip("Установлено", c.info)
-                if (item.deviceCompatible == true) StatusChip("Подходит", c.success)
-                if (item.deviceCompatible == false) StatusChip("Не запустится", c.warning)
+                StatusChip(if (item.inStore) "App Store" else stringResource(R.string.cat_ne_v_store), if (item.inStore) c.success else c.muted)
+                if (item.installedOnDevice) StatusChip(stringResource(R.string.inst_ustanovleno), c.info)
+                if (item.deviceCompatible == true) StatusChip(stringResource(R.string.cat_podhodit), c.success)
+                if (item.deviceCompatible == false) StatusChip(stringResource(R.string.cat_ne_zapustitsya), c.warning)
             }
         }
     }
@@ -1193,7 +1196,7 @@ private fun VersionRow(
             Text(title, color = c.text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (incompatible) {
-                Text("Не запустится на этом iPhone", color = c.warning, style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.cat_ne_zapustitsya_na_etom), color = c.warning, style = MaterialTheme.typography.labelMedium)
             }
         }
         if (iosLoading) {
@@ -1455,7 +1458,7 @@ private fun CatalogAppCard(
     Panel(
         modifier = modifier.then(ring),
         onClick = onClick,
-        onClickLabel = if (selectable) (if (selected) "Снять отметку" else "Отметить") else "Открыть",
+        onClickLabel = if (selectable) (if (selected) stringResource(R.string.cat_snyat_otmetku) else stringResource(R.string.cat_otmetit)) else stringResource(R.string.cat_otkryt),
     ) {
         Column(Modifier.fillMaxWidth().heightIn(min = CARD_MIN_HEIGHT)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -1463,9 +1466,9 @@ private fun CatalogAppCard(
                 Spacer(Modifier.weight(1f))
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (store) CardBadge("App Store", Icons.Outlined.Storefront, BadgeTone.Good)
-                    else CardBadge("Из покупок", Icons.Outlined.Restore, BadgeTone.Warn)
-                    if (app.activation != null) CardBadge("Активация", Icons.Outlined.QrCode2, BadgeTone.Violet)
-                    if (onAccount) CardBadge("Есть на Apple ID", Icons.Outlined.Restore, BadgeTone.Good)
+                    else CardBadge(stringResource(R.string.cat_iz_pokupok), Icons.Outlined.Restore, BadgeTone.Warn)
+                    if (app.activation != null) CardBadge(stringResource(R.string.cat_aktivatsiya), Icons.Outlined.QrCode2, BadgeTone.Violet)
+                    if (onAccount) CardBadge(stringResource(R.string.cat_est_na_apple_id), Icons.Outlined.Restore, BadgeTone.Good)
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -1493,7 +1496,7 @@ private fun CatalogAppCard(
                         icon = if (favorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
                         tint = if (favorite) c.star else c.muted,
                         background = if (favorite) c.star.copy(alpha = 0.15f) else c.inset,
-                        contentDescription = if (favorite) "Убрать ${app.title} из избранного" else "Добавить ${app.title} в избранное",
+                        contentDescription = if (favorite) stringResource(R.string.cat_ubrat_iz_izbrannogo, app.title) else stringResource(R.string.cat_dobavit_v_izbrannoe, app.title),
                         onClick = onToggleFavorite,
                     )
                 }
@@ -1525,14 +1528,14 @@ private fun CatalogAppCard(
 @Composable
 private fun StoreHitCard(hit: AppStoreSearchHit, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = signumColors
-    Panel(modifier = modifier, onClick = onClick, onClickLabel = "Открыть") {
+    Panel(modifier = modifier, onClick = onClick, onClickLabel = stringResource(R.string.cat_otkryt)) {
         Column(Modifier.fillMaxWidth().heightIn(min = CARD_MIN_HEIGHT)) {
             Row(verticalAlignment = Alignment.Top) {
                 AppIcon(hit.artwork, hit.name, c.brand)
                 Spacer(Modifier.weight(1f))
                 when {
-                    hit.foundOnAccount -> CardBadge("Есть на Apple ID", Icons.Outlined.Restore, BadgeTone.Good)
-                    hit.removedFromStore -> CardBadge("Нет в App Store", Icons.Outlined.Storefront, BadgeTone.Warn)
+                    hit.foundOnAccount -> CardBadge(stringResource(R.string.cat_est_na_apple_id), Icons.Outlined.Restore, BadgeTone.Good)
+                    hit.removedFromStore -> CardBadge(stringResource(R.string.cat_net_v_app_store), Icons.Outlined.Storefront, BadgeTone.Warn)
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -1593,13 +1596,13 @@ private fun StackedIcons(icons: List<String>, name: String, size: Dp = 32.dp) {
 @Composable
 private fun DeveloperRow(dev: StoreDeveloper, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = signumColors
-    Panel(modifier = modifier, onClick = onClick, onClickLabel = "Открыть разработчика") {
+    Panel(modifier = modifier, onClick = onClick, onClickLabel = stringResource(R.string.cat_otkryt_razrabotchika)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             StackedIcons(dev.icons, dev.name)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(dev.name, color = c.text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${dev.appCount} ${pluralApps(dev.appCount)} в App Store", color = c.muted, style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.cat_v_app_store, dev.appCount, pluralApps(dev.appCount)), color = c.muted, style = MaterialTheme.typography.bodySmall)
             }
             Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = c.muted)
         }
@@ -1640,7 +1643,7 @@ private fun DeveloperDialog(
                     modifier = Modifier.semantics { heading() },
                 )
                 Text(
-                    if (loading) "Спрашиваем Apple…" else "${list.size} ${pluralApps(list.size)} в App Store",
+                    if (loading) stringResource(R.string.cat_sprashivaem_apple) else stringResource(R.string.cat_v_app_store, list.size, pluralApps(list.size)),
                     color = c.muted,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -1650,9 +1653,9 @@ private fun DeveloperDialog(
         if (!loading && list.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton(if (picked.size == list.size) "Снять все" else "Выбрать все", onClick = onToggleAll)
+                SecondaryButton(if (picked.size == list.size) stringResource(R.string.cat_snyat_vse) else stringResource(R.string.acc_vybrat_vse), onClick = onToggleAll)
                 PrimaryButton(
-                    if (batchBusy) "Ставим в очередь…" else "Скачать" + if (picked.isEmpty()) "" else " · ${picked.size}",
+                    if (batchBusy) stringResource(R.string.cat_stavim_v_ochered) else stringResource(R.string.acc_skachat) + if (picked.isEmpty()) "" else " · ${picked.size}",
                     onClick = onDownloadPicked,
                     loading = batchBusy,
                     enabled = picked.isNotEmpty() && !batchBusy,
@@ -1662,7 +1665,7 @@ private fun DeveloperDialog(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Apple отдаёт только то, что сейчас в магазине. Снятые с продажи ищите по названию или номеру.",
+                stringResource(R.string.cat_apple_otdaet_tolko_to),
                 color = c.muted,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -1677,6 +1680,8 @@ private fun DeveloperDialog(
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(list, key = { "d${it.adamId}" }) { hit ->
                 val on = hit.adamId in picked
+                // Лямбда semantics — не @Composable: подпись берём заранее.
+                val pickLabel = stringResource(R.string.cat_otmetit_app, hit.name)
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1693,7 +1698,7 @@ private fun DeveloperDialog(
                             .size(48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .toggleable(value = on, role = Role.Checkbox) { onTogglePick(hit.adamId) }
-                            .semantics { contentDescription = "Отметить ${hit.name}" },
+                            .semantics { contentDescription = pickLabel },
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -1712,7 +1717,7 @@ private fun DeveloperDialog(
                             .weight(1f)
                             .heightIn(min = 52.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable(role = Role.Button, onClickLabel = "Открыть") { onOpen(hit) }
+                            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.cat_otkryt)) { onOpen(hit) }
                             .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1736,15 +1741,17 @@ private fun DeveloperDialog(
             }
         }
         Spacer(Modifier.height(12.dp))
-        SecondaryButton("Закрыть", onClick = onClose, modifier = Modifier.fillMaxWidth(), enabled = !batchBusy)
+        SecondaryButton(stringResource(R.string.cat_zakryt), onClick = onClose, modifier = Modifier.fillMaxWidth(), enabled = !batchBusy)
     }
 }
 
 /** «1 разработчик», «2 разработчика», «5 разработчиков». */
-private fun pluralDevs(count: Int): String = plural(count, "разработчик", "разработчика", "разработчиков")
+@Composable
+private fun pluralDevs(count: Int): String = plural(count, stringResource(R.string.cat_razrabotchik), stringResource(R.string.cat_razrabotchika), stringResource(R.string.cat_razrabotchikov))
 
 /** «1 приложение», «2 приложения», «5 приложений». */
-private fun pluralApps(count: Int): String = plural(count, "приложение", "приложения", "приложений")
+@Composable
+private fun pluralApps(count: Int): String = plural(count, stringResource(R.string.cat_prilozhenie), stringResource(R.string.cat_prilozheniya), stringResource(R.string.cat_prilozheniy))
 
 private fun plural(count: Int, one: String, few: String, many: String): String {
     val tail = count % 100
@@ -1767,7 +1774,7 @@ private fun CopyRow(label: String, value: String) {
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(c.inset)
-            .clickable(role = Role.Button, onClickLabel = "Скопировать") { copy(value) }
+            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.cat_skopirovat)) { copy(value) }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
