@@ -15918,6 +15918,18 @@ async fn run_process_inner(
     } else {
         args
     };
+    // Свой прокси из настроек Signum проверяем до запуска ipatool: мёртвый
+    // прокси иначе выглядел как минутное зависание и невнятная сетевая ошибка.
+    // Системный прокси проверяется отдельно и при отказе просто обходится.
+    if program_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().contains("ipatool"))
+    {
+        if let Some(proxy) = child_proxy_url().filter(|proxy| !proxy.system) {
+            system_proxy::preflight_configured_proxy(&proxy.url).await?;
+        }
+    }
     #[cfg(unix)]
     let mut command = if low_priority {
         let mut command = Command::new("/usr/bin/nice");
