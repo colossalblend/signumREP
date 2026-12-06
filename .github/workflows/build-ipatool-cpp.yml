@@ -155,9 +155,19 @@ jobs:
         run: |
           f="$(ls dist/ipatool-cpp-*-signum-android-*)"
           file "$f"
-          R="$(dirname "$(find "${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}" -name llvm-readelf -type f | head -n1)")"
-          "$R/llvm-readelf" -d "$f" | grep NEEDED
-          "$R/llvm-readelf" -l "$f" | grep -E 'LOAD|interpreter'
+          ls -l "$f"
+          # llvm-readelf в NDK — симлинк на llvm-readobj: `find -type f` его не
+          # находит (run 47651753707 упал именно здесь, сама сборка прошла).
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" -d "$f" | grep NEEDED | tee needed.txt
+          "$READELF" -l "$f" | grep -E 'LOAD|interpreter'
+          # libc++ должен быть вшит статически: libc++_shared.so в APK нет.
+          if grep -vE '\[(libz|libdl|libm|libc)\.so\]' needed.txt | grep -q .; then
+            echo "::error::лишние динамические зависимости"; exit 1
+          fi
+          "$READELF" -l "$f" | grep -q '/system/bin/linker64' || {
+            echo "::error::нет интерпретатора /system/bin/linker64"; exit 1; }
 
       - name: Checksums
         run: |
