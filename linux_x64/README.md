@@ -1,6 +1,8 @@
 # Linux x86_64 helpers
 
-`ipatool-v5` is the official Sorvigolova/ipatool **1.3.7** release and is selected by default. SAP signing and KBSync are embedded; it needs no separate signer. Release provenance and checksums are recorded in `SOURCE.json`.
+`ipatool-v5` is selected by default. Users get the Signum build **1.3.7-signum.1** (Sorvigolova/ipatool 1.3.7 + Signum patches 0001-0006) through the managed tool update; the upstream 1.3.7 release is the bundled fallback. SAP signing and KBSync are embedded; it needs no separate signer. Provenance and checksums are recorded in `SOURCE.json`.
+
+**glibc:** upstream 1.3.7 was built on Ubuntu 26.04 and needs glibc 2.43, so it does not start on Ubuntu 22.04/24.04 or Debian 12/13. The Signum build (Actions run 47650434219, ubuntu-22.04) needs glibc 2.34 at most. Put that build here as `ipatool-v5` (sha256 `ee5a184bde81c8120145258666a6155d57a2e4881b50be7e3a8db43e28411ef8`) before building the next .deb/AppImage.
 
 ## What 1.3.7 changes on Linux
 

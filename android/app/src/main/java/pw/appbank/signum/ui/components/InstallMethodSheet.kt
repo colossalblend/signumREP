@@ -1,6 +1,19 @@
 package pw.appbank.signum.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -25,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -50,26 +62,38 @@ fun InstallMethodSheet(
     val c = signumColors
     val device = devices.firstOrNull()
     val found = device != null
+    // «Назад» закрывает окно, а не листает экран под ним.
+    BackHandler(onBack = onCancel)
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color(0x88000000))
-            .clickable(enabled = false) {},
+            .background(c.scrim)
+            // Раньше здесь стоял clickable(enabled = false): выключенный
+            // clickable касаний не забирает, и они проходили к вкладкам под окном.
+            // Нажатие мимо окна — отмена, как у обычного диалога.
+            .pointerInput(Unit) { detectTapGestures { onCancel() } }
+            .semantics { isTraversalGroup = true }
+            .statusBarsPadding()
+            .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             Modifier
-                .padding(22.dp)
+                .padding(20.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(c.surface)
+                .clip(RoundedCornerShape(28.dp))
+                .background(c.dialog)
+                .border(1.dp, c.border, RoundedCornerShape(28.dp))
+                // Касания внутри окна не считаются нажатием мимо него.
+                .pointerInput(Unit) { detectTapGestures { } }
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
         ) {
             Text(
                 "Установка на iPhone",
                 color = c.text,
-                fontWeight = FontWeight.Bold,
-                fontSize = 17.sp,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() },
             )
             Spacer(Modifier.height(6.dp))
             Text(
@@ -109,13 +133,14 @@ fun InstallMethodSheet(
                 },
                 onClick = { onPick("server") },
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             Row(
                 Modifier
                     .align(Alignment.CenterHorizontally)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(enabled = !detecting, onClick = onRetry)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = !detecting, role = Role.Button, onClick = onRetry)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -131,18 +156,8 @@ fun InstallMethodSheet(
                     fontSize = 12.sp,
                 )
             }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                "Отмена",
-                color = c.muted,
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onCancel)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton("Отмена", onClick = onCancel, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -164,31 +179,30 @@ private fun MethodCard(
     onClick: () -> Unit,
 ) {
     val c = signumColors
+    // Рекомендованный способ — тонированная карточка с фирменной рамкой.
+    // Раньше фоном была сплошная brandSoft: в тёмной теме светлый текст на
+    // светло-сиреневом фоне почти не читался, в светлой — тёмный на индиго.
     Column(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 64.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (recommended) c.brandSoft else c.inset)
-            .border(1.dp, if (recommended) c.brand else c.border, RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .background(if (recommended) c.brand.copy(alpha = if (c.isDark) 0.18f else 0.10f) else c.inset)
+            .border(if (recommended) 1.5.dp else 1.dp, if (recommended) c.brand.copy(alpha = 0.7f) else c.border, RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .then(if (enabled) Modifier else Modifier.alpha(0.45f))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             icon()
             Spacer(Modifier.width(8.dp))
-            Text(title, color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(title, color = c.text, style = MaterialTheme.typography.titleSmall)
             if (badge.isNotEmpty()) {
                 Spacer(Modifier.weight(1f))
-                Text(
-                    badge,
-                    color = if (recommended) c.brand else c.muted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                StatusChip(badge, if (recommended) c.brandSoft else c.muted)
             }
         }
         Spacer(Modifier.height(4.dp))
-        Text(hint, color = c.muted, fontSize = 11.sp, lineHeight = 15.sp)
+        Text(hint, color = c.muted, style = MaterialTheme.typography.bodySmall)
     }
 }

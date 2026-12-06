@@ -25,7 +25,8 @@ import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +52,7 @@ import java.io.File
 
 @Composable
 fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
-    val s by vm.state.collectAsState()
+    val s by vm.state.collectAsStateWithLifecycle()
     val c = signumColors
     val ctx = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -63,7 +64,9 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
         vm.pickIpa(ctx.applicationContext, uri)
     }
     val meta = s.signMeta
-    val file = s.signPath.takeIf { it.isNotBlank() }?.let(::File)
+    val file = remember(s.signPath) { s.signPath.takeIf { it.isNotBlank() }?.let(::File) }
+    // Размер файла — обращение к диску; читаем один раз на выбранный файл.
+    val fileSize = remember(file) { file?.length() ?: 0L }
     val deviceIos = s.selectedDevice?.productVersion
     val tooOld = meta?.minIos != null && deviceIos != null &&
         runCatching { CatalogResolve.compareIos(deviceIos, meta.minIos) < 0 }.getOrDefault(false)
@@ -117,7 +120,7 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                     ) {
                         Text(
                             meta.name.firstOrNull()?.uppercaseChar()?.toString() ?: "A",
-                            color = androidx.compose.ui.graphics.Color.White,
+                            color = c.onBrand,
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp,
                         )
@@ -133,7 +136,7 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                 InfoRow("Bundle ID", meta.bundleId)
                 meta.version?.let { InfoRow("Версия", it) }
                 meta.minIos?.let { InfoRow("Минимальная iOS", it) }
-                InfoRow("Размер", formatSize(file.length()))
+                InfoRow("Размер", formatSize(fileSize))
                 Spacer(Modifier.height(12.dp))
                 PrimaryButton(
                     "Установить на iPhone",

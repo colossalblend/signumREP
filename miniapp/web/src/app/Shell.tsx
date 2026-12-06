@@ -8,7 +8,6 @@ import { ClipboardList, ShieldCheck, Store, Briefcase, UserRound } from "lucide-
 import { isMockMode, outsideTelegram } from "../api";
 import { CurrencyProvider, supportsRefraction, TabBar, Toaster, type TabItem } from "../components/ui";
 import { startRoute, useBackButton } from "../lib/telegram";
-import { springs } from "../lib/motion";
 import { useMe } from "./MeProvider";
 import { depthOf, isRootPath, useGoBack } from "./navigation";
 import { pageVariants, type NavDirection } from "./Page";
@@ -134,11 +133,7 @@ export function Shell() {
       <>
         <Routes />
         <AnimatePresence>
-          {root && (
-            <motion.div key="tabbar" initial={{ y: 96, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 96, opacity: 0 }} transition={springs.sheet} style={{ position: "relative", zIndex: 50 }}>
-              <TabBar items={tabs} />
-            </motion.div>
-          )}
+          {root && <TabBar key="tabbar" items={tabs} />}
         </AnimatePresence>
       </>
     );

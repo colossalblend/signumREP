@@ -35,6 +35,9 @@ export default function MarketPage() {
   const q = useDebounced(query.trim(), 260);
   const inputRef = useRef<HTMLInputElement>(null);
   const profile = useRenderProfile();
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const filtersRef = useRef<HTMLDivElement>(null);
+  useStuck(sentinelRef, filtersRef);
 
   useEffect(() => {
     Object.assign(saved, { query, category, seller, sort });
@@ -69,15 +72,21 @@ export default function MarketPage() {
     <div className="page has-tabbar market">
       <PageHeader eyebrow="Signum Market" title="Маркет" subtitle="Приложения, которых нет в App Store вашей страны" />
 
-      {/* Витрина дня */}
-      {featured && (
+      {/* Витрина дня. Пока каталог грузится без фильтров, держим под неё место скелетоном той же
+          высоты — иначе карточка появляется сверху и сдвигает весь экран (CLS ≈ 0,16). */}
+      {featured ? (
         <section className="market-featured" aria-label="Выбор недели">
           <FeaturedCard app={featured} lite={profile.lite} onOpen={() => navigate(`/app/${featured.id}`)} />
         </section>
-      )}
+      ) : !view && !filtered ? (
+        <section className="market-featured" aria-hidden="true">
+          <FeaturedSkeleton />
+        </section>
+      ) : null}
 
       {/* Поиск, сортировка и категории — одной залипающей панелью */}
-      <div className="market-filters">
+      <div ref={sentinelRef} className="market-filters__sentinel" aria-hidden="true" />
+      <div ref={filtersRef} className="market-filters">
         <div className="market-controls">
           <Glass className="search" intensity="soft" radius="pill" refract={false}>
             <Search aria-hidden="true" />
@@ -138,10 +147,12 @@ export default function MarketPage() {
         </section>
       ) : loading && !view ? (
         <section className="market-sellers" aria-hidden="true">
-          <Skeleton w={110} h={18} />
+          <div className="section-title">
+            <Skeleton w={118} h={21} r="pill" />
+          </div>
           <div className="seller-strip seller-strip--skeleton">
             {[0, 1, 2].map((i) => (
-              <Skeleton key={i} w={148} h={132} r="lg" />
+              <Skeleton key={i} w={148} h={144} r="lg" />
             ))}
           </div>
         </section>
@@ -187,11 +198,16 @@ export default function MarketPage() {
             }
           />
         ) : !view ? (
-          <Glass className="list-group card-pad" radius="xl" refract={false}>
-            {Array.from({ length: 6 }, (_, i) => (
-              <SkeletonRow key={i} />
-            ))}
-          </Glass>
+          <>
+            <div className="market-count market-count--skeleton" aria-hidden="true">
+              <Skeleton w={96} h={12} r="pill" />
+            </div>
+            <Glass className="list-group card-pad" radius="xl" refract={false}>
+              {Array.from({ length: 6 }, (_, i) => (
+                <SkeletonRow key={i} />
+              ))}
+            </Glass>
+          </>
         ) : view.items.length > 0 ? (
           <>
             <div className="market-count t-xs t-faint" aria-live="polite">
@@ -226,6 +242,47 @@ export default function MarketPage() {
         )}
       </section>
     </div>
+  );
+}
+
+/**
+ * Ставит .is-stuck на залипающую панель, когда она прилипла к верху. Один
+ * IntersectionObserver на нулевой маркер перед панелью — без обработчика scroll и без
+ * ре-рендеров React (класс меняется напрямую, только при смене состояния).
+ */
+function useStuck(sentinel: React.RefObject<HTMLDivElement | null>, panel: React.RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const s = sentinel.current;
+    const p = panel.current;
+    if (!s || !p || typeof IntersectionObserver === "undefined") return;
+    const top = parseFloat(getComputedStyle(p).top) || 0;
+    const io = new IntersectionObserver(
+      ([e]) => p.classList.toggle("is-stuck", !e.isIntersecting && e.boundingClientRect.top < top + 1),
+      { rootMargin: `${-Math.ceil(top) - 1}px 0px 0px 0px`, threshold: 0 },
+    );
+    io.observe(s);
+    return () => io.disconnect();
+  }, [sentinel, panel]);
+}
+
+/** Скелетон витрины: та же разметка .featured, чтобы высота совпала с настоящей карточкой. */
+function FeaturedSkeleton() {
+  return (
+    <Glass className="featured featured--skeleton" radius="xl" tint="tangerine" refract={false}>
+      <Skeleton w={118} h={24} r="pill" />
+      <span className="featured__body">
+        <Skeleton w={72} h={72} r="squircle" />
+        <span className="featured__text featured__text--skeleton">
+          <Skeleton w="70%" h={20} r="pill" />
+          <Skeleton w="46%" h={13} r="pill" />
+          <Skeleton w="58%" h={14} r="pill" />
+        </span>
+      </span>
+      <span className="featured__foot">
+        <Skeleton w={84} h={12} r="pill" />
+        <Skeleton w={92} h={25} r="pill" />
+      </span>
+    </Glass>
   );
 }
 

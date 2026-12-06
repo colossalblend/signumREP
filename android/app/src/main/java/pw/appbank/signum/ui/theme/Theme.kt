@@ -1,18 +1,35 @@
 package pw.appbank.signum.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
+/**
+ * Цвета Signum поверх Material-схемы.
+ *
+ * Экраны рисуют через эти токены, а не через Color(0x…): так одна и та же
+ * карточка правильно выглядит в тёмной и светлой теме и в цветах обоев
+ * (Material You). Раньше половина окон каталога была «навсегда тёмной» —
+ * в светлой теме это давало тёмные диалоги со светлыми полями внутри.
+ */
+@Immutable
 data class SignumColors(
     val background: Color,
     val text: Color,
@@ -30,25 +47,40 @@ data class SignumColors(
     val inset: Color = if (isDark) Color(0xFF0D1421) else Color(0xFFF0F3F8),
     val divider: Color = if (isDark) Color(0x295D6B82) else Color(0x14344054),
     val track: Color = if (isDark) Color(0xFF202C40) else Color(0xFFE2E7EF),
+    /** Текст и значки поверх фирменной заливки (кнопки, бейджи). */
+    val onBrand: Color = Color.White,
+    /** Начало и конец фирменного градиента кнопок и значков. */
+    val brandStart: Color = Color(0xFF7080FF),
+    val brandEnd: Color = Color(0xFF4F60E8),
+    /** Избранное и «звёзды». */
+    val star: Color = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309),
+    /** Информационный голубой: «уже на iPhone», камера iPhone. */
+    val info: Color = if (isDark) Color(0xFF7DD3FC) else Color(0xFF0369A1),
+    /** Фиолетовый акцент: активация, «в приложении». */
+    val violet: Color = if (isDark) Color(0xFFC4B5FD) else Color(0xFF6D28D9),
+    /** Затемнение под окнами поверх экрана. */
+    val scrim: Color = Color(0x99000000),
+    /** Фон модальных окон: на тон выше карточек. */
+    val dialog: Color = if (isDark) Color(0xFF162033) else Color.White,
 ) {
     /** Static background: visually deep, but free of continuous GPU work. */
     val spaceBrush: Brush
         get() = if (isDark) {
             Brush.verticalGradient(
-                0f to Color(0xFF10182A),
-                0.42f to Space950,
-                1f to Color(0xFF080C14),
+                0f to brand.copy(alpha = 0.10f).compositeOver(background),
+                0.42f to background,
+                1f to background,
             )
         } else {
             Brush.verticalGradient(
-                0f to Color(0xFFF8F9FD),
-                0.55f to LightBg,
-                1f to Color(0xFFEDF1F7),
+                0f to brand.copy(alpha = 0.04f).compositeOver(background),
+                0.55f to background,
+                1f to background,
             )
         }
 
     val brandBrush: Brush
-        get() = Brush.linearGradient(listOf(Color(0xFF7080FF), Color(0xFF4F60E8)))
+        get() = Brush.linearGradient(listOf(brandStart, brandEnd))
 
     val blueBrush: Brush
         get() = Brush.linearGradient(listOf(Color(0xFF2E90FA), Color(0xFF1570EF)))
@@ -88,6 +120,32 @@ private val LightColors = SignumColors(
     brand = Brand600,
     brandSoft = Brand600,
     isDark = false,
+)
+
+/**
+ * Токены Signum из системной (Material You) схемы. Статусные цвета —
+ * успех, предупреждение, ошибка — остаются фирменными: они должны значить
+ * одно и то же при любых обоях.
+ */
+private fun signumColorsFrom(scheme: ColorScheme, dark: Boolean): SignumColors = SignumColors(
+    background = scheme.background,
+    text = scheme.onSurface,
+    muted = scheme.onSurfaceVariant,
+    border = scheme.outlineVariant.copy(alpha = if (dark) 0.6f else 0.8f),
+    surface = scheme.surfaceContainerLow,
+    surfaceStrong = scheme.surfaceContainer,
+    header = scheme.surface,
+    brand = scheme.primary,
+    brandSoft = scheme.primary,
+    isDark = dark,
+    inset = scheme.surfaceContainerHighest.copy(alpha = if (dark) 0.7f else 1f),
+    divider = scheme.outlineVariant.copy(alpha = 0.5f),
+    track = scheme.surfaceVariant,
+    onBrand = scheme.onPrimary,
+    brandStart = scheme.primary,
+    brandEnd = scheme.primary,
+    danger = scheme.error,
+    dialog = scheme.surfaceContainerHigh,
 )
 
 val LocalSignumColors = staticCompositionLocalOf { DarkColors }
@@ -158,18 +216,27 @@ private val LightScheme = lightColorScheme(
     scrim = Color(0xA6000000),
 )
 
-/** Consistent radius scale for controls, cards and modal surfaces. */
+/**
+ * Шкала скруглений: 8 — метки, 12 — поля и кнопки, 16 — строки списков,
+ * 20 — карточки, 28 — окна. Экраны берут значения отсюда, чтобы карточки
+ * каталога, очереди и аккаунта выглядели одной системой.
+ */
 val SignumShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )
 
+/** Есть ли на устройстве цвета обоев (Android 12+). */
+val dynamicColorAvailable: Boolean
+    get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
 @Composable
 fun SignumTheme(
     themePref: String = "dark",
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -178,9 +245,27 @@ fun SignumTheme(
         "system" -> systemDark
         else -> true
     }
-    CompositionLocalProvider(LocalSignumColors provides if (dark) DarkColors else LightColors) {
+    val context = LocalContext.current
+    val useDynamic = dynamicColor && dynamicColorAvailable
+    val scheme = remember(dark, useDynamic, context) {
+        if (useDynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        } else if (dark) {
+            DarkScheme
+        } else {
+            LightScheme
+        }
+    }
+    val signum = remember(scheme, dark, useDynamic) {
+        when {
+            useDynamic -> signumColorsFrom(scheme, dark)
+            dark -> DarkColors
+            else -> LightColors
+        }
+    }
+    CompositionLocalProvider(LocalSignumColors provides signum) {
         MaterialTheme(
-            colorScheme = if (dark) DarkScheme else LightScheme,
+            colorScheme = scheme,
             typography = SignumTypography,
             shapes = SignumShapes,
             content = content,

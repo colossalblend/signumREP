@@ -1,5 +1,5 @@
 {
-  "v5": "Sorvigolova/ipatool 1.3.7 ipatool-cpp (macOS_arm64)",
+  "v5": "Signum build of Sorvigolova/ipatool 1.3.7 ipatool-cpp + patches 0001-0006 (macOS_arm64)",
   "v2": "maksimryabkin/ipatool 2.3.2-sapfix.1 macos-arm64 (same file as kda2495/IPA_Downloader MainApp/macOS_arm64_ipatool-go)",
   "tag": "2.3.2-sapfix.1",
   "kbsync": "GitHub Actions macos-15 arm64, sapsigner emu + Homebrew unicorn 2.1.4 as libunicorn.2.dylib, hook patch (guard page)",
@@ -13,12 +13,33 @@
   "libimobiledevice_sha256": "15250a3a895e2d4652dc2741c9faab1ec01cc0fa1205ee07a874c48155a30d9f",
   "libplist_sha256": "3574971ffc5084b30704a45745368df6ed5b80348bb7d14294b53c4f91abf4f4",
   "verified_at": "2026-12-06",
-  "v5_version": "1.3.7",
-  "v5_source": "https://github.com/Sorvigolova/ipatool/releases/tag/v1.3.7",
-  "v5_archive_name": "ipatool-cpp-1.3.7-macOS-arm64.zip",
-  "v5_archive_sha256": "adc07484b9216d679c556e8f775700f7b13b72109e54017dbe21c8140239f781",
-  "v5_archive_size": 25083932,
-  "v5_binary_sha256": "4c364bd686d69a513d3011cd3c01e66ad44f7a592dcd606a4fde78bde3e6aca7",
+  "v5_version": "1.3.7-signum.1",
+  "v5_binary_size": 38795392,
+  "v5_mirror_file": "files/tools/macos-arm64/ipatool-v5-1.3.7-signum.1",
+  "v5_artifact": {
+    "run": "https://github.com/colossalblend/signumREP/actions/runs/47642955497",
+    "commit": "b76b3dcc614c5daa910bfe740862e89a9e681c29",
+    "name": "ipatool-cpp-signum-macOS-arm64",
+    "file": "ipatool-cpp-1.3.7-signum-macOS-arm64",
+    "zip_sha256": "594cb54c457caf1ecaa3ac808b4d63c01f801040d562a1dc1c2d8a52e59abaec",
+    "zip_size": 25796167
+  },
+  "v5_via": "GitHub Actions .github/workflows/build-ipatool-cpp.yml (https://github.com/colossalblend/signumREP/actions/runs/47642955497), delivered by the managed tool update: tools.php -> files/tools/macos-arm64/ipatool-v5-1.3.7-signum.1 (the artifact file renamed; same bytes)",
+  "v5_binary_sha256_note": "sha256 of the binary inside the Actions artifact zip; equals the artifact's own SHA256SUMS. Not reproducible bit-for-bit across workflow runs, so pin this exact file.",
+  "v5_build_check": "Checked on the artifact with llvm-objdump: LC_BUILD_VERSION minos 11.0, sdk 15.5 (same minos as upstream 1.3.7); links only system libraries (libz, libc++, libSystem, IOKit, CoreFoundation, SystemConfiguration, CoreServices); linker ad-hoc code signature present. Gatekeeper/xattr handling is unchanged.",
+  "v5_upstream_fallback": {
+    "version": "1.3.7",
+    "role": "Bundled in the installer (apple-tools/<platform>/v5 from the tools-b42 release) and used whenever the managed update is absent or fails verification: tools.php drops a mirror file whose size/sha256 differ from manifest.json, and the client keeps the bundled engine.",
+    "source": "https://github.com/Sorvigolova/ipatool/releases/tag/v1.3.7",
+    "archive_name": "ipatool-cpp-1.3.7-macOS-arm64.zip",
+    "archive_sha256": "adc07484b9216d679c556e8f775700f7b13b72109e54017dbe21c8140239f781",
+    "archive_size": 25083932,
+    "binary_sha256": "4c364bd686d69a513d3011cd3c01e66ad44f7a592dcd606a4fde78bde3e6aca7",
+    "binary_size": 38778784,
+    "via": "upstream GitHub release (byte-identical to kda2495/IPA_Downloader master after 4.6.2, commit 73375f6 'Updated ipatool-cpp to version 1.3.7')"
+  },
+  "v5_source": "https://github.com/colossalblend/signumREP/actions/runs/47642955497",
+  "v5_binary_sha256": "84c2e54a06d4ba6550ebf3057d8d2958fb6587b88b34e7dd3347b13efa941d10",
   "v5_macos_notes": {
     "proxy": "1.3.7 reads the macOS system proxy through SCDynamicStoreCopyProxies (manual HTTPS proxy, then SOCKS) and honours the exceptions list. PAC/auto-config URLs are NOT evaluated on macOS, unlike Windows: a Mac configured with a PAC file still needs HTTPS_PROXY exported by Signum.",
     "cert_pinning": "init./auth.itunes.apple.com are pinned to an embedded Apple CA bundle; a Charles/Proxyman root will be rejected. Use IPATOOL_NO_PIN=1 when debugging traffic.",
@@ -36,10 +57,8 @@
     "archive_sha256": "26da26c371c3fe14613d5e9c23cfb4c870db5f9d3d6bbf4667a301a104138b8d",
     "via": "kda2495/IPA_Downloader 4.5.1 MainApp/macOS_arm64"
   },
-  "v5_via": "upstream GitHub release (byte-identical to kda2495/IPA_Downloader master after 4.6.2, commit 73375f6 'Updated ipatool-cpp to version 1.3.7')",
   "ipa_downloader_sha256": "8e41b953a6d6a5da5268ff1623b0a75c794ede2d9f3241681ca55be4ec46fe28",
   "device_tools_note": "IPA_Downloader 4.6.2 (tag 37890de; re-checked against master e3c7a72) ships byte-identical idevice_id/ideviceinfo/ideviceinstaller and libimobiledevice/libplist to 4.5.1 for macOS_arm64: the sha256 values here are unchanged and were re-verified on 2026-12-06.",
-  "v5_binary_sha256_note": "Computed from the unpacked upstream v1.3.7 release archive; byte-identical to IPA_Downloader master e3c7a72 MainApp/macOS_arm64 (the 4.6.2 tag itself still bundles 1.3.6).",
   "ipa_downloader_version": "4.6.2",
   "ipa_downloader_master_sha256": "661e2af6014f99090e3b3896bf492a9cec314730d55b0bf76692f73957607a28",
   "v5_vendored_source": "third_party/ipatool-cpp (upstream v1.3.7 852bb24 + Signum patches, see SIGNUM-VENDOR.md)"

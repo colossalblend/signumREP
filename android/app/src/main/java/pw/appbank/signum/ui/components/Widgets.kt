@@ -7,17 +7,20 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -26,25 +29,36 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,13 +67,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,8 +95,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
-import pw.appbank.signum.ui.theme.Brand500
 import pw.appbank.signum.ui.theme.signumColors
+
+/** Радиус карточек — один на все экраны (см. SignumShapes.large). */
+val CardShape = RoundedCornerShape(20.dp)
+
+/** Радиус кнопок и полей ввода. */
+val ControlShape = RoundedCornerShape(12.dp)
+
+/** Минимальная высота кнопок: 48 dp — рекомендованная зона касания. */
+private val ButtonMinHeight = 48.dp
 
 /**
  * Основная карточка.
@@ -77,18 +112,31 @@ import pw.appbank.signum.ui.theme.signumColors
  * Тень только в тёмной теме и совсем мягкая: в светлой панель отделяется от
  * фона белым цветом и рамкой, а тень на белом превращала список в «грязные»
  * полосы. Нажимаемая карточка слегка проседает под пальцем — так видно, что
- * она отзывается, без отдельной кнопки.
+ * она отзывается, без отдельной кнопки. Масштаб читается в фазе отрисовки,
+ * поэтому нажатие не перекомпоновывает содержимое карточки.
  */
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onClickLabel: String? = null,
     content: @Composable () -> Unit,
 ) {
     val c = signumColors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = CardShape
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && onClick != null) 0.975f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 900f),
+        label = "panel-press",
+    )
     Column(
         modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .then(
                 if (c.isDark) {
                     Modifier.shadow(4.dp, shape, ambientColor = Color.Black.copy(0.25f), spotColor = Color.Black.copy(0.2f))
@@ -100,7 +148,19 @@ fun Panel(
             .clip(shape)
             .background(c.surface)
             .border(1.dp, c.border, shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = androidx.compose.material3.ripple(),
+                        onClickLabel = onClickLabel,
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .padding(16.dp)
             .fillMaxWidth(),
     ) { content() }
@@ -109,30 +169,28 @@ fun Panel(
 @Composable
 fun PageHeader(title: String, subtitle: String, actions: (@Composable RowScope.() -> Unit)? = null) {
     val c = signumColors
-    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp)) {
         Text(
             title,
             color = c.text,
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.6).sp,
+            style = MaterialTheme.typography.headlineLarge,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.semantics { heading() },
         )
         if (subtitle.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(
                 subtitle,
                 color = c.muted,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
+                style = MaterialTheme.typography.bodyMedium,
             )
         }
         if (actions != null) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp),
+                    .padding(top = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 content = actions,
@@ -152,20 +210,23 @@ fun PrimaryButton(
 ) {
     val active = enabled && !loading
     val c = signumColors
-    val shape = RoundedCornerShape(12.dp)
+    val haptic = LocalHapticFeedback.current
     // Градиент вместо плоской заливки — как brand-gradient на ПК. Material
     // Button умеет только сплошной цвет, поэтому кнопка собрана вручную.
     Row(
         modifier
-            .heightIn(min = 46.dp)
-            .clip(shape)
-            .background(c.brandBrush, shape, alpha = if (active) 1f else 0.45f)
-            .clickable(enabled = active, role = Role.Button, onClick = onClick)
+            .heightIn(min = ButtonMinHeight)
+            .clip(ControlShape)
+            .background(c.brandBrush, ControlShape, alpha = if (active) 1f else 0.45f)
+            .clickable(enabled = active, role = Role.Button) {
+                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                onClick()
+            }
             .padding(horizontal = 18.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ButtonContent(text, icon, loading, Color.White.copy(alpha = if (active || loading) 1f else 0.8f))
+        ButtonContent(text, icon, loading, c.onBrand.copy(alpha = if (active || loading) 1f else 0.8f))
     }
 }
 
@@ -181,8 +242,7 @@ private fun ButtonContent(text: String, icon: ImageVector?, loading: Boolean, ti
     Text(
         text,
         color = tint,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
+        style = MaterialTheme.typography.labelLarge,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         textAlign = TextAlign.Center,
@@ -202,16 +262,17 @@ fun SecondaryButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled && !loading,
-        modifier = modifier.heightIn(min = 46.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = ButtonMinHeight),
+        shape = ControlShape,
         border = androidx.compose.foundation.BorderStroke(1.dp, c.border),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = c.inset.copy(alpha = if (c.isDark) 0.6f else 1f),
             contentColor = c.text,
+            disabledContainerColor = c.inset.copy(alpha = if (c.isDark) 0.35f else 0.6f),
             disabledContentColor = c.muted.copy(0.6f),
         ),
     ) {
-        ButtonContent(text, icon, loading, if (enabled) c.text else c.muted)
+        ButtonContent(text, icon, loading, if (enabled && !loading) c.text else c.muted)
     }
 }
 
@@ -226,11 +287,15 @@ fun DangerButton(
     loading: Boolean = false,
 ) {
     val c = signumColors
+    val haptic = LocalHapticFeedback.current
     OutlinedButton(
-        onClick = onClick,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.Reject)
+            onClick()
+        },
         enabled = enabled && !loading,
-        modifier = modifier.heightIn(min = 46.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = ButtonMinHeight),
+        shape = ControlShape,
         border = androidx.compose.foundation.BorderStroke(1.dp, c.danger.copy(alpha = 0.35f)),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = c.danger.copy(alpha = 0.08f),
@@ -246,7 +311,8 @@ fun DangerButton(
  * Короткое текстовое действие в строке («Обновить», «Выбрать»).
  *
  * Раньше такие действия были голым Text с clickable: область нажатия — ровно
- * буквы, и попасть пальцем было трудно. Здесь минимум 40 dp по высоте.
+ * буквы, и попасть пальцем было трудно. Видимая «таблетка» компактная, а
+ * зона касания добирается до 48 dp.
  */
 @Composable
 fun TextAction(
@@ -259,18 +325,19 @@ fun TextAction(
     val c = signumColors
     Box(
         modifier
-            .heightIn(min = 40.dp)
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
-            color = if (!enabled) c.muted else color ?: c.brandSoft,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            color = if (!enabled) c.muted.copy(alpha = 0.6f) else color ?: c.brandSoft,
+            style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -280,6 +347,7 @@ fun TextAction(
  *
  * Заменяет стопку кнопок во всю ширину: три варианта темы занимали треть
  * экрана и читались как три независимых действия, хотя это один переключатель.
+ * Для TalkBack это группа радиокнопок.
  */
 @Composable
 fun SegmentedControl(
@@ -289,14 +357,16 @@ fun SegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val c = signumColors
-    val shape = RoundedCornerShape(12.dp)
+    val haptic = LocalHapticFeedback.current
+    val shape = ControlShape
     Row(
         modifier
             .fillMaxWidth()
             .clip(shape)
             .background(c.inset)
             .border(1.dp, c.border, shape)
-            .padding(3.dp),
+            .padding(3.dp)
+            .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         options.forEach { (id, label) ->
@@ -304,17 +374,22 @@ fun SegmentedControl(
             Box(
                 Modifier
                     .weight(1f)
+                    .heightIn(min = 42.dp)
                     .clip(RoundedCornerShape(9.dp))
-                    .background(if (active) Brand500 else Color.Transparent)
-                    .clickable(enabled = !active) { onSelect(id) }
-                    .padding(vertical = 9.dp),
+                    .background(if (active) c.brand else Color.Transparent)
+                    .selectable(selected = active, role = Role.RadioButton) {
+                        if (!active) {
+                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            onSelect(id)
+                        }
+                    }
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     label,
-                    color = if (active) Color.White else c.muted,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    color = if (active) c.onBrand else c.muted,
+                    style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -324,7 +399,8 @@ fun SegmentedControl(
 }
 
 /**
- * Фильтры-«таблетки» над списком: прокручивать не нужно, их всегда три-пять.
+ * Фильтры-«таблетки» над списком. Ряд прокручивается вбок: при крупном шрифте
+ * четыре фильтра с числами не помещались и обрезались по краю экрана.
  * У каждого может быть счётчик — сколько записей под ним.
  */
 @Composable
@@ -335,32 +411,50 @@ fun FilterPills(
     modifier: Modifier = Modifier,
 ) {
     val c = signumColors
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         options.forEach { (id, label, count) ->
             val active = id == selected
             val shape = RoundedCornerShape(50)
             Row(
                 Modifier
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = 34.dp)
                     .clip(shape)
                     .background(if (active) c.brand.copy(alpha = 0.16f) else c.inset)
                     .border(1.dp, if (active) c.brand.copy(alpha = 0.45f) else c.border, shape)
-                    .clickable { onSelect(id) }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .selectable(selected = active, role = Role.Tab) {
+                        if (!active) {
+                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            onSelect(id)
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (active) {
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
                 Text(
                     label,
                     color = if (active) c.brandSoft else c.muted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                 )
                 if (count != null && count > 0) {
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         count.toString(),
                         color = if (active) c.brandSoft else c.muted,
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                     )
                 }
@@ -376,10 +470,11 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, trailing: (@Compos
         Text(
             text,
             color = signumColors.text,
-            fontSize = 15.sp,
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.2).sp,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() },
         )
         trailing?.invoke(this)
     }
@@ -394,16 +489,18 @@ fun SectionHeader(text: String, modifier: Modifier = Modifier, trailing: (@Compo
     Row(
         modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, start = 4.dp),
+            .padding(top = 8.dp, start = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text.uppercase(),
             color = c.muted,
-            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.9.sp,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() },
         )
         trailing?.invoke(this)
     }
@@ -422,37 +519,78 @@ fun SignumField(
     leading: @Composable (() -> Unit)? = null,
     label: String? = null,
     enabled: Boolean = true,
+    actions: KeyboardActions = KeyboardActions.Default,
+    isError: Boolean = false,
 ) {
     val c = signumColors
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth(),
-        placeholder = { Text(placeholder, color = c.muted) },
+        placeholder = { Text(placeholder, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         label = label?.let { { Text(it) } },
         singleLine = singleLine,
         enabled = enabled,
+        isError = isError,
         visualTransformation = visual,
         keyboardOptions = keyboard,
+        keyboardActions = actions,
         trailingIcon = trailing,
         leadingIcon = leading,
-        shape = RoundedCornerShape(12.dp),
+        shape = ControlShape,
+        textStyle = MaterialTheme.typography.bodyLarge,
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = c.text,
             unfocusedTextColor = c.text,
             disabledTextColor = c.muted,
-            focusedBorderColor = c.brand.copy(0.7f),
+            focusedBorderColor = c.brand.copy(0.8f),
             unfocusedBorderColor = c.border,
             disabledBorderColor = c.border,
+            errorBorderColor = c.danger,
             cursorColor = c.brand,
             focusedLabelColor = c.brandSoft,
             unfocusedLabelColor = c.muted,
-            focusedLeadingIconColor = c.muted,
+            focusedLeadingIconColor = c.brandSoft,
             unfocusedLeadingIconColor = c.muted,
+            focusedTrailingIconColor = c.muted,
+            unfocusedTrailingIconColor = c.muted,
             focusedContainerColor = c.inset,
             unfocusedContainerColor = c.inset,
             disabledContainerColor = c.inset,
+            errorContainerColor = c.inset,
         ),
+    )
+}
+
+/**
+ * Поле поиска: значок лупы, крестик очистки и «Найти» на клавиатуре, которое
+ * просто прячет её — результаты и так обновляются на ходу.
+ */
+@Composable
+fun SearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    val focus = LocalFocusManager.current
+    SignumField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        placeholder = placeholder,
+        keyboard = KeyboardOptions(imeAction = ImeAction.Search),
+        actions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        leading = { Icon(Icons.Outlined.Search, contentDescription = null) },
+        trailing = if (value.isNotEmpty()) {
+            {
+                IconButton(onClick = { onValueChange("") }) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Очистить поиск")
+                }
+            }
+        } else {
+            null
+        },
     )
 }
 
@@ -466,15 +604,15 @@ fun PromoBanner(title: String, text: String, amber: Boolean = false, action: @Co
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(CardShape)
             .background(brush)
             .padding(18.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f, fill = false).fillMaxWidth()) {
-                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
-                Text(text, color = Color.White.copy(0.82f), fontSize = 12.sp, lineHeight = 17.sp)
+                Text(text, color = Color.White.copy(0.86f), style = MaterialTheme.typography.bodySmall)
             }
             action?.invoke()
         }
@@ -517,15 +655,15 @@ fun Notice(
             .padding(14.dp),
     ) {
         Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = c.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 19.sp)
+            Text(title, color = c.text, style = MaterialTheme.typography.titleSmall)
             if (text.isNotBlank()) {
-                Spacer(Modifier.height(3.dp))
-                Text(text, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(text, color = c.muted, style = MaterialTheme.typography.bodySmall)
             }
             if (action != null) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 action()
             }
         }
@@ -547,30 +685,35 @@ fun EmptyState(
     val c = signumColors
     Panel(modifier) {
         Column(
-            Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 Modifier
-                    .size(56.dp)
+                    .size(64.dp)
                     .clip(CircleShape)
                     .background(c.brand.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(26.dp))
+                Icon(icon, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(28.dp))
             }
-            Spacer(Modifier.height(12.dp))
-            Text(title, color = c.text, fontWeight = FontWeight.Bold, fontSize = 16.sp, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(16.dp))
+            Text(
+                title,
+                color = c.text,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(8.dp))
             Text(
                 text,
                 color = c.muted,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
             )
             if (action != null) {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 action()
             }
         }
@@ -578,8 +721,10 @@ fun EmptyState(
 }
 
 /**
- * Серый прямоугольник-заглушка, мягко «дышит», пока грузятся данные.
- * При reduceMotion не анимируется — просто стоит ровным цветом.
+ * Заглушка, пока грузятся данные: по серому блоку проходит мягкий блик.
+ *
+ * Анимируемое значение читается только в drawBehind — блик двигается без
+ * перекомпоновки и без пересчёта раскладки. При reduceMotion блик не бежит.
  */
 @Composable
 fun SkeletonBlock(
@@ -589,24 +734,40 @@ fun SkeletonBlock(
     reduceMotion: Boolean = false,
 ) {
     val c = signumColors
-    val alpha = if (reduceMotion) {
-        0.8f
-    } else {
-        val transition = rememberInfiniteTransition(label = "skeleton")
-        val a by transition.animateFloat(
-            initialValue = 0.45f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse),
-            label = "skeleton-alpha",
+    val base = c.track
+    val highlight = if (c.isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.55f)
+    if (reduceMotion) {
+        Box(
+            modifier
+                .height(height)
+                .clip(RoundedCornerShape(corner))
+                .background(base),
         )
-        a
+        return
     }
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
+        label = "skeleton-shimmer",
+    )
     Box(
         modifier
             .height(height)
-            .graphicsLayer { this.alpha = alpha }
             .clip(RoundedCornerShape(corner))
-            .background(c.track),
+            .drawBehind {
+                drawRoundRect(base, cornerRadius = CornerRadius(corner.toPx()))
+                val band = size.width * 0.6f
+                val x = -band + (size.width + band * 2) * progress
+                drawRect(
+                    Brush.linearGradient(
+                        listOf(Color.Transparent, highlight, Color.Transparent),
+                        start = Offset(x - band / 2, 0f),
+                        end = Offset(x + band / 2, size.height),
+                    ),
+                )
+            },
     )
 }
 
@@ -633,45 +794,59 @@ fun StatusChip(text: String, color: Color, modifier: Modifier = Modifier) {
         modifier
             .clip(RoundedCornerShape(50))
             .background(color.copy(alpha = 0.14f))
-            .padding(horizontal = 9.dp, vertical = 3.dp),
+            .padding(horizontal = 10.dp, vertical = 3.dp),
     ) {
-        Text(text, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(text, color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1)
     }
 }
 
-/** Плавная полоса прогресса со скруглёнными концами. */
+/**
+ * Плавная полоса прогресса со скруглёнными концами.
+ *
+ * Заполнение рисуется в drawBehind: раньше ширина внутреннего блока менялась
+ * через fillMaxWidth(animated), и каждый кадр анимации перекладывал раскладку.
+ */
 @Composable
 fun ProgressBar(progress: Float, modifier: Modifier = Modifier, color: Color? = null) {
     val c = signumColors
     val animated by animateFloatAsState(progress.coerceIn(0f, 1f), tween(300), label = "progress")
+    val brush = color?.let { androidx.compose.ui.graphics.SolidColor(it) } ?: c.brandBrush
+    val track = c.track
     Box(
         modifier
             .fillMaxWidth()
             .height(6.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(c.track),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth(animated)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(3.dp))
-                .background(color?.let { Brush.linearGradient(listOf(it, it)) } ?: c.brandBrush),
-        )
-    }
+            .semantics(mergeDescendants = true) {
+                progressBarRangeInfo = ProgressBarRangeInfo(progress.coerceIn(0f, 1f), 0f..1f)
+            }
+            .drawBehind {
+                val r = CornerRadius(size.height / 2)
+                drawRoundRect(track, cornerRadius = r)
+                val w = size.width * animated
+                if (w > 0f) {
+                    drawRoundRect(brush, size = size.copy(width = w), cornerRadius = r)
+                }
+            },
+    )
 }
 
 /** Строка «название — значение» для сведений об устройстве и файле. */
 @Composable
 fun InfoRow(label: String, value: String, modifier: Modifier = Modifier) {
     val c = signumColors
-    Row(modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = c.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = c.muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
         Text(
             value,
             color = c.text,
-            fontSize = 13.sp,
+            style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -681,7 +856,13 @@ fun InfoRow(label: String, value: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** Переключатель с подписью и необязательным пояснением. */
+/**
+ * Переключатель с подписью и необязательным пояснением.
+ *
+ * Вся строка — один переключатель (toggleable с ролью Switch), а сам Switch
+ * не принимает нажатий: раньше и строка, и Switch были отдельными целями, и
+ * TalkBack озвучивал одну настройку дважды.
+ */
 @Composable
 fun ToggleRow(
     label: String,
@@ -691,29 +872,35 @@ fun ToggleRow(
     onChange: (Boolean) -> Unit,
 ) {
     val c = signumColors
+    val haptic = LocalHapticFeedback.current
     Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled) { onChange(!checked) }
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch) {
+                haptic.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                onChange(it)
+            }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = if (enabled) c.text else c.muted, fontSize = 14.sp)
+            Text(label, color = if (enabled) c.text else c.muted, style = MaterialTheme.typography.bodyLarge)
             if (!hint.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
-                Text(hint, color = c.muted, fontSize = 12.sp, lineHeight = 16.sp)
+                Text(hint, color = c.muted, style = MaterialTheme.typography.bodySmall)
             }
         }
         Spacer(Modifier.width(12.dp))
         Switch(
             checked = checked,
-            onCheckedChange = onChange,
+            onCheckedChange = null,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedTrackColor = Brand500,
-                checkedThumbColor = Color.White,
+                checkedTrackColor = c.brand,
+                checkedThumbColor = c.onBrand,
+                checkedBorderColor = c.brand,
                 uncheckedTrackColor = c.track,
                 uncheckedBorderColor = c.border,
                 uncheckedThumbColor = c.muted,
@@ -748,7 +935,7 @@ fun CheckBox(checked: Boolean, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         if (checked) {
-            Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+            Icon(Icons.Filled.Check, contentDescription = null, tint = c.onBrand, modifier = Modifier.size(15.dp))
         }
     }
 }
@@ -766,35 +953,61 @@ fun SelectField(
     hint: String? = null,
 ) {
     val c = signumColors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = ControlShape
     Row(
         modifier
             .fillMaxWidth()
+            .heightIn(min = 52.dp)
             .clip(shape)
             .background(c.inset)
             .border(1.dp, c.border, shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+            .clickable(enabled = enabled, role = Role.DropdownList, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             value.ifBlank { placeholder },
             color = if (value.isBlank() || !enabled) c.muted else c.text,
-            fontSize = 14.sp,
+            style = MaterialTheme.typography.bodyLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         if (!hint.isNullOrBlank()) {
-            Text(hint, color = c.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+            Text(hint, color = c.muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 8.dp))
         }
         Icon(
             Icons.Filled.ExpandMore,
             contentDescription = null,
             tint = c.muted,
-            modifier = Modifier.padding(start = 8.dp).size(18.dp),
+            modifier = Modifier.padding(start = 8.dp).size(20.dp),
         )
     }
+}
+
+/**
+ * Поверхность модального окна: один фон, рамка и радиус для всех окон.
+ * Цвета берутся из темы — окно светлое в светлой теме и тёмное в тёмной.
+ */
+@Composable
+fun DialogSurface(
+    modifier: Modifier = Modifier,
+    scroll: Boolean = false,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val c = signumColors
+    val shape = RoundedCornerShape(28.dp)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .shadow(if (c.isDark) 16.dp else 10.dp, shape, ambientColor = Color.Black.copy(0.3f), spotColor = Color.Black.copy(0.3f))
+            .clip(shape)
+            .background(c.dialog)
+            .border(1.dp, c.border, shape)
+            .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            .padding(20.dp),
+        content = content,
+    )
 }
 
 @Composable
@@ -810,63 +1023,63 @@ fun PickerDialog(
     var query by remember { mutableStateOf("") }
     val filtered = remember(query, options) {
         val q = query.trim()
-        if (q.isBlank()) options
-        else options.filter {
+        val base = options.distinctBy { it.value }
+        if (q.isBlank()) base
+        else base.filter {
             it.label.contains(q, ignoreCase = true) || it.hint?.contains(q, ignoreCase = true) == true
         }
     }
     Dialog(onDismissRequest = onDismiss) {
-        val shape = RoundedCornerShape(24.dp)
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 540.dp)
-                .clip(shape)
-                .background(c.surfaceStrong)
-                .border(1.dp, c.border, shape)
-                .padding(18.dp),
-        ) {
-            Text(title, color = c.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        DialogSurface(Modifier.heightIn(max = 560.dp)) {
+            Text(
+                title,
+                color = c.text,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() },
+            )
             if (options.size > 8) {
-                Spacer(Modifier.height(10.dp))
-                SignumField(query, { query = it }, placeholder = searchPlaceholder)
+                Spacer(Modifier.height(12.dp))
+                SearchField(query, { query = it }, placeholder = searchPlaceholder)
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             LazyColumn(
-                Modifier.weight(1f, fill = false),
+                Modifier
+                    .weight(1f, fill = false)
+                    .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (filtered.isEmpty()) {
-                    item {
+                    item(key = "empty") {
                         Text(
                             "Ничего не найдено",
                             color = c.muted,
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(vertical = 12.dp),
                         )
                     }
                 }
-                items(filtered.distinctBy { it.value }, key = { it.value }) { option ->
+                items(filtered, key = { it.value }) { option ->
                     val isSelected = option.value == selected
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (isSelected) c.brand.copy(0.14f) else Color.Transparent)
-                            .clickable { onPick(option.value) }
-                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                            .selectable(selected = isSelected, role = Role.RadioButton) { onPick(option.value) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 option.label,
                                 color = if (isSelected) c.brandSoft else c.text,
-                                fontSize = 14.sp,
+                                style = MaterialTheme.typography.bodyLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (!option.hint.isNullOrBlank()) {
-                                Text(option.hint, color = c.muted, fontSize = 11.sp)
+                                Text(option.hint, color = c.muted, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         if (isSelected) {
@@ -874,13 +1087,13 @@ fun PickerDialog(
                                 Icons.Filled.Check,
                                 contentDescription = null,
                                 tint = c.brandSoft,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             SecondaryButton("Закрыть", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
         }
     }
@@ -900,19 +1113,16 @@ fun ConfirmDialog(
 ) {
     val c = signumColors
     Dialog(onDismissRequest = onDismiss) {
-        val shape = RoundedCornerShape(24.dp)
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(c.surfaceStrong)
-                .border(1.dp, c.border, shape)
-                .padding(20.dp),
-        ) {
-            Text(title, color = c.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        DialogSurface {
+            Text(
+                title,
+                color = c.text,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() },
+            )
             Spacer(Modifier.height(8.dp))
-            Text(text, color = c.muted, fontSize = 13.sp, lineHeight = 18.sp)
-            Spacer(Modifier.height(18.dp))
+            Text(text, color = c.muted, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(20.dp))
             if (danger) {
                 DangerButton(confirm, onClick = onConfirm, modifier = Modifier.fillMaxWidth())
             } else {
@@ -924,21 +1134,33 @@ fun ConfirmDialog(
     }
 }
 
+/**
+ * Строка статуса под формой. Объявляется TalkBack сама (live region): иначе
+ * незрячий человек не узнавал, что вход не удался или код неверный.
+ */
 @Composable
 fun StatusLine(text: String, error: Boolean = false) {
     if (text.isBlank()) return
     val c = signumColors
-    val shape = RoundedCornerShape(12.dp)
-    Box(
+    val shape = ControlShape
+    Row(
         Modifier
             .padding(top = 8.dp)
             .fillMaxWidth()
             .clip(shape)
             .background(if (error) c.danger.copy(alpha = 0.1f) else c.inset)
             .border(1.dp, if (error) c.danger.copy(alpha = 0.35f) else c.border, shape)
+            .semantics {
+                liveRegion = if (error) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            }
             .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Text(text, color = if (error) c.danger else c.muted, fontSize = 13.sp, lineHeight = 18.sp)
+        if (error) {
+            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = c.danger, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(text, color = if (error) c.danger else c.muted, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -952,8 +1174,16 @@ fun StatusLine(text: String, error: Boolean = false) {
 fun rememberCopyText(): (String) -> Unit {
     val clipboard = androidx.compose.ui.platform.LocalClipboard.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    return remember(clipboard, scope) {
+    val haptic = LocalHapticFeedback.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return remember(clipboard, scope, haptic, context) {
         { text: String ->
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            // С Android 13 система сама показывает, что скопировано; на старых
+            // версиях без подсказки было непонятно, сработало ли нажатие.
+            if (android.os.Build.VERSION.SDK_INT < 33) {
+                android.widget.Toast.makeText(context, "Скопировано", android.widget.Toast.LENGTH_SHORT).show()
+            }
             scope.launch {
                 runCatching {
                     clipboard.setClipEntry(
@@ -984,7 +1214,7 @@ fun NavRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
+            .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 8.dp),
@@ -992,8 +1222,8 @@ fun NavRow(
     ) {
         Box(
             Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(11.dp))
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(c.brand.copy(alpha = 0.12f)),
             contentAlignment = Alignment.Center,
         ) {
@@ -1001,14 +1231,14 @@ fun NavRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = c.text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
-                Text(subtitle, color = c.muted, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = c.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.width(8.dp))
-        Icon(trailingIcon, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
+        Icon(trailingIcon, contentDescription = null, tint = c.muted, modifier = Modifier.size(20.dp))
     }
 }
 

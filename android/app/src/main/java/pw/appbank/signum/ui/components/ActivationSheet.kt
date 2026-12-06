@@ -87,7 +87,7 @@ fun ActivationSheet(
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(c.surfaceStrong)
+                .background(c.dialog)
                 .border(1.dp, c.border, shape)
                 .verticalScroll(rememberScrollState())
                 .padding(18.dp),
@@ -182,7 +182,7 @@ private fun QrBlock(entry: ActivationItemView, now: Long) {
             }
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                StatusChip(if (entry.inApp) "В приложении" else "Камера iPhone", if (entry.inApp) Color(0xFFA78BFA) else Color(0xFF38BDF8))
+                StatusChip(if (entry.inApp) "В приложении" else "Камера iPhone", if (entry.inApp) c.violet else c.info)
                 if (ttlLeft != null) {
                     StatusChip(
                         if (expired) "истёк" else "ещё ${formatTtl(ttlLeft)}",
