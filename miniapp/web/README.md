@@ -301,6 +301,22 @@ contentSafeAreaInset` Telegram и `env(safe-area-inset-*)`), `--vh-stable`
 * `springs` (`lib/motion.ts`): `press, snappy, liquid, gentle, bouncy, sheet, page, layout`.
   `prefers-reduced-motion` уважается везде (`MotionConfig reducedMotion="user"` + CSS).
 
+## Производительность (правила)
+
+* **backdrop-filter — только у «парящего» стекла**: `.glass--chrome` (таб-бар, компактная шапка)
+  и `.glass--float` (`<Glass float>`: шиты, тосты, плашка «Демо»). Карточки, списки, чипы, поля и
+  стеклянные кнопки лежат на неподвижном градиентном фоне — им хватает полупрозрачной заливки.
+* **Фон `JuicyBackground` неподвижен.** Любая анимация под стеклом заставляет пересчитывать
+  размытие каждый кадр (было ~100 % GPU в простое).
+* **Профиль** (`src/lib/performance.ts`): `<html data-performance="full|lite">`, для самых слабых
+  ещё `data-tier="low"` (Telegram Android `LOW` в User-Agent, ≤2 ядер/ГБ, экономия трафика) —
+  стекло без blur, фон без пятен. `useRenderProfile().lite` — без «лесенок» и layout-анимаций.
+* **motion — через `LazyMotion`**: в коде импорт `m as motion` (strict-режим ругнётся на `motion.`),
+  полный набор возможностей — ленивый чанк `src/lib/motionFeatures.ts`.
+* **Скелетоны — той же высоты, что контент** (проверяется по CLS), каталог кэшируется
+  (`features/buyer/lib.ts`) — «Назад» рисует его сразу и возвращает прокрутку.
+* Свёрнутый мини-апп (`deactivated`) ставит CSS-анимации на паузу (`data-active="false"`).
+
 ## Тексты
 
 Коротко и по-человечески (см. контракт): «Выберите продавца», «Оплатить 149 ₽», «Код придёт
