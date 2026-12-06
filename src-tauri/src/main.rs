@@ -1719,8 +1719,47 @@ fn copy_file_if_exists(src: &Path, dst: &Path) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::copy(src, dst).map_err(|e| e.to_string())?;
-    Ok(())
+    // Сначала во временный файл рядом, затем переименование: оборванное
+    // копирование (нет места, антивирус, закрытие приложения) раньше
+    // оставляло полфайла `account`/`cookies` — и сессия считалась испорченной.
+    let tmp = sibling_temp_path(dst);
+    if let Err(error) = fs::copy(src, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.to_string());
+    }
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// `<имя>.signum-tmp` в той же папке: rename в пределах папки атомарен.
+fn sibling_temp_path(dst: &Path) -> PathBuf {
+    let mut name = dst.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".signum-tmp");
+    dst.with_file_name(name)
+}
+
+#[cfg(test)]
+mod atomic_copy_tests {
+    use super::*;
+
+    #[test]
+    fn copy_replaces_target_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("signum-copy-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src");
+        let dst = dir.join("sub").join("cookies");
+        fs::write(&src, b"new").unwrap();
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(&dst, b"old").unwrap();
+        copy_file_if_exists(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+        assert!(!sibling_temp_path(&dst).exists());
+        assert!(copy_file_if_exists(&dir.join("missing"), &dst).is_ok());
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 fn backup_ipatool_session_for_account(app: &AppHandle, email: &str) -> Result<(), String> {
@@ -11313,8 +11352,11 @@ fn ipatool_cookie_file_is_corrupt(path: &Path) -> bool {
     if cpp_engine_owns_ipatool_store() {
         return false;
     }
+    // Сам libcurl-jar «ремонтировать» нельзя ни при каком раскладе: это
+    // рабочая сессия v5, а не мусор. Перед Go-движком его откладывает
+    // swap_cookie_jars_for_engine, а не эта чистка.
     fs::read(path)
-        .map(|raw| ipatool_cookie_bytes_are_corrupt(&raw))
+        .map(|raw| !ipatool_cookie_bytes_are_libcurl(&raw) && ipatool_cookie_bytes_are_corrupt(&raw))
         .unwrap_or(false)
 }
 
@@ -12938,7 +12980,9 @@ fn swap_cookie_jars_for_engine(dir: &Path, cpp: bool) -> Option<&'static str> {
     let go_bak = dir.join(GO_JAR_BACKUP);
     let park = |from: &Path, to: &Path| {
         let _ = fs::remove_file(to);
-        if fs::rename(from, to).is_err() {
+        // Переименовать не вышло (файл занят на Windows) — копируем; jar
+        // удаляем только когда копия точно легла, иначе терялась сессия.
+        if fs::rename(from, to).is_err() && fs::copy(from, to).is_ok() {
             let _ = fs::remove_file(from);
         }
     };
@@ -14056,7 +14100,15 @@ async fn resolve_session_state(
     email: &str,
     is_active: bool,
 ) -> (bool, SessionState, Option<String>) {
-    if is_active {
+    // Проверка активной сессии трогает ~/.ipatool: чистит cookies, может
+    // вернуть файлы из резервной копии и запускает `auth info`. Делать это,
+    // пока движок качает или покупает (он держит ipatool_lock), значит
+    // переложить файлы из-под работающего процесса. Занято — значит сессией
+    // прямо сейчас пользуются: отвечаем «сохранена», не трогая файлы.
+    let state = app.state::<AppState>();
+    let lock = Arc::clone(&state.ipatool_lock);
+    let guard = if is_active { lock.try_lock().ok() } else { None };
+    if is_active && guard.is_some() {
         sanitize_ipatool_session_files();
     }
     let saved =
@@ -14068,7 +14120,7 @@ async fn resolve_session_state(
             Some("Сессия каталога не сохранена. Войдите в Apple ID снова.".into()),
         );
     }
-    if !is_active {
+    if !is_active || guard.is_none() {
         return (true, SessionState::Saved, None);
     }
     let tools = match resolve_tool_paths(app) {
@@ -16292,8 +16344,13 @@ pub(crate) fn apply_ipatool_child_env(
     // Every ipatool spawn (login, auth info, download, purchase, list-versions,
     // kbsync, the PTY login) passes here: give the engine its own cookie jar
     // before the Go/cpp heuristics in sanitize look at it.
-    move_libcurl_jar_aside_for(program);
-    sanitize_ipatool_cookies();
+    // Только перед самим движком: ideviceinstaller, zsign и прочие помощники
+    // к ~/.ipatool не прикасаются, а чистка во время чужой загрузки — лишний
+    // шанс поймать файлы сессии посреди записи.
+    if is_ipatool_engine_binary(program) {
+        move_libcurl_jar_aside_for(program);
+        sanitize_ipatool_cookies();
+    }
     // macOS GUI apps: inject Homebrew/system bins so idevice* resolve.
     ensure_unix_tool_path_env(command);
     // Force a consistent home for ipatool-cpp. On Windows HOME is often unset;
