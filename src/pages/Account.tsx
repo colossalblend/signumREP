@@ -1385,6 +1385,45 @@ export default function Account() {
       )}
 
       {                                }
+      {/* Обучение: как выбрать Apple ID, когда их несколько. Демо-строки,
+          настоящие аккаунты не трогаем (клики перехватывает оверлей). */}
+      {tourDemo && (
+        <section data-tour="account-switch" className="panel mt-5 p-6" aria-hidden>
+          <div className="mb-3 text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Несколько Apple ID
+          </div>
+          <div className="space-y-2">
+            {[
+              { email: TOUR_EMAIL, active: true },
+              { email: "family@icloud.com", active: false },
+            ].map(account => (
+              <div
+                key={account.email}
+                className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-black/15 px-3.5 py-3"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <UserRound size={16} className={account.active ? "text-emerald-300" : "text-slate-500"} />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-slate-200">{account.email}</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {account.active ? "Активный — установки и история идут с него" : "Сохранён, вход без пароля"}
+                    </div>
+                  </div>
+                </div>
+                {account.active ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    <CheckCircle2 size={11} />
+                    Активный
+                  </span>
+                ) : (
+                  <span className="btn-secondary shrink-0 px-2.5 py-1.5 text-[11px]">Сделать активным</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {(hasAccountProfile || tourDemo) && (
         <section data-tour="account-country" className="panel mt-5 overflow-hidden p-0">
           <div className="border-b border-violet-400/10 bg-gradient-to-br from-violet-500/[0.14] via-violet-500/[0.04] to-transparent px-6 py-5">
