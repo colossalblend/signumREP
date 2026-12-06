@@ -1332,7 +1332,7 @@ fn pinned_renewal_options(
 }
 
 /// Signed apps whose profile is about to die, newest signature first.
-#[tauri::command]
+#[tauri::command(async)]
 fn list_signed_apps(app: AppHandle) -> Result<Vec<SignedAppRecord>, String> {
     let mut apps = load_cache(&app).signed_apps;
     apps.sort_by_key(|item| std::cmp::Reverse(item.signed_at));
@@ -7426,15 +7426,50 @@ async fn resolve_app_store_versions_labels(
         return Err("Не указан корректный идентификатор App Store".into());
     }
     let expected = active_account_email(&app).ok_or_else(|| "Войдите в Apple ID".to_string())?;
-    let mut labels = HashMap::new();
-    for id in input.external_version_ids.into_iter().take(MIN_IOS_PAGE) {
+    let ids: Vec<String> = input
+        .external_version_ids
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .take(MIN_IOS_PAGE)
+        .collect();
+    let usable = |id: &str, label: &str| {
+        label != id
+            && !label.trim().is_empty()
+            && !(label.chars().all(|c| c.is_ascii_digit()) && label.len() >= 8)
+    };
+    let mut labels: HashMap<String, String> = apple_store::cached_version_labels(&adam_id, &ids)
+        .into_iter()
+        .filter(|(id, label)| usable(id, label))
+        .collect();
+    if !labels.is_empty() {
+        let _ = on_update.send(labels.clone());
+    }
+    // Сначала весь остаток страницы — одним параллельным пакетом через
+    // собственный Store-клиент (до VERSION_LABEL_CONCURRENCY запросов разом,
+    // сессия клонируется). Раньше каждая сборка шла отдельно и по очереди.
+    let anisette = resolve_store_sap_helper(&app);
+    let pending: Vec<String> = ids.iter().filter(|id| !labels.contains_key(*id)).cloned().collect();
+    if !pending.is_empty() && apple_store::helper_available(anisette.as_deref()) {
+        let native = apple_store::version_displays(anisette.as_deref(), &expected, &adam_id, &pending).await;
+        let fresh: HashMap<String, String> = native
+            .into_iter()
+            .filter(|(id, label)| usable(id, label))
+            .collect();
+        if !fresh.is_empty() {
+            let _ = on_update.send(fresh.clone());
+            labels.extend(fresh);
+        }
+    }
+    // Остаток — через ipatool. Здесь строго по одной: движки делят одну
+    // cookie-банку, параллельные записи портят сессию.
+    for id in ids.into_iter().filter(|id| !labels.contains_key(id)).collect::<Vec<_>>() {
         let state = app.state::<AppState>();
         let _guard = state.ipatool_lock.lock().await;
         let actual = ensure_active_ipatool_session(&app).await?;
         if actual != expected { return Err("Apple ID изменился. Откройте приложение заново.".into()); }
-        let rows = label_version_page(&app, &adam_id, &VersionPickerList::default(), vec![id.clone()], true).await;
-        if let Some(row) = rows.first().filter(|row| row.version != id) {
-            let label = row.version.clone();
+        let found = ipatool_version_labels(&app, &adam_id, std::slice::from_ref(&id)).await;
+        if let Some(label) = found.get(&id).filter(|label| usable(&id, label)).cloned() {
             labels.insert(id.clone(), label.clone());
             let _ = on_update.send(HashMap::from([(id, label)]));
         }
@@ -7469,6 +7504,37 @@ async fn resolve_app_store_versions_ios(
     let mut known = apple_store::cached_version_min_ios(&adam_id, &ids);
     known.retain(|_, value| valid_min_ios(value));
     if !known.is_empty() { let _ = on_update.send(known.clone()); }
+    // Параллельный проход: собственный Store-клиент отвечает на всю страницу
+    // разом (до MIN_IOS_CONCURRENCY запросов одновременно), каждый результат
+    // сразу уходит в окно. ipatool остаётся запасным и идёт по одной сборке —
+    // параллельно ему нельзя из-за общей cookie-банки.
+    let pending: Vec<String> = ids.iter().filter(|ext| !known.contains_key(*ext)).cloned().collect();
+    if !pending.is_empty() {
+        {
+            let state = app.state::<AppState>();
+            let _guard = state.ipatool_lock.lock().await;
+            if !apple_store::load_session(&expected).is_some_and(|session| session.is_ready()) {
+                if let Ok(IpatoolKeychain::Passphrase(passphrase)) = resolve_ipatool_keychain(&app) {
+                    apple_store::load_ipatool_session(&expected, &passphrase);
+                }
+            }
+        }
+        let helper = resolve_store_sap_helper(&app);
+        let channel = on_update.clone();
+        let batch = apple_store::version_min_ios_batch(
+            helper.as_deref(),
+            &expected,
+            &adam_id,
+            &pending,
+            move |ext: &str, value: &str| {
+                if valid_min_ios(value) {
+                    let _ = channel.send(HashMap::from([(ext.to_string(), value.to_string())]));
+                }
+            },
+        )
+        .await;
+        known.extend(batch.into_iter().filter(|(_, value)| valid_min_ios(value)));
+    }
     for ext in ids {
         if known.contains_key(&ext) { continue; }
         let state = app.state::<AppState>();
@@ -11943,6 +12009,7 @@ fn strip_internal_error_markers(text: &str) -> String {
         "SIGNUM_LOGIN_OPAQUE:",
         "SIGNUM_APPLE_UNAVAILABLE:",
         "SIGNUM_BAD_CREDENTIALS:",
+        TLS_PIN_MARKER,
     ] {
         while let Some(pos) = out.find(marker) {
             let end = pos + marker.len();
@@ -11951,6 +12018,108 @@ fn strip_internal_error_markers(text: &str) -> String {
         }
     }
     out
+}
+
+/// Маркер ошибки TLS-проверки сертификата Apple (закрепление сертификатов в
+/// движке v5 1.3.7 или перехват HTTPS антивирусом). По нему вход один раз
+/// повторяется с IPATOOL_NO_PIN=1; пользователю маркер не показывается.
+const TLS_PIN_MARKER: &str = "SIGNUM_TLS_PIN:";
+
+/// Движок запускается с IPATOOL_NO_PIN=1 (системное хранилище сертификатов
+/// вместо встроенного набора Apple CA). Включается один раз за запуск Signum,
+/// когда вход упал на проверке сертификата: антивирус, перехватывающий HTTPS,
+/// никуда не денется и для скачиваний, поэтому флаг остаётся до выхода.
+static ENGINE_NO_PIN: AtomicBool = AtomicBool::new(false);
+
+/// Вход прошёл только без закрепления — показать подсказку про антивирус.
+static TLS_INSPECTION_DETECTED: AtomicBool = AtomicBool::new(false);
+
+/// Повторять ли вход с IPATOOL_NO_PIN=1: только движок v5 (cpp) понимает эту
+/// переменную, только при ошибке проверки сертификата и только один раз.
+fn should_retry_without_pin(result: &Result<(), String>, cpp_engine: bool, no_pin_already: bool) -> bool {
+    cpp_engine
+        && !no_pin_already
+        && matches!(result, Err(error) if error.starts_with(TLS_PIN_MARKER))
+}
+
+/// libcurl/Schannel/Go: соединение с Apple оборвалось на проверке сертификата.
+/// «SSL connect error» (обрыв рукопожатия) — отдельно, см. is_tls_handshake_failure.
+fn is_tls_verification_failure(lowered: &str) -> bool {
+    [
+        "ssl peer certificate",
+        "peer certificate cannot be authenticated",
+        "problem with the ssl ca cert",
+        "ssl certificate problem",
+        "certificate verify failed",
+        "unable to get local issuer certificate",
+        "self signed certificate in certificate chain",
+        "self-signed certificate in certificate chain",
+        "sec_e_untrusted_root",
+        "certificate signed by unknown authority",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker))
+}
+
+/// Рукопожатие TLS оборвалось. Бывает и от сети, и от антивируса, который
+/// рвёт соединение с «чужим» сертификатом (Schannel), — повтор без
+/// закрепления стоит одной попытки.
+fn is_tls_handshake_failure(lowered: &str) -> bool {
+    lowered.contains("ssl connect error")
+}
+
+fn tls_inspection_message() -> &'static str {
+    "Не удалось установить защищённое соединение с Apple: сертификат сервера не прошёл проверку. \
+     Обычно так бывает, когда антивирус (Kaspersky, ESET, Avast и т. п.) или корпоративный прокси \
+     проверяет HTTPS-трафик. Добавьте Signum в исключения проверки защищённых соединений \
+     (или временно отключите её) и повторите вход."
+}
+
+/// Подсказка после входа, который прошёл только со снятым закреплением.
+const TLS_INSPECTION_HINT: &str = "Похоже, антивирус или прокси проверяет HTTPS-трафик: \
+     вход выполнен в режиме совместимости. Если загрузки будут обрываться, добавьте Signum \
+     в исключения проверки защищённых соединений антивируса.";
+
+#[cfg(test)]
+mod tls_pin_tests {
+    use super::*;
+
+    #[test]
+    fn curl_and_schannel_certificate_errors_are_tls_failures() {
+        for raw in [
+            "Login error: HTTP request failed: SSL peer certificate or SSH remote key was not OK",
+            "HTTP request failed: Problem with the SSL CA cert (path? access rights?)",
+            "x509: certificate signed by unknown authority",
+            "schannel: SEC_E_UNTRUSTED_ROOT (0x80090325)",
+        ] {
+            assert!(is_tls_verification_failure(&raw.to_ascii_lowercase()), "{raw}");
+        }
+        assert!(!is_tls_verification_failure("http request failed: could not connect to server"));
+        assert!(!is_tls_verification_failure("http request failed: ssl connect error"));
+        assert!(is_tls_handshake_failure("http request failed: ssl connect error"));
+        let shown = format_login_error("Login error: HTTP request failed: SSL connect error", "pw");
+        assert!(shown.starts_with(TLS_PIN_MARKER));
+        assert!(!is_tls_verification_failure("your apple id or password was entered incorrectly"));
+    }
+
+    #[test]
+    fn login_error_carries_marker_and_antivirus_hint() {
+        let text = format_login_error("HTTP request failed: SSL peer certificate or SSH remote key was not OK", "pw");
+        assert!(text.starts_with(TLS_PIN_MARKER));
+        let shown = strip_internal_error_markers(&text);
+        assert!(!shown.contains(TLS_PIN_MARKER));
+        assert!(shown.contains("антивирус"));
+    }
+
+    #[test]
+    fn no_pin_retry_only_once_and_only_for_cpp() {
+        let tls: Result<(), String> = Err(format!("{TLS_PIN_MARKER} x"));
+        assert!(should_retry_without_pin(&tls, true, false));
+        assert!(!should_retry_without_pin(&tls, true, true));
+        assert!(!should_retry_without_pin(&tls, false, false));
+        assert!(!should_retry_without_pin(&Err("Неверный пароль".into()), true, false));
+        assert!(!should_retry_without_pin(&Ok(()), true, false));
+    }
 }
 
 fn apple_unreachable_message() -> &'static str {
@@ -11989,6 +12158,22 @@ pub(crate) fn format_login_error(output: &str, password: &str) -> String {
     // пароль», и люди меняли пароль, хотя дело было в сети или VPN.
     if is_local_socket_blocked_error(&lowered) {
         return with_technical_detail(local_socket_blocked_message(), &sanitized);
+    }
+    // До «нет сети»: «SSL connect error» там тоже числится, но при входе это
+    // почти всегда подмена сертификата антивирусом — лечится иначе.
+    if is_tls_verification_failure(&lowered) {
+        return format!(
+            "{TLS_PIN_MARKER} {}",
+            with_technical_detail(tls_inspection_message(), &sanitized)
+        );
+    }
+    if is_tls_handshake_failure(&lowered) {
+        let friendly = format!(
+            "{} Если включён антивирус с проверкой HTTPS (Kaspersky, ESET и т. п.) — \
+             добавьте Signum в его исключения.",
+            apple_unreachable_message()
+        );
+        return format!("{TLS_PIN_MARKER} {}", with_technical_detail(&friendly, &sanitized));
     }
     if is_network_unreachable_error(&lowered) {
         return with_technical_detail(apple_unreachable_message(), &sanitized);
@@ -12932,7 +13117,7 @@ async fn login_catalog_with_fallback(
         // «Enter 2FA code», код дописывается в ту же сессию. Второй парольный
         // шаг Apple не получает. None — псевдотерминал недоступен (не Windows,
         // не движок cpp, сессия не дожила) — классическая двухпроцессная схема.
-        let login_result = match pty_login::catalog_login_pty(
+        let mut login_result = match pty_login::catalog_login_pty(
             &tools.ipatool,
             &args,
             password,
@@ -12946,6 +13131,46 @@ async fn login_catalog_with_fallback(
             Some(result) => result,
             None => run_ipatool_login(&tools.ipatool, &args, password).await,
         };
+        // Движок v5 1.3.7 сверяет сертификаты init./auth.itunes.apple.com со
+        // встроенным набором Apple CA. Антивирус с проверкой HTTPS подменяет
+        // их — вход падает, хотя браузер работает. Один повтор с
+        // IPATOOL_NO_PIN=1 (системное хранилище, где корень антивируса есть).
+        if should_retry_without_pin(
+            &login_result,
+            is_cpp_ipatool(&tools.ipatool),
+            ENGINE_NO_PIN.load(Ordering::Relaxed),
+        ) {
+            ENGINE_NO_PIN.store(true, Ordering::Relaxed);
+            ipatool_debug_log(&format!(
+                "login tls verification failed engine={engine}: retry once with IPATOOL_NO_PIN=1"
+            ));
+            auth_stage("catalog-tls-pin", email, "retry-no-pin");
+            login_result = match pty_login::catalog_login_pty(
+            &tools.ipatool,
+            &args,
+            password,
+            email,
+            engine,
+            two_factor_code,
+            resending,
+        )
+        .await
+        {
+            Some(result) => result,
+            None => run_ipatool_login(&tools.ipatool, &args, password).await,
+        };
+            if login_result.is_ok() {
+                TLS_INSPECTION_DETECTED.store(true, Ordering::Relaxed);
+            }
+        }
+        // Сбой TLS не лечится другим движком и сбросом сессии — показываем
+        // настоящую причину сразу, а не «попробуйте позже» после всех попыток.
+        if let Err(error) = &login_result {
+            if error.starts_with(TLS_PIN_MARKER) {
+                auth_stage("catalog-tls-pin", email, "failed");
+                return Err(strip_internal_error_markers(error));
+            }
+        }
         match login_result {
             Ok(()) => {
                 // A fresh login: the owner check below must ask the engine,
@@ -13278,7 +13503,11 @@ async fn login_apple(
                 history_needs_2fa: false,
                 history_ready: false,
                 history_error: None,
-                message: Some("Apple ID добавлен. Восстановление приложений доступно.".into()),
+                message: Some(if TLS_INSPECTION_DETECTED.swap(false, Ordering::Relaxed) {
+                    format!("Apple ID добавлен. Восстановление приложений доступно.\n\n{TLS_INSPECTION_HINT}")
+                } else {
+                    "Apple ID добавлен. Восстановление приложений доступно.".into()
+                }),
                 catalog_error: None,
             })
         }
@@ -14528,7 +14757,7 @@ fn submit_signing_2fa(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn inspect_ipa(path: String) -> ipa_inspect::IpaInspect {
     ipa_inspect::inspect_ipa_file(Path::new(path.trim()))
 }
@@ -15751,6 +15980,9 @@ pub(crate) fn apply_ipatool_child_env(
     // бесполезна. Ключ живёт только в окружении дочернего процесса и никогда
     // не попадает ни в аргументы, ни на диск.
     command.env(SEALED_ASSET_KEY_ENV, sealed_asset_key());
+    if ENGINE_NO_PIN.load(Ordering::Relaxed) {
+        command.env("IPATOOL_NO_PIN", "1");
+    }
     if let Ok(guard) = v6_slot().lock() {
         if let Some(id) = guard.as_ref() {
             command.env("IPATOOL_UA", apple_store::CONFIGURATOR_UA);
@@ -16607,6 +16839,141 @@ async fn purchase_app_only(
     }
 }
 
+/// Лицензии, уже полученные заранее (при открытии окна приложения), по паре
+/// «Apple ID + adamId». Задача установки/скачивания смотрит сюда и не делает
+/// второй `purchase`, а значит не ждёт лишние 5–20 с.
+fn prefetched_licenses() -> &'static StdMutex<HashSet<String>> {
+    static SET: OnceLock<StdMutex<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(|| StdMutex::new(HashSet::new()))
+}
+
+fn prefetched_license_key(email: &str, adam_id: &str) -> String {
+    format!("{}:{}", normalize_account_email(email), adam_id.trim())
+}
+
+fn license_prefetched(email: &str, adam_id: &str) -> bool {
+    prefetched_licenses()
+        .lock()
+        .map(|set| set.contains(&prefetched_license_key(email, adam_id)))
+        .unwrap_or(false)
+}
+
+fn remember_prefetched_license(email: &str, adam_id: &str) {
+    if let Ok(mut set) = prefetched_licenses().lock() {
+        set.insert(prefetched_license_key(email, adam_id));
+    }
+}
+
+/// Цена и bundle id приложения в витрине страны Apple ID (публичный lookup).
+/// `None` — приложение в этой стране не продаётся или ответ не прочитан.
+async fn storefront_price_and_bundle(adam_id: &str, iso2: &str) -> Option<(f64, String)> {
+    let client = itunes_lookup_client().ok()?;
+    let body = client
+        .get("https://itunes.apple.com/lookup")
+        .query(&[("id", adam_id), ("country", iso2), ("entity", "software")])
+        .send()
+        .await
+        .ok()?
+        .json::<JsonValue>()
+        .await
+        .ok()?;
+    let item = body.get("results")?.as_array()?.first()?;
+    let price = item.get("price")?.as_f64()?;
+    let bundle = item
+        .get("bundleId")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some((price, bundle))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LicensePrefetchResult {
+    /// acquired | cached | paid | region | unknown | soft
+    status: String,
+}
+
+/// Получить лицензию бесплатного приложения сразу при открытии его окна —
+/// фоном, пока грузится список версий. Тогда установка/скачивание не ждут шаг
+/// «Привязка к Apple ID», а история версий становится доступна сразу.
+///
+/// Деньги не списываются никогда: покупаем только то, что в витрине страны
+/// Apple ID стоит ровно 0. Если там приложения нет (нужна смена страны) или
+/// цену прочитать не вышло — ничего не делаем, решение остаётся за задачей
+/// установки и подтверждением человека.
+#[tauri::command]
+async fn prefetch_app_license(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    app_store_id: String,
+) -> Result<LicensePrefetchResult, String> {
+    require_auth(&app)?;
+    let adam_id = app_store_id.trim().to_string();
+    let done = |status: &str| -> Result<LicensePrefetchResult, String> {
+        Ok(LicensePrefetchResult { status: status.into() })
+    };
+    if normalized_app_store_id(Some(&adam_id)).is_none() || DEMO_MODE {
+        return done("unknown");
+    }
+    let email = active_account_email(&app).ok_or_else(|| "Войдите в Apple ID".to_string())?;
+    if license_prefetched(&email, &adam_id) {
+        return done("cached");
+    }
+    let Some(iso2) = account_storefront(&app, &email)
+        .await
+        .and_then(|region| storefront_iso2(&region).map(str::to_string))
+    else {
+        return done("unknown");
+    };
+    let Some((price, bundle)) = storefront_price_and_bundle(&adam_id, &iso2).await else {
+        // Не продаётся в стране аккаунта: нужна смена страны, а её без
+        // согласия человека не делаем.
+        return done("region");
+    };
+    if price != 0.0 {
+        return done("paid");
+    }
+    let input = CatalogInstallInput {
+        title: String::new(),
+        bundle_id: bundle,
+        app_store_id: Some(adam_id.clone()),
+        in_store: true,
+        min_ios: None,
+        version: None,
+        external_version_id: None,
+        already_owned: false,
+        temporary_us_region: false,
+        temporary_region: None,
+    };
+    let _guard = state.ipatool_lock.lock().await;
+    if active_account_email(&app).as_deref() != Some(email.as_str()) {
+        return Err("Apple ID изменился. Откройте приложение заново.".into());
+    }
+    if license_prefetched(&email, &adam_id) {
+        return done("cached");
+    }
+    let tools = resolve_tool_paths(&app)?;
+    let keychain = resolve_ipatool_keychain(&app)?;
+    diag_log::note("store", &format!("лицензия заранее: {adam_id}"));
+    match purchase_store_app(&app, &tools, &keychain, &input).await? {
+        None => {
+            remember_prefetched_license(&email, &adam_id);
+            forget_version_list_checks(Some(&adam_id));
+            state.version_probe_cache.lock().unwrap().remove(&adam_id);
+            state.version_picker_cache.lock().unwrap().remove(&adam_id);
+            state
+                .version_page_cache
+                .lock()
+                .unwrap()
+                .retain(|key, _| !key.starts_with(&format!("{adam_id}:")));
+            persist_account_catalog_cache(&app);
+            done("acquired")
+        }
+        Some(_) => done("soft"),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PurchaseManyItem {
@@ -17193,7 +17560,12 @@ async fn download_catalog_ipa_inner(
         .await;
     }
     // Purchase ONLY for live store apps. REMOVED / history never hit purchase -i/-b.
-    let purchase_log = if input.in_store && !input.already_owned {
+    // Лицензию уже получили заранее, при открытии окна приложения.
+    let prefetched = match (active_account_email(app), normalized_app_store_id(input.app_store_id.as_deref())) {
+        (Some(email), Some(id)) => license_prefetched(&email, id),
+        _ => false,
+    };
+    let purchase_log = if input.in_store && !input.already_owned && !prefetched {
         purchase_store_app(app, &tools, &keychain, input).await?
     } else {
         None
@@ -19098,7 +19470,7 @@ async fn enqueue_open_exports_folder(
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_exports_dir(app: AppHandle) -> Result<String, String> {
     configured_exports_dir(&app).map(|path| path.to_string_lossy().into_owned())
 }
@@ -19369,7 +19741,7 @@ async fn enqueue_local_install(
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_action_history(app: AppHandle) -> Result<Vec<ActionHistoryEntry>, String> {
     let cache = load_cache(&app);
     let selected = selected_device_udid(&app);
@@ -19559,7 +19931,7 @@ async fn reverse_backup(
         .ok_or_else(|| "Архив создан без IPA-файла".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_cache_size(app: AppHandle) -> Result<u64, String> {
     let dir = PathBuf::from(load_settings(&app)?.downloads_dir);
     if !dir.exists() {
@@ -19623,7 +19995,7 @@ struct CachedIpaInput {
     filename: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_cached_ipa(app: AppHandle, input: CachedIpaInput) -> Result<(), String> {
     let filename = input.filename.trim();
     let name = Path::new(filename)
@@ -19638,7 +20010,7 @@ fn delete_cached_ipa(app: AppHandle, input: CachedIpaInput) -> Result<(), String
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn clear_cache(app: AppHandle) -> Result<(), String> {
     let dir = PathBuf::from(load_settings(&app)?.downloads_dir);
     if !dir.exists() {
@@ -22243,7 +22615,7 @@ async fn ensure_icloud_dependency(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn check_icloud_installed() -> IcloudEnsureResult {
     #[cfg(not(target_os = "windows"))]
     {
@@ -24451,6 +24823,7 @@ fn main() {
             macos_install_location_hint,
             take_session_expired_notice,
             purchase_app_only,
+            prefetch_app_license,
             purchase_apps_on_accounts,
             install_server::start_install_server,
             install_server::stop_install_server,

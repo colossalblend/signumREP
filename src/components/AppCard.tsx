@@ -60,11 +60,11 @@ function AppCard(
           )}
         </div>
         <div className="flex flex-col items-end gap-1.5">
-          <span className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${badgeStyles[badge]}`}>
+          <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${badgeStyles[badge]}`}>
             <BadgeIcon size={11} />{badgeLabels[badge]}
           </span>
           {hasActivation && (
-            <span className="inline-flex items-center gap-1 rounded-lg border border-violet-400/20 bg-violet-400/10 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-violet-300">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-violet-400/20 bg-violet-400/10 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-violet-300">
               <QrCode size={11} />Активация
             </span>
           )}
