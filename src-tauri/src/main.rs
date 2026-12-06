@@ -835,7 +835,7 @@ fn ensure_not_cancelled(state: &AppState, job_id: &str) -> Result<(), String> {
 }
 
 fn clear_cancel_flag(state: &AppState, job_id: &str) {
-    state.cancel_flags.lock().unwrap().remove(job_id);
+    state.cancel_flags.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(job_id);
 }
 
 fn get_cached_account_versions(state: &AppState, app_id: &str) -> Option<Vec<JsonValue>> {
@@ -909,11 +909,11 @@ fn forget_version_list_checks(key: Option<&str>) {
 
 fn clear_account_version_cache(state: &AppState) {
     forget_version_list_checks(None);
-    *state.account_cache_owner.lock().unwrap() = None;
-    state.version_page_cache.lock().unwrap().clear();
-    state.account_version_cache.lock().unwrap().clear();
-    state.version_probe_cache.lock().unwrap().clear();
-    state.version_picker_cache.lock().unwrap().clear();
+    *state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -943,7 +943,7 @@ fn account_catalog_cache_matches(cache: &AccountCatalogCache, email: &str) -> bo
 fn bind_account_catalog_cache(app: &AppHandle, email: &str) {
     let state = app.state::<AppState>();
     let email = normalize_account_email(email);
-    if state.account_cache_owner.lock().unwrap().as_deref() == Some(email.as_str()) {
+    if state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() == Some(email.as_str()) {
         return;
     }
     clear_account_version_cache(&state);
@@ -952,25 +952,25 @@ fn bind_account_catalog_cache(app: &AppHandle, email: &str) {
         .and_then(|raw| serde_json::from_slice::<AccountCatalogCache>(&raw).ok())
         .filter(|cache| account_catalog_cache_matches(cache, &email))
         .unwrap_or_default();
-    *state.account_version_cache.lock().unwrap() = cached.owned;
-    *state.version_probe_cache.lock().unwrap() = cached.probes;
-    *state.version_picker_cache.lock().unwrap() = cached.pickers;
-    *state.version_page_cache.lock().unwrap() = cached.pages;
-    *state.account_cache_owner.lock().unwrap() = Some(email);
+    *state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.owned;
+    *state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.probes;
+    *state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.pickers;
+    *state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.pages;
+    *state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(email);
 }
 
 fn persist_account_catalog_cache(app: &AppHandle) {
     if DEMO_MODE { return; }
     let state = app.state::<AppState>();
-    let Some(email) = state.account_cache_owner.lock().unwrap().clone() else { return; };
+    let Some(email) = state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return; };
     if stored_auth_email(app).as_deref() != Some(email.as_str()) { return; }
     let cache = AccountCatalogCache {
         email: email.clone(),
         saved_at: now(),
-        owned: state.account_version_cache.lock().unwrap().clone(),
-        probes: state.version_probe_cache.lock().unwrap().clone(),
-        pickers: state.version_picker_cache.lock().unwrap().clone(),
-        pages: state.version_page_cache.lock().unwrap().clone(),
+        owned: state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
+        probes: state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
+        pickers: state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
+        pages: state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
     };
     if let (Ok(path), Ok(raw)) = (account_catalog_cache_path(app, &email), serde_json::to_vec(&cache)) {
         // A truncated cache is ignored on read; account/session secrets are never stored here.
@@ -1033,21 +1033,21 @@ impl ProcessProgress {
     }
 
     fn seed_raw(&self, raw: f64) {
-        *self.last_raw.lock().unwrap() = raw.clamp(0.0, 100.0);
+        *self.last_raw.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = raw.clamp(0.0, 100.0);
     }
 
     fn note_total_bytes(&self, total_bytes: u64) {
         if total_bytes == 0 {
             return;
         }
-        let mut known = self.known_total_bytes.lock().unwrap();
+        let mut known = self.known_total_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *known = Some(known.map_or(total_bytes, |value| value.max(total_bytes)));
     }
 
     async fn publish_raw(&self, raw: f64, message: &str) {
         let raw = raw.clamp(0.0, 100.0);
         let should_publish = {
-            let mut last = self.last_raw.lock().unwrap();
+            let mut last = self.last_raw.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if raw < *last {
                 false
             } else {
@@ -1069,7 +1069,7 @@ impl ProcessProgress {
     async fn publish_download_progress(&self, raw: f64, message: &str) {
         let raw = raw.clamp(0.0, 100.0);
         let should_publish = {
-            let mut last = self.last_raw.lock().unwrap();
+            let mut last = self.last_raw.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if raw < *last {
                 false
             } else {
@@ -1114,7 +1114,7 @@ impl ProcessProgress {
         }
         let state = self.app.state::<AppState>();
         let percent = {
-            let last = self.last_raw.lock().unwrap();
+            let last = self.last_raw.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.from + (self.to - self.from) * (*last / 100.0)
         };
         let message = if clean.chars().count() > 180 {
@@ -4139,7 +4139,7 @@ async fn ensure_kbsync_present(app: &AppHandle) {
         return;
     };
     if !kbsync_presence_needs_check(
-        kbsync_presence_memo().lock().unwrap().as_ref(),
+        kbsync_presence_memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref(),
         &email,
         Instant::now(),
     ) {
@@ -4151,7 +4151,7 @@ async fn ensure_kbsync_present(app: &AppHandle) {
         KbsyncWarmOutcome::Ready => true,
         KbsyncWarmOutcome::Unavailable => false,
     };
-    *kbsync_presence_memo().lock().unwrap() = Some(KbsyncPresence {
+    *kbsync_presence_memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(KbsyncPresence {
         email,
         ready,
         checked_at: Instant::now(),
@@ -4160,7 +4160,7 @@ async fn ensure_kbsync_present(app: &AppHandle) {
 
 /// Забыть, что KBSync проверяли: файл аккаунта переписан или удалён.
 fn forget_kbsync_presence() {
-    *kbsync_presence_memo().lock().unwrap() = None;
+    *kbsync_presence_memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -4424,7 +4424,7 @@ fn stage_engine_with_signer(
 fn macos_dir_accepts_files(dir: &Path) -> bool {
     static KNOWN: OnceLock<StdMutex<HashMap<PathBuf, bool>>> = OnceLock::new();
     let known = KNOWN.get_or_init(|| StdMutex::new(HashMap::new()));
-    if let Some(answer) = known.lock().unwrap().get(dir) {
+    if let Some(answer) = known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(dir) {
         return *answer;
     }
     let probe = dir.join(format!(".signum-write-probe-{}", std::process::id()));
@@ -4434,7 +4434,7 @@ fn macos_dir_accepts_files(dir: &Path) -> bool {
         .open(&probe)
         .is_ok();
     let _ = fs::remove_file(&probe);
-    known.lock().unwrap().insert(dir.to_path_buf(), writable);
+    known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(dir.to_path_buf(), writable);
     writable
 }
 
@@ -7062,7 +7062,7 @@ async fn load_owned_version_ids(
     app: &AppHandle,
     adam_id: &str,
 ) -> Result<VersionPickerList, String> {
-    if let Some(ids) = app.state::<AppState>().version_probe_cache.lock().unwrap().get(adam_id).cloned() {
+    if let Some(ids) = app.state::<AppState>().version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(adam_id).cloned() {
         let ids = take_recent_version_ids(ids, None, usize::MAX);
         return Ok(VersionPickerList {
             latest_id: ids.first().cloned(), ids, latest_display: None, region_blocked: false,
@@ -7745,9 +7745,9 @@ async fn fetch_app_store_versions(
     if !input.refresh && !DEMO_MODE {
         let owner_matches = stored_auth_email(&app)
             .map(|email| normalize_account_email(&email))
-            .is_some_and(|email| state.account_cache_owner.lock().unwrap().as_deref() == Some(email.as_str()));
+            .is_some_and(|email| state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() == Some(email.as_str()));
         if owner_matches {
-            if let Some(page) = state.version_page_cache.lock().unwrap().get(&page_key).cloned() {
+            if let Some(page) = state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&page_key).cloned() {
                 return Ok(page);
             }
         }
@@ -7779,12 +7779,12 @@ async fn fetch_app_store_versions(
     // first on ipatool_lock) re-uses it instead of another 5–15 s spawn.
     let refresh = input.refresh && recent_version_list_check(&app, adam_id).is_none();
     if refresh {
-        state.version_page_cache.lock().unwrap().retain(|key, _| !key.starts_with(&format!("{adam_id}:")));
-    } else if let Some(page) = state.version_page_cache.lock().unwrap().get(&page_key).cloned() {
+        state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !key.starts_with(&format!("{adam_id}:")));
+    } else if let Some(page) = state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&page_key).cloned() {
         return Ok(page);
     }
     let cached = if refresh {
-        state.version_probe_cache.lock().unwrap().remove(adam_id);
+        state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(adam_id);
         None
     } else {
         state
@@ -7834,7 +7834,7 @@ async fn fetch_app_store_versions(
         offset: start,
         region_blocked: list.region_blocked,
     };
-    state.version_page_cache.lock().unwrap().insert(page_key, page.clone());
+    state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(page_key, page.clone());
     persist_account_catalog_cache(&app);
     Ok(page)
 }
@@ -8014,7 +8014,7 @@ async fn probe_version_on_account_for_catalog_version(
     // Reuse list-versions external IDs; re-evaluate per catalog row (external_version_id).
     {
         let state = app.state::<AppState>();
-        let cache = state.version_probe_cache.lock().unwrap();
+        let cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(ids) = cache.get(&cache_key) {
             return Some(version_available_on_account(version, ids));
         }
@@ -8051,7 +8051,7 @@ async fn probe_version_on_account_for_catalog_version(
                         let result = version_available_on_account(version, &ids);
                         {
                             let state = app.state::<AppState>();
-                            let mut cache = state.version_probe_cache.lock().unwrap();
+                            let mut cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             cache.insert(cache_key, ids);
                         }
                         return Some(result);
@@ -8137,7 +8137,7 @@ async fn probe_version_on_account_for_catalog_version(
 
     {
         let state = app.state::<AppState>();
-        let mut cache = state.version_probe_cache.lock().unwrap();
+        let mut cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.insert(cache_key, ids);
     }
     Some(result)
@@ -8268,9 +8268,9 @@ fn refresh_owned_catalog_metadata(
 
 /// Drop the cached list-versions answers for one app's catalog rows.
 fn forget_version_probe_cache(state: &AppState, versions: &[JsonValue]) {
-    let mut cache = state.version_probe_cache.lock().unwrap();
-    let mut pickers = state.version_picker_cache.lock().unwrap();
-    let mut pages = state.version_page_cache.lock().unwrap();
+    let mut cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut pickers = state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut pages = state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for version in versions {
         let key = catalog_version_probe_cache_key(version);
         cache.remove(&key);
@@ -8295,7 +8295,7 @@ async fn probe_owned_catalog_versions_cached(
 ) -> (Vec<JsonValue>, usize) {
     if force {
         // Clearing account_version_cache alone is not enough: the probe below
-        state.account_version_cache.lock().unwrap().remove(app_id);
+        state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(app_id);
         // answers from version_probe_cache first, so «Обновить список» would
         // replay the old verdict and an app bought after the first probe would
         // stay invisible until the whole catalog is reloaded.
@@ -15938,7 +15938,7 @@ async fn watch_ipa_download(
                 progress.touch();
             }
         }
-        let known_total = *progress.known_total_bytes.lock().unwrap();
+        let known_total = *progress.known_total_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(total_bytes) = known_total.filter(|value| *value > 0) {
             let current_bytes = if restarted {
                 peak
@@ -15993,7 +15993,7 @@ async fn consume_stream<R: AsyncRead + Unpin>(
                 continue;
             }
             if !is_progress_only_line(&line) {
-                output.lock().unwrap().push(line.clone());
+                output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line.clone());
             }
             if let Some(sink) = &progress {
                 sink.publish(&line).await;
@@ -16003,7 +16003,7 @@ async fn consume_stream<R: AsyncRead + Unpin>(
     if !pending.is_empty() {
         let line = String::from_utf8_lossy(&pending).trim().to_string();
         if !line.is_empty() {
-            output.lock().unwrap().push(line.clone());
+            output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line.clone());
             if let Some(sink) = progress {
                 sink.publish(&line).await;
             }
@@ -16475,7 +16475,7 @@ async fn run_process_inner(
         }
         if watch_install_complete {
             if install_complete_since.is_none()
-                && ideviceinstaller_install_completed(&output.lock().unwrap())
+                && ideviceinstaller_install_completed(&output.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
             {
                 install_complete_since = Some(Instant::now());
             }
@@ -16484,7 +16484,7 @@ async fn run_process_inner(
             {
                 let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
-                return Ok(output.lock().unwrap().join("\n"));
+                return Ok(output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n"));
             }
         }
         let idle_since = progress
@@ -16496,7 +16496,7 @@ async fn run_process_inner(
         {
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
-            let text = output.lock().unwrap().join("\n");
+            let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
             let program_name = Path::new(program)
                 .file_name()
                 .and_then(|value| value.to_str())
@@ -16524,7 +16524,7 @@ async fn run_process_inner(
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     let _ = tokio::join!(out_task, err_task);
-    let text = output.lock().unwrap().join("\n");
+    let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
     let diagnostic_text = if args.iter().any(|arg| arg == "kbsync") {
         redact_kbsync_output(&text)
     } else {
@@ -16547,7 +16547,7 @@ async fn run_process_inner(
     if status.success() {
         return Ok(text);
     }
-    if watch_install_complete && ideviceinstaller_install_completed(&output.lock().unwrap()) {
+    if watch_install_complete && ideviceinstaller_install_completed(&output.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
         return Ok(text);
     }
     // Keep the untouched output for the automatic report. The friendly Russian
@@ -17148,8 +17148,8 @@ async fn purchase_app_only(
                     remember_prefetched_license(&email, id);
                 }
                 forget_version_list_checks(Some(id));
-                state.version_probe_cache.lock().unwrap().remove(id);
-                state.version_picker_cache.lock().unwrap().remove(id);
+                state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+                state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
                 state
                     .version_page_cache
                     .lock()
@@ -17284,8 +17284,8 @@ async fn prefetch_app_license(
         None => {
             remember_prefetched_license(&email, &adam_id);
             forget_version_list_checks(Some(&adam_id));
-            state.version_probe_cache.lock().unwrap().remove(&adam_id);
-            state.version_picker_cache.lock().unwrap().remove(&adam_id);
+            state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&adam_id);
+            state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&adam_id);
             state
                 .version_page_cache
                 .lock()
@@ -19955,7 +19955,7 @@ async fn cancel_install_job(
     ) {
         return Err("Эту задачу уже нельзя отменить".into());
     }
-    if let Some(flag) = state.cancel_flags.lock().unwrap().get(&job_id) {
+    if let Some(flag) = state.cancel_flags.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&job_id) {
         flag.store(true, Ordering::Relaxed);
     }
     let mut updated = job.clone();

@@ -219,14 +219,14 @@ impl Default for BankOtpStore {
 
 impl BankOtpStore {
     pub fn put(&self, id: String, session: BankOtpSession) {
-        let mut map = self.sessions.lock().unwrap();
+        let mut map = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                                   
         map.retain(|_, s| s.created.elapsed() < Duration::from_secs(15 * 60));
         map.insert(id, session);
     }
 
     pub fn get_mut_clone(&self, id: &str) -> Option<BankOtpSession> {
-        self.sessions.lock().unwrap().get(id).cloned()
+        self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned()
     }
 
     pub fn update(&self, id: &str, session: BankOtpSession) {
@@ -237,7 +237,7 @@ impl BankOtpStore {
     }
 
     pub fn take(&self, id: &str) -> Option<BankOtpSession> {
-        self.sessions.lock().unwrap().remove(id)
+        self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id)
     }
 
     pub fn save_creds(&self, bank: BankKey, login: &str, password: &str, link: &str) {
@@ -254,7 +254,7 @@ impl BankOtpStore {
             obtained_at: now,
         };
         {
-            let mut map = self.creds_cache.lock().unwrap();
+            let mut map = self.creds_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             map.retain(|_, c| c.is_active());
             map.insert(bank.as_str().to_string(), entry);
         }
@@ -263,7 +263,7 @@ impl BankOtpStore {
 
     pub fn peek_creds(&self, bank: BankKey) -> Option<BankCredsCachePeek> {
         self.prune_creds();
-        let map = self.creds_cache.lock().unwrap();
+        let map = self.creds_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let c = map.get(bank.as_str())?;
         if !c.is_active() {
             return None;
@@ -282,20 +282,20 @@ impl BankOtpStore {
 
     pub fn get_active_creds(&self, bank: BankKey) -> Option<CachedBankCreds> {
         self.prune_creds();
-        let map = self.creds_cache.lock().unwrap();
+        let map = self.creds_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.get(bank.as_str()).filter(|c| c.is_active()).cloned()
     }
 
     pub fn clear_creds(&self, bank: BankKey) {
         {
-            let mut map = self.creds_cache.lock().unwrap();
+            let mut map = self.creds_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             map.remove(bank.as_str());
         }
         self.persist_disk_cache();
     }
 
     fn prune_creds(&self) {
-        let mut map = self.creds_cache.lock().unwrap();
+        let mut map = self.creds_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = map.len();
         map.retain(|_, c| c.is_active());
         if map.len() != before {
@@ -323,7 +323,7 @@ impl BankOtpStore {
         let Ok(list) = serde_json::from_str::<Vec<CachedBankCreds>>(&raw) else {
             return;
         };
-        let mut map = self.creds_cache.lock().unwrap();
+        let mut map = self.creds_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for c in list {
             if c.is_active() {
                 map.insert(c.bank.clone(), c);
@@ -335,7 +335,7 @@ impl BankOtpStore {
         let Some(path) = Self::cache_path() else {
             return;
         };
-        let map = self.creds_cache.lock().unwrap();
+        let map = self.creds_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let list: Vec<_> = map.values().filter(|c| c.is_active()).cloned().collect();
         if list.is_empty() {
             let _ = std::fs::remove_file(&path);
