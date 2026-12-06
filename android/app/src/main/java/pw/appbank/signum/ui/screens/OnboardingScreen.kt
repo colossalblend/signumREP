@@ -68,45 +68,48 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import pw.appbank.signum.R
+import androidx.annotation.StringRes
 
 private data class OnbSlide(
     val icon: ImageVector,
-    val tag: String,
-    val title: String,
-    val text: String,
+    @StringRes val tag: Int,
+    @StringRes val title: Int,
+    @StringRes val text: Int,
 )
 
 private val ONB_SLIDES = listOf(
     OnbSlide(
         Icons.Outlined.AutoAwesome,
-        "ДОБРО ПОЖАЛОВАТЬ",
-        "Добро пожаловать в Signum",
-        "Устанавливай приложения из App Store на iPhone и iPad прямо с телефона — быстро и без лишних шагов.",
+        R.string.onb_dobro_pozhalovat,
+        R.string.onb_dobro_pozhalovat_v_signum,
+        R.string.onb_ustanavlivay_prilozheniya_iz_app,
     ),
     OnbSlide(
         Icons.Outlined.Lock,
-        "АККАУНТ Apple ID",
-        "Вход через Apple ID",
-        "Перейди в вкладку «Аккаунт» и нажми «Войти в Apple ID». Если включена двухфакторная аутентификация, на твоём iPhone появится запрос кода — введи его в Signum.",
+        R.string.onb_akkaunt_apple_id,
+        R.string.onb_vhod_cherez_apple_id,
+        R.string.onb_pereydi_v_vkladku_akkaunt,
     ),
     OnbSlide(
         Icons.Outlined.Apps,
-        "ВКЛАДКА «КАТАЛОГ»",
-        "Начни с Каталога",
-        "Популярные приложения — банки, сервисы и другие — уже собраны в Каталоге. Выбери нужное и нажми «Установить».",
+        R.string.onb_vkladka_katalog,
+        R.string.onb_nachni_s_kataloga,
+        R.string.onb_populyarnye_prilozheniya_banki_servisy,
     ),
     OnbSlide(
         Icons.Outlined.Search,
         // Отдельной вкладки «Поиск» нет: строка поиска — вверху «Каталога».
-        "КАТАЛОГ → ПОИСК",
-        "Нет в Каталоге? Найди в Поиске",
-        "Если приложения нет в каталоге, введи название в строке поиска: Signum автоматически проверит AppMagic и iTunes и предложит установку.",
+        R.string.onb_katalog_poisk,
+        R.string.onb_net_v_kataloge_naydi,
+        R.string.onb_esli_prilozheniya_net_v,
     ),
     OnbSlide(
         Icons.Outlined.History,
-        "АККАУНТ → ИСТОРИЯ ПОКУПОК",
-        "Не помнишь название?",
-        "Загляни в «Аккаунт» → «История покупок». Все ранее скачанные приложения показаны с иконками и метками — выбирай и ставь.",
+        R.string.onb_akkaunt_istoriya_pokupok,
+        R.string.onb_ne_pomnish_nazvanie,
+        R.string.onb_zaglyani_v_akkaunt_istoriya,
     ),
 )
 
@@ -184,7 +187,7 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
             // Кнопка «Пропустить»
             Box(Modifier.fillMaxWidth().padding(top = 4.dp, end = 8.dp), contentAlignment = Alignment.CenterEnd) {
                 Text(
-                    "Пропустить",
+                    stringResource(R.string.onb_propustit),
                     color = colors.muted,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier
@@ -220,11 +223,13 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                // Лямбда semantics — не @Composable: строку берём заранее.
+                val stepLabel = stringResource(R.string.onb_shag_iz, index + 1, ONB_SLIDES.size)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.semantics(mergeDescendants = true) {
-                        contentDescription = "Шаг ${index + 1} из ${ONB_SLIDES.size}"
+                        contentDescription = stepLabel
                     },
                 ) {
                     ONB_SLIDES.indices.forEach { i ->
@@ -258,7 +263,7 @@ fun OnboardingScreen(reduceMotion: Boolean, onFinish: () -> Unit) {
                     colors = ButtonDefaults.buttonColors(containerColor = brand, contentColor = MaterialTheme.colorScheme.onPrimary),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text(if (isLast) "Начать" else "Далее", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(if (isLast) stringResource(R.string.onb_nachat) else stringResource(R.string.onb_dalee), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.width(4.dp))
                     Icon(
                         if (isLast) Icons.Outlined.Check else Icons.Outlined.ChevronRight,
@@ -287,7 +292,7 @@ private fun SlideContent(slide: OnbSlide, floatY: (() -> Float)?) {
         }
         Spacer(Modifier.height(24.dp))
         Text(
-            slide.tag,
+            stringResource(slide.tag),
             color = colors.brandSoft,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
@@ -295,7 +300,7 @@ private fun SlideContent(slide: OnbSlide, floatY: (() -> Float)?) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            slide.title,
+            stringResource(slide.title),
             color = colors.text,
             style = MaterialTheme.typography.headlineLarge,
             fontWeight = FontWeight.ExtraBold,
@@ -303,7 +308,7 @@ private fun SlideContent(slide: OnbSlide, floatY: (() -> Float)?) {
         )
         Spacer(Modifier.height(12.dp))
         Text(
-            slide.text,
+            stringResource(slide.text),
             color = colors.text.copy(alpha = 0.76f),
             style = MaterialTheme.typography.bodyLarge,
             lineHeight = 23.sp,

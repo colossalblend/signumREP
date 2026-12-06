@@ -56,12 +56,15 @@ import pw.appbank.signum.ui.components.SectionHeader
 import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import pw.appbank.signum.R
+import androidx.annotation.StringRes
 
 private const val TELEGRAM_URL = "https://t.me/appbankRU"
 private const val SITE_URL = "https://appbank.pw"
 private const val IPA_DOWNLOADER_URL = "https://github.com/kda2495/IPA_Downloader"
 
-private data class Library(val name: String, val role: String, val url: String)
+private data class Library(val name: String, @StringRes val role: Int, val url: String)
 
 /**
  * Что лежит под капотом Android-версии. Порядок — от того, что видит
@@ -69,22 +72,22 @@ private data class Library(val name: String, val role: String, val url: String)
  * Tauri, ни libimobiledevice.
  */
 private val LIBRARY_GROUPS = listOf(
-    "Apple ID и App Store" to listOf(
-        Library("ipatool", "Протокол входа, покупки и скачивания IPA", "https://github.com/majd/ipatool"),
-        Library("sapsigner", "FairPlay и подпись запросов к App Store", "https://github.com/t0rr3sp3dr0/sapsigner"),
-        Library("Unicorn Engine", "Эмуляция для sapsigner", "https://github.com/unicorn-engine/unicorn"),
+    R.string.about_apple_id_i_app to listOf(
+        Library("ipatool", R.string.about_protokol_vhoda_pokupki_i, "https://github.com/majd/ipatool"),
+        Library("sapsigner", R.string.about_fairplay_i_podpis_zaprosov, "https://github.com/t0rr3sp3dr0/sapsigner"),
+        Library("Unicorn Engine", R.string.about_emulyatsiya_dlya_sapsigner, "https://github.com/unicorn-engine/unicorn"),
     ),
-    "iPhone по USB" to listOf(
-        Library("libimobiledevice", "Протоколы usbmux, lockdown и установки — образец для Android-версии", "https://github.com/libimobiledevice/libimobiledevice"),
-        Library("Bouncy Castle", "TLS-сопряжение с iPhone и сертификаты", "https://github.com/bcgit/bc-java"),
-        Library("dd-plist", "Чтение и запись plist", "https://github.com/3breadt/dd-plist"),
+    R.string.about_iphone_po_usb to listOf(
+        Library("libimobiledevice", R.string.about_protokoly_usbmux_lockdown_i, "https://github.com/libimobiledevice/libimobiledevice"),
+        Library("Bouncy Castle", R.string.about_tls_sopryazhenie_s_iphone, "https://github.com/bcgit/bc-java"),
+        Library("dd-plist", R.string.about_chtenie_i_zapis_plist, "https://github.com/3breadt/dd-plist"),
     ),
-    "Приложение" to listOf(
-        Library("Jetpack Compose", "Интерфейс", "https://developer.android.com/compose"),
-        Library("OkHttp", "Сеть и прокси", "https://github.com/square/okhttp"),
-        Library("Coil", "Значки приложений", "https://github.com/coil-kt/coil"),
-        Library("ZXing", "QR-коды", "https://github.com/zxing/zxing"),
-        Library("kotlinx.serialization", "Разбор ответов сервера", "https://github.com/Kotlin/kotlinx.serialization"),
+    R.string.about_prilozhenie to listOf(
+        Library("Jetpack Compose", R.string.about_interfeys, "https://developer.android.com/compose"),
+        Library("OkHttp", R.string.about_set_i_proksi, "https://github.com/square/okhttp"),
+        Library("Coil", R.string.about_znachki_prilozheniy, "https://github.com/coil-kt/coil"),
+        Library("ZXing", R.string.about_qr_kody, "https://github.com/zxing/zxing"),
+        Library("kotlinx.serialization", R.string.about_razbor_otvetov_servera, "https://github.com/Kotlin/kotlinx.serialization"),
     ),
 )
 
@@ -106,13 +109,13 @@ fun AboutScreen(onBack: () -> Unit) {
             Modifier
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(role = Role.Button, onClickLabel = "Вернуться в настройки", onClick = onBack)
+                .clickable(role = Role.Button, onClickLabel = stringResource(R.string.about_vernutsya_v_nastroyki), onClick = onBack)
                 .padding(start = 4.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, tint = c.text, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Настройки", color = c.text, style = MaterialTheme.typography.labelLarge)
+            Text(stringResource(R.string.about_nastroyki), color = c.text, style = MaterialTheme.typography.labelLarge)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(
@@ -123,7 +126,7 @@ fun AboutScreen(onBack: () -> Unit) {
             Spacer(Modifier.width(14.dp))
             Column {
                 Text("Signum", color = c.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Text("Установка приложений на iPhone с Android", color = c.muted, fontSize = 13.sp)
+                Text(stringResource(R.string.about_ustanovka_prilozheniy_na_iphone), color = c.muted, fontSize = 13.sp)
                 Text("$APP_VERSION · build $APP_BUILD", color = c.muted.copy(alpha = 0.75f), fontSize = 11.sp)
             }
         }
@@ -131,16 +134,16 @@ fun AboutScreen(onBack: () -> Unit) {
         Panel {
             NavRow(
                 icon = Icons.AutoMirrored.Outlined.Send,
-                title = "Telegram-канал",
-                subtitle = "@appbankRU — новости и помощь",
+                title = stringResource(R.string.about_telegram_kanal),
+                subtitle = stringResource(R.string.about_appbankru_novosti_i_pomosch),
                 trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
                 onClick = { open(TELEGRAM_URL) },
             )
             RowDivider()
             NavRow(
                 icon = Icons.Outlined.Language,
-                title = "Сайт",
-                subtitle = "appbank.pw — загрузки для всех систем",
+                title = stringResource(R.string.about_sayt),
+                subtitle = stringResource(R.string.about_appbank_pw_zagruzki_dlya),
                 trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
                 onClick = { open(SITE_URL) },
             )
@@ -148,28 +151,28 @@ fun AboutScreen(onBack: () -> Unit) {
         }
 
         Panel {
-            SectionHeader("В основе", Modifier.padding(bottom = 4.dp))
+            SectionHeader(stringResource(R.string.about_v_osnove), Modifier.padding(bottom = 4.dp))
             NavRow(
                 icon = Icons.Outlined.Code,
                 title = "IPA Downloader",
-                subtitle = "Signum вырос из IPA Downloader: оттуда пришла идея ставить нужные версии приложений без джейлбрейка.",
+                subtitle = stringResource(R.string.about_signum_vyros_iz_ipa),
                 trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
                 onClick = { open(IPA_DOWNLOADER_URL) },
             )
         }
 
         Column {
-            Text("Библиотеки и компоненты", color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.about_biblioteki_i_komponenty), color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(2.dp))
             Text(
-                "Открытые проекты, без которых Signum не работал бы. Спасибо их авторам.",
+                stringResource(R.string.about_otkrytye_proekty_bez_kotoryh),
                 color = c.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
         }
         LIBRARY_GROUPS.forEach { (title, items) ->
-            SectionHeader(title)
+            SectionHeader(stringResource(title))
             Panel {
                 items.forEachIndexed { index, lib ->
                     if (index > 0) RowDivider()
@@ -181,15 +184,15 @@ fun AboutScreen(onBack: () -> Unit) {
         Panel {
             NavRow(
                 icon = Icons.Outlined.PhoneAndroid,
-                title = "Signum в настройках Android",
-                subtitle = "Разрешения, очистка данных и удаление приложения",
+                title = stringResource(R.string.about_signum_v_nastroykah_android),
+                subtitle = stringResource(R.string.about_razresheniya_ochistka_dannyh_i),
                 trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
                 onClick = { linkError = openAppDetails(ctx) ?: "" },
             )
         }
 
         Text(
-            "Signum не связан с Apple Inc. App Store, iPhone и Apple ID — товарные знаки Apple Inc.",
+            stringResource(R.string.about_signum_ne_svyazan_s),
             color = c.muted.copy(alpha = 0.7f),
             fontSize = 11.sp,
             lineHeight = 16.sp,
@@ -213,7 +216,7 @@ private fun LibraryRow(lib: Library, onClick: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(lib.name, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(lib.role, color = c.muted, fontSize = 12.sp, lineHeight = 16.sp)
+            Text(stringResource(lib.role), color = c.muted, fontSize = 12.sp, lineHeight = 16.sp)
         }
         Spacer(Modifier.width(8.dp))
         Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
@@ -225,9 +228,9 @@ private fun openExternal(ctx: Context, url: String): String? = try {
     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     null
 } catch (_: ActivityNotFoundException) {
-    "Не нашлось приложения, чтобы открыть ссылку: $url"
+    ctx.getString(R.string.about_ne_nashlos_prilozheniya_chtoby, url)
 } catch (e: Exception) {
-    "Не удалось открыть ссылку: ${e.message ?: url}"
+    ctx.getString(R.string.about_ne_udalos_otkryt_ssylku, e.message ?: url)
 }
 
 /**
@@ -241,5 +244,5 @@ private fun openAppDetails(ctx: Context): String? = try {
     )
     null
 } catch (_: Exception) {
-    "Не удалось открыть настройки Android."
+    ctx.getString(R.string.about_ne_udalos_otkryt_nastroyki)
 }

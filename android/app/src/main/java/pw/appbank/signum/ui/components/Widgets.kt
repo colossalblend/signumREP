@@ -95,7 +95,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
+import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import pw.appbank.signum.R
 
 /** Радиус карточек — один на все экраны (см. SignumShapes.large). */
 val CardShape = RoundedCornerShape(20.dp)
@@ -585,7 +588,7 @@ fun SearchField(
         trailing = if (value.isNotEmpty()) {
             {
                 IconButton(onClick = { onValueChange("") }) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Очистить поиск")
+                    Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.w_ochistit_poisk))
                 }
             }
         } else {
@@ -948,7 +951,7 @@ fun SelectField(
     value: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    placeholder: String = "Выберите",
+    placeholder: String = stringResource(R.string.w_vyberite),
     enabled: Boolean = true,
     hint: String? = null,
 ) {
@@ -1017,7 +1020,7 @@ fun PickerDialog(
     selected: String?,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
-    searchPlaceholder: String = "Поиск…",
+    searchPlaceholder: String = stringResource(R.string.w_poisk),
 ) {
     val c = signumColors
     var query by remember { mutableStateOf("") }
@@ -1051,7 +1054,7 @@ fun PickerDialog(
                 if (filtered.isEmpty()) {
                     item(key = "empty") {
                         Text(
-                            "Ничего не найдено",
+                            stringResource(R.string.dev_nichego_ne_naydeno),
                             color = c.muted,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(vertical = 12.dp),
@@ -1094,7 +1097,7 @@ fun PickerDialog(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            SecondaryButton("Закрыть", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.cat_zakryt), onClick = onDismiss, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -1129,7 +1132,7 @@ fun ConfirmDialog(
                 PrimaryButton(confirm, onClick = onConfirm, modifier = Modifier.fillMaxWidth())
             }
             Spacer(Modifier.height(8.dp))
-            SecondaryButton("Отмена", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.acc_otmena), onClick = onDismiss, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -1182,10 +1185,10 @@ fun rememberCopyText(): (String) -> Unit {
             // С Android 13 система сама показывает, что скопировано; на старых
             // версиях без подсказки было непонятно, сработало ли нажатие.
             if (android.os.Build.VERSION.SDK_INT < 33) {
-                android.widget.Toast.makeText(context, "Скопировано", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(context, context.getString(R.string.w_skopirovano), android.widget.Toast.LENGTH_SHORT).show()
             }
             scope.launch {
-                runCatching {
+                suspendRunCatching {
                     clipboard.setClipEntry(
                         androidx.compose.ui.platform.ClipEntry(
                             android.content.ClipData.newPlainText("Signum", text),

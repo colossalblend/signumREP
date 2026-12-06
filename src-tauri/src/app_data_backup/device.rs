@@ -15,7 +15,7 @@ use idevice::{
     lockdown::LockdownClient,
     pairing_file::PairingFile,
     provider::{IdeviceProvider, UsbmuxdProvider},
-    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
+    usbmuxd::{Connection, UsbmuxdAddr},
     IdeviceError, IdeviceService,
 };
 use std::future::Future;

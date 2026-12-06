@@ -23,6 +23,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import pw.appbank.signum.data.api.Http
 import pw.appbank.signum.data.api.SignumJson
+import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.data.models.AppStoreSearchHit
 import pw.appbank.signum.data.models.CatalogApp
 import pw.appbank.signum.data.models.StoreDeveloper
@@ -116,7 +117,7 @@ object StoreSearch {
     ): List<AppStoreSearchHit> = coroutineScope {
         val query = normalizeQuery(rawQuery) ?: return@coroutineScope emptyList()
         val magic = queryVariants(query).map { variant ->
-            async(Dispatchers.IO) { runCatching { appMagic(variant, query) } }
+            async(Dispatchers.IO) { suspendRunCatching { appMagic(variant, query) } }
         }
         val itunes = async(Dispatchers.IO) { itunesSearch(query) }
         val magicResults = magic.awaitAll()
@@ -355,7 +356,7 @@ object StoreSearch {
         if (isAdamId(query)) return@coroutineScope emptyList()
         val pages = listOf("ru", "us").map { country ->
             async(Dispatchers.IO) {
-                runCatching {
+                suspendRunCatching {
                     val url = ITUNES_SEARCH.toHttpUrl().newBuilder()
                         .addQueryParameter("term", query)
                         .addQueryParameter("entity", "software")

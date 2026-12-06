@@ -349,6 +349,125 @@ pub fn decrypt_backup_file(
     Ok(plain)
 }
 
+/// Потоковая расшифровка файла копии (AES-256-CBC, нулевой IV): файлы
+/// приложений бывают в гигабайты, целиком в память их не читаем.
+///
+/// Последний блок придерживается до конца потока: если `size` известен,
+/// отдаётся ровно `size` байт, иначе снимается корректное PKCS#7.
+pub struct CbcDecryptReader<R: std::io::Read> {
+    inner: R,
+    dec: Aes256CbcDec,
+    /// Расшифрованные, но ещё не отданные байты.
+    out: Vec<u8>,
+    out_pos: usize,
+    /// Хвост шифртекста короче блока.
+    pending: Vec<u8>,
+    /// Последний расшифрованный блок — может оказаться дополнением.
+    held: Option<[u8; 16]>,
+    remaining: Option<u64>,
+    eof: bool,
+}
+
+impl<R: std::io::Read> CbcDecryptReader<R> {
+    pub fn new(key: &[u8], inner: R, size: Option<u64>) -> Result<Self, String> {
+        let dec = Aes256CbcDec::new_from_slices(key, &[0u8; 16]).map_err(|e| e.to_string())?;
+        Ok(Self {
+            inner,
+            dec,
+            out: Vec::new(),
+            out_pos: 0,
+            pending: Vec::new(),
+            held: None,
+            remaining: size,
+            eof: false,
+        })
+    }
+
+    /// Развернуть ключ файла и открыть поток расшифровки.
+    pub fn for_file(keybag: &Keybag, encryption_key: &[u8], inner: R, size: Option<u64>) -> Result<Self, String> {
+        let key = keybag.unwrap_persistent_key(encryption_key)?;
+        Self::new(&key, inner, size)
+    }
+
+    fn emit(&mut self, data: &[u8]) {
+        let take = match self.remaining {
+            Some(rem) => (rem.min(data.len() as u64)) as usize,
+            None => data.len(),
+        };
+        self.out.extend_from_slice(&data[..take]);
+        if let Some(rem) = self.remaining.as_mut() {
+            *rem -= take as u64;
+        }
+    }
+
+    fn fill(&mut self) -> std::io::Result<()> {
+        self.out.clear();
+        self.out_pos = 0;
+        while self.out.is_empty() && !self.eof {
+            let mut buf = vec![0u8; 64 * 1024];
+            let n = self.inner.read(&mut buf)?;
+            if n == 0 {
+                self.eof = true;
+                if !self.pending.is_empty() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "длина зашифрованного файла не кратна 16",
+                    ));
+                }
+                if let Some(last) = self.held.take() {
+                    let mut last = last.to_vec();
+                    if self.remaining.is_none() {
+                        let pad = *last.last().unwrap_or(&0) as usize;
+                        if (1..=16).contains(&pad) && last[16 - pad..].iter().all(|&b| b as usize == pad) {
+                            last.truncate(16 - pad);
+                        }
+                    }
+                    self.emit(&last);
+                }
+                break;
+            }
+            self.pending.extend_from_slice(&buf[..n]);
+            let whole = self.pending.len() / 16 * 16;
+            if whole == 0 {
+                continue;
+            }
+            let mut chunk: Vec<u8> = self.pending.drain(..whole).collect();
+            for block in chunk.chunks_exact_mut(16) {
+                self.dec.decrypt_block_mut(GenericArray::from_mut_slice(block));
+            }
+            let mut ready = Vec::with_capacity(chunk.len());
+            if let Some(prev) = self.held.take() {
+                ready.extend_from_slice(&prev);
+            }
+            let (body, last) = chunk.split_at(chunk.len() - 16);
+            ready.extend_from_slice(body);
+            let mut held = [0u8; 16];
+            held.copy_from_slice(last);
+            self.held = Some(held);
+            self.emit(&ready);
+        }
+        Ok(())
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for CbcDecryptReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.out_pos >= self.out.len() {
+            if self.eof {
+                return Ok(0);
+            }
+            self.fill()?;
+            if self.out.is_empty() {
+                return Ok(0);
+            }
+        }
+        let n = buf.len().min(self.out.len() - self.out_pos);
+        buf[..n].copy_from_slice(&self.out[self.out_pos..self.out_pos + n]);
+        self.out_pos += n;
+        Ok(n)
+    }
+}
+
 /// TLV-блок для сборки keybag (тесты и синтетический keybag для восстановления).
 pub fn tlv(tag: &[u8; 4], value: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + value.len());
@@ -478,6 +597,30 @@ pub(crate) mod tests {
         let enc = cbc_encrypt(&file_key, &content, true);
         assert_eq!(decrypt_backup_file(&kb, &ek, &enc, Some(content.len() as u64)).unwrap(), content);
         assert_eq!(decrypt_backup_file(&kb, &ek, &enc, None).unwrap(), content);
+    }
+
+    #[test]
+    fn streaming_decrypt_matches_whole_file() {
+        use std::io::Read;
+        let (blob, keys) = synthetic_keybag("pw");
+        let mut kb = Keybag::parse(&blob).unwrap();
+        kb.unlock("pw").unwrap();
+        let file_key = [0x29u8; 32];
+        let ek = persistent_key(3, &keys[&3], &file_key);
+        for len in [0usize, 1, 15, 16, 17, 65_535, 65_536, 200_003] {
+            let content: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+            let enc = cbc_encrypt(&file_key, &content, true);
+            for size in [Some(len as u64), None] {
+                let mut r = CbcDecryptReader::for_file(&kb, &ek, std::io::Cursor::new(&enc), size).unwrap();
+                let mut out = Vec::new();
+                r.read_to_end(&mut out).unwrap();
+                assert_eq!(out, content, "len {len} size {size:?}");
+            }
+        }
+        // Обрезанный шифртекст — ошибка, а не тихо укороченный файл.
+        let enc = cbc_encrypt(&file_key, &[1u8; 40], true);
+        let mut r = CbcDecryptReader::for_file(&kb, &ek, std::io::Cursor::new(&enc[..enc.len() - 3]), None).unwrap();
+        assert!(r.read_to_end(&mut Vec::new()).is_err());
     }
 
     #[test]

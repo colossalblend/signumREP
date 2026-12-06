@@ -7,9 +7,11 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import pw.appbank.signum.data.api.Errors
+import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.data.models.API_BASES
 import pw.appbank.signum.data.api.SignumApi
 import pw.appbank.signum.data.apple.AnisetteClient
@@ -171,7 +173,7 @@ class SignumEngine(context: Context) {
     suspend fun login(email: String, password: String, code: String?): LoginResult =
         withContext(Dispatchers.IO) {
             DiagLog.note("app", "вход в Apple ID: код ${if (code.isNullOrBlank()) "не введён" else "введён"}")
-            viaEngine("auth login", { nativeLogin(email, password, code) }) {
+            viaEngine("auth login", { nativeLogin(email, password, code) }, { ensureActive() }) {
                 store.login(email, password, code)
             }
         }
@@ -202,8 +204,18 @@ class SignumEngine(context: Context) {
      * повторяем на Kotlin. Ответы Apple по существу (неверный пароль, нужна
      * лицензия, платное приложение, нужен код 2FA) и отмена задачи не
      * повторяются: Kotlin получил бы то же самое.
+     *
+     * [checkCancelled] бросает, если операцию отменили (задачу в очереди или
+     * корутину вызывающего). Отмена ≠ сбой движка: процесс могли остановить
+     * как раз из-за отмены, и его «ошибка» не должна запускать ту же работу
+     * заново на Kotlin. Поэтому перед откатом проверяем отмену.
      */
-    private inline fun <T> viaEngine(op: String, nativeCall: () -> T, kotlinCall: () -> T): T {
+    private inline fun <T> viaEngine(
+        op: String,
+        nativeCall: () -> T,
+        checkCancelled: () -> Unit = {},
+        kotlinCall: () -> T,
+    ): T {
         if (!useNative()) return kotlinCall()
         val failure: Exception = try {
             return nativeCall()
@@ -213,6 +225,7 @@ class SignumEngine(context: Context) {
         } catch (e: java.io.IOException) {
             e
         }
+        checkCancelled()
         val kind = (failure as? IpatoolOutput.IpatoolException)?.kind?.name ?: failure.javaClass.simpleName
         android.util.Log.w("SignumIpatool", "$op: нативный движок отказал ($kind), повтор на Kotlin", failure)
         DiagLog.note("engine", "ipatool $op: $kind: ${failure.message} — повтор на Kotlin-клиенте")
@@ -344,7 +357,7 @@ class SignumEngine(context: Context) {
         if (adam == null || hits.any { it.adamId == adam }) return@coroutineScope hits
         val owner = settings.activeEmail()
             ?: error("Приложение не найдено в AppMagic и iTunes. Войдите в Apple ID, чтобы проверить покупки.")
-        val owned = withContext(Dispatchers.IO) { routedListVersionIds(adam, false).isNotEmpty() }
+        val owned = withContext(Dispatchers.IO) { routedListVersionIds(adam, false) { ensureActive() }.isNotEmpty() }
         if (settings.activeEmail() != owner) error("Apple ID изменился. Повторите поиск.")
         if (!owned) return@coroutineScope hits
         listOf(AppStoreSearchHit(adamId = adam, name = "Приложение $adam", foundOnAccount = true)) + hits
@@ -368,28 +381,36 @@ class SignumEngine(context: Context) {
         withContext(Dispatchers.IO) { store.developerApps(artistId) }
 
     suspend fun listVersionIds(adamId: String, force: Boolean = false): List<String> =
-        withContext(Dispatchers.IO) { routedListVersionIds(adamId, force) }
+        withContext(Dispatchers.IO) { routedListVersionIds(adamId, force) { ensureActive() } }
 
-    private fun routedListVersionIds(adamId: String, force: Boolean): List<String> =
-        viaEngine("list-versions", { native.listVersionIds(activeEmailOrFail(), adamId, force) }) {
+    private fun routedListVersionIds(
+        adamId: String,
+        force: Boolean,
+        checkCancelled: () -> Unit = {},
+    ): List<String> =
+        viaEngine("list-versions", { native.listVersionIds(activeEmailOrFail(), adamId, force) }, checkCancelled) {
             store.listVersionIds(adamId, force)
         }
 
-    private fun routedVersionDisplay(adamId: String, externalVersionId: String): String =
-        viaEngine("get-version-metadata", { nativeVersionDisplay(adamId, externalVersionId) }) {
+    private fun routedVersionDisplay(
+        adamId: String,
+        externalVersionId: String,
+        checkCancelled: () -> Unit = {},
+    ): String =
+        viaEngine("get-version-metadata", { nativeVersionDisplay(adamId, externalVersionId) }, checkCancelled) {
             store.versionDisplay(adamId, externalVersionId)
         }
 
     suspend fun versionDisplay(adamId: String, externalVersionId: String): String =
-        withContext(Dispatchers.IO) { routedVersionDisplay(adamId, externalVersionId) }
+        withContext(Dispatchers.IO) { routedVersionDisplay(adamId, externalVersionId) { ensureActive() } }
 
     suspend fun listVersions(adamId: String, force: Boolean = false): List<AppStoreVersion> =
         withContext(Dispatchers.IO) {
             if (!useNative()) return@withContext store.listVersions(adamId, force)
-            val ids = routedListVersionIds(adamId, force)
+            val ids = routedListVersionIds(adamId, force) { ensureActive() }
             ids.mapIndexed { index, id ->
                 AppStoreVersion(
-                    version = runCatching { routedVersionDisplay(adamId, id) }.getOrDefault(id),
+                    version = suspendRunCatching { routedVersionDisplay(adamId, id) { ensureActive() } }.getOrDefault(id),
                     externalVersionId = id,
                     isLatest = index == 0,
                     alreadyOwned = true,
@@ -462,7 +483,7 @@ class SignumEngine(context: Context) {
 
     suspend fun resolveCatalogInstall(app: CatalogApp, deviceIos: String?): CatalogInstallOffer =
         withContext(Dispatchers.IO) {
-            val detail = runCatching { api.fetchCatalogAppDetail(app.id) }.getOrElse { error ->
+            val detail = suspendRunCatching { api.fetchCatalogAppDetail(app.id) }.getOrElse { error ->
                 if (!app.app_store_id.isNullOrBlank()) {
                     return@withContext resolveOffer(
                         appId = app.id,
@@ -550,7 +571,7 @@ class SignumEngine(context: Context) {
             )
         }
         val owned = probeOwnedCatalogVersions(versions, force)
-        val installed = runCatching { devices.installedApps() }.getOrDefault(emptyList())
+        val installed = suspendRunCatching { devices.installedApps() }.getOrDefault(emptyList())
             .filter { !it.isPlaceholder }.associateBy { it.bundleId }
         val excludeId = exclude?.identity.orEmpty()
         val items = owned
@@ -578,9 +599,9 @@ class SignumEngine(context: Context) {
         versions.map { version ->
             async(Dispatchers.IO) {
                 if (!version.hasIdentity) return@async null
-                val owned = runCatching {
+                val owned = suspendRunCatching {
                     val adam = store.resolveAdamId(version.appStoreId, version.bundleId)
-                    adam != null && routedListVersionIds(adam, force).isNotEmpty()
+                    adam != null && routedListVersionIds(adam, force) { ensureActive() }.isNotEmpty()
                 }.getOrElse { error ->
                     val msg = error.message.orEmpty()
                     if (msg.contains("password token", true) || msg.contains("устарела")) throw error
@@ -706,10 +727,19 @@ class SignumEngine(context: Context) {
             "download",
             {
                 progress(5f, "auth", "Нативный движок ipatool…")
-                native.download(activeEmailOrFail(), adam, dest, work.externalVersionId) { pct, msg ->
+                native.download(
+                    activeEmailOrFail(), adam, dest, work.externalVersionId,
+                    // Отмену проверяем и между строками вывода: пока движок молчит
+                    // (покупка, запрос ссылки), прогресса нет, и без этого процесс
+                    // жил бы до первой строки PROGRESS.
+                    checkCancelled = { jobs.throwIfCancelled(work.jobId) },
+                ) { pct, msg ->
                     progress(pct, "download", msg)
                 }
             },
+            // Отменённую задачу не докачиваем на Kotlin, даже если процесс
+            // движка успел завершиться ошибкой.
+            { jobs.throwIfCancelled(work.jobId) },
         ) {
             // Частичный файл движка Kotlin-загрузке не нужен (у неё свой формат докачки).
             native.dropPartials(dest)

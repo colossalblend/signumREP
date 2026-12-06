@@ -86,6 +86,8 @@ import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.signumColors
 import java.text.Normalizer
+import androidx.compose.ui.res.stringResource
+import pw.appbank.signum.R
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -118,8 +120,8 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
         ) {
             item {
                 PageHeader(
-                    "Аккаунт",
-                    if (s.auth.authenticated) "Apple ID, история покупок и сохранённые входы" else "Вход в Apple ID",
+                    stringResource(R.string.acc_akkaunt),
+                    if (s.auth.authenticated) stringResource(R.string.acc_apple_id_istoriya_pokupok) else stringResource(R.string.acc_vhod_v_apple_id),
                 )
             }
             if (s.auth.authenticated) {
@@ -135,7 +137,7 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                 if (others.isNotEmpty()) {
                     item {
                         Panel {
-                            SectionTitle("Другие Apple ID")
+                            SectionTitle(stringResource(R.string.acc_drugie_apple_id))
                             Spacer(Modifier.height(6.dp))
                             others.forEachIndexed { index, acc ->
                                 if (index > 0) RowDivider()
@@ -163,9 +165,9 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
 
     if (confirmLogout) {
         ConfirmDialog(
-            title = "Выйти из Apple ID?",
-            text = "Сохранённый вход будет удалён. Аккаунт останется в списке — на него можно вернуться, введя пароль.",
-            confirm = "Выйти",
+            title = stringResource(R.string.acc_vyyti_iz_apple_id),
+            text = stringResource(R.string.acc_sohranennyy_vhod_budet_udalen),
+            confirm = stringResource(R.string.acc_vyyti),
             onConfirm = {
                 confirmLogout = false
                 vm.logout()
@@ -175,9 +177,9 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
     }
     confirmRemove?.let { email ->
         ConfirmDialog(
-            title = "Убрать $email?",
-            text = "Сохранённый вход, история покупок и настройки этого Apple ID будут удалены с телефона.",
-            confirm = "Убрать",
+            title = stringResource(R.string.acc_ubrat, email),
+            text = stringResource(R.string.acc_sohranennyy_vhod_istoriya_pokupok),
+            confirm = stringResource(R.string.sign_ubrat),
             onConfirm = {
                 confirmRemove = null
                 vm.removeAccount(email)
@@ -207,7 +209,7 @@ private fun ActiveAccountCard(s: UiState, onRefresh: () -> Unit, onAdd: () -> Un
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusChip("Активный", c.success)
+                    StatusChip(stringResource(R.string.acc_aktivnyy), c.success)
                     if (state != null && state != SessionState.active && state != SessionState.saved) {
                         Spacer(Modifier.width(6.dp))
                         StatusChip(sessionLabel(state), c.warning)
@@ -218,10 +220,10 @@ private fun ActiveAccountCard(s: UiState, onRefresh: () -> Unit, onAdd: () -> Un
         Spacer(Modifier.height(10.dp))
         Text(
             when {
-                s.historyLoading -> "Загружаем историю покупок…"
-                s.history.isNotEmpty() -> "В истории покупок: ${s.history.size}" + if (s.historyHasMore) "+" else ""
-                s.auth.historySessionSaved -> "Вход в историю покупок сохранён"
-                else -> "Историю покупок можно загрузить ниже"
+                s.historyLoading -> stringResource(R.string.acc_zagruzhaem_istoriyu_pokupok)
+                s.history.isNotEmpty() -> stringResource(R.string.acc_v_istorii_pokupok, s.history.size) + if (s.historyHasMore) "+" else ""
+                s.auth.historySessionSaved -> stringResource(R.string.acc_vhod_v_istoriyu_pokupok)
+                else -> stringResource(R.string.acc_istoriyu_pokupok_mozhno_zagruzit)
             },
             color = c.muted,
             fontSize = 13.sp,
@@ -229,16 +231,16 @@ private fun ActiveAccountCard(s: UiState, onRefresh: () -> Unit, onAdd: () -> Un
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SecondaryButton(
-                "Обновить",
+                stringResource(R.string.dev_obnovit),
                 onClick = onRefresh,
                 icon = Icons.Outlined.Refresh,
                 loading = s.historyLoading,
                 modifier = Modifier.weight(1f),
             )
-            SecondaryButton("Добавить", onClick = onAdd, icon = Icons.Outlined.Add, modifier = Modifier.weight(1f))
+            SecondaryButton(stringResource(R.string.acc_dobavit), onClick = onAdd, icon = Icons.Outlined.Add, modifier = Modifier.weight(1f))
         }
         Spacer(Modifier.height(8.dp))
-        DangerButton("Выйти", onClick = onLogout, icon = Icons.AutoMirrored.Outlined.Logout, modifier = Modifier.fillMaxWidth())
+        DangerButton(stringResource(R.string.acc_vyyti), onClick = onLogout, icon = Icons.AutoMirrored.Outlined.Logout, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -255,17 +257,17 @@ private fun OtherAccountRow(acc: AppleAccountInfo, onSelect: () -> Unit, onRelog
         Column(Modifier.weight(1f)) {
             Text(acc.email, color = c.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                if (ready) "Готов к переключению" else sessionLabel(acc.sessionState),
+                if (ready) stringResource(R.string.acc_gotov_k_pereklyucheniyu) else sessionLabel(acc.sessionState),
                 color = if (ready) c.muted else c.warning,
                 fontSize = 11.sp,
             )
         }
         if (ready) {
-            TextAction("Выбрать", onClick = onSelect)
+            TextAction(stringResource(R.string.acc_vybrat), onClick = onSelect)
         } else {
-            TextAction("Войти", onClick = onRelogin)
+            TextAction(stringResource(R.string.acc_voyti), onClick = onRelogin)
         }
-        TextAction("Убрать", onClick = onRemove, color = c.muted)
+        TextAction(stringResource(R.string.sign_ubrat), onClick = onRemove, color = c.muted)
     }
 }
 
@@ -294,10 +296,10 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
     var showPw by rememberSaveable { mutableStateOf(false) }
     Panel {
         if (s.loginStep == "two_factor") {
-            SectionTitle("Код подтверждения Apple")
+            SectionTitle(stringResource(R.string.acc_kod_podtverzhdeniya_apple))
             Spacer(Modifier.height(6.dp))
             Text(
-                "Введите 6-значный код с доверенного iPhone, iPad или Mac. Если устройств нет — код придёт в SMS.",
+                stringResource(R.string.acc_vvedite_6_znachnyy_kod),
                 color = c.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
@@ -306,26 +308,26 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
             SignumField(
                 s.loginCode,
                 vm::setLoginCode,
-                placeholder = "6 цифр",
+                placeholder = stringResource(R.string.acc_6_tsifr),
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
                 // «Готово» на клавиатуре сразу отправляет код, если он полный.
                 actions = KeyboardActions(onDone = { if (s.loginCode.length == 6 && !s.loginBusy) vm.submitLogin() }),
             )
             Spacer(Modifier.height(10.dp))
             PrimaryButton(
-                "Подтвердить",
+                stringResource(R.string.acc_podtverdit),
                 onClick = vm::submitLogin,
                 loading = s.loginBusy,
                 enabled = s.loginCode.length == 6,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
-            SecondaryButton("Запросить новый код", onClick = vm::resendLoginCode, enabled = !s.loginBusy, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.acc_zaprosit_novyy_kod), onClick = vm::resendLoginCode, enabled = !s.loginBusy, modifier = Modifier.fillMaxWidth())
         } else {
-            SectionTitle(if (s.addingAccount) "Добавить Apple ID" else "Войти в Apple ID")
+            SectionTitle(if (s.addingAccount) stringResource(R.string.acc_dobavit_apple_id) else stringResource(R.string.acc_voyti_v_apple_id))
             Spacer(Modifier.height(4.dp))
             Text(
-                "Пароль хранится только на этом телефоне в зашифрованном виде.",
+                stringResource(R.string.acc_parol_hranitsya_tolko_na),
                 color = c.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
@@ -341,7 +343,7 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
             SignumField(
                 s.loginPassword,
                 vm::setLoginPassword,
-                placeholder = "Пароль",
+                placeholder = stringResource(R.string.acc_parol),
                 visual = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 actions = KeyboardActions(
@@ -353,7 +355,7 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
                     IconButton(onClick = { showPw = !showPw }) {
                         Icon(
                             if (showPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (showPw) "Скрыть пароль" else "Показать пароль",
+                            contentDescription = if (showPw) stringResource(R.string.acc_skryt_parol) else stringResource(R.string.acc_pokazat_parol),
                             tint = c.muted,
                         )
                     }
@@ -361,7 +363,7 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
             )
             Spacer(Modifier.height(12.dp))
             PrimaryButton(
-                "Войти",
+                stringResource(R.string.acc_voyti),
                 onClick = vm::submitLogin,
                 loading = s.loginBusy,
                 enabled = s.loginEmail.isNotBlank() && s.loginPassword.isNotBlank(),
@@ -370,7 +372,7 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
         }
         if (s.addingAccount) {
             Spacer(Modifier.height(8.dp))
-            SecondaryButton("Отмена", onClick = vm::cancelAddAccount, enabled = !s.loginBusy, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.acc_otmena), onClick = vm::cancelAddAccount, enabled = !s.loginBusy, modifier = Modifier.fillMaxWidth())
         }
         StatusLine(s.loginMessage)
     }
@@ -384,7 +386,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
     goInstalls: () -> Unit,
 ) {
     item(key = "history-title") {
-        SectionHeader("История покупок") {
+        SectionHeader(stringResource(R.string.acc_istoriya_pokupok)) {
             if (s.history.isNotEmpty()) {
                 Text("${s.history.size}", color = signumColors.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -394,16 +396,16 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
         SearchField(
             s.historySearch,
             vm::setHistorySearch,
-            placeholder = "Название, разработчик или bundle id",
+            placeholder = stringResource(R.string.acc_nazvanie_razrabotchik_ili_bundle),
         )
     }
     if (s.historyNeeds2fa) {
         item {
             Panel {
-                SectionTitle("Код для истории покупок")
+                SectionTitle(stringResource(R.string.acc_kod_dlya_istorii_pokupok))
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Полная история берётся с reportaproblem.apple.com, Apple просит код. Нет кода под рукой — попробуйте без кода.",
+                    stringResource(R.string.acc_polnaya_istoriya_beretsya_s),
                     color = signumColors.muted,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
@@ -412,19 +414,19 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
                 SignumField(
                     s.history2fa,
                     vm::setHistory2fa,
-                    placeholder = "6 цифр",
+                    placeholder = stringResource(R.string.acc_6_tsifr),
                     keyboard = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 )
                 Spacer(Modifier.height(8.dp))
                 PrimaryButton(
-                    "Загрузить историю",
+                    stringResource(R.string.acc_zagruzit_istoriyu),
                     onClick = { vm.loadHistory(true) },
                     loading = s.historyLoading,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
                 SecondaryButton(
-                    "Попробовать без кода",
+                    stringResource(R.string.acc_poprobovat_bez_koda),
                     onClick = vm::loadHistoryViaLibrary,
                     loading = s.historyLibraryLoading,
                     enabled = !s.historyLoading,
@@ -441,7 +443,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
     ) {
         item {
             SecondaryButton(
-                "Попробовать без кода",
+                stringResource(R.string.acc_poprobovat_bez_koda),
                 onClick = vm::loadHistoryViaLibrary,
                 loading = s.historyLibraryLoading,
                 modifier = Modifier.fillMaxWidth(),
@@ -451,12 +453,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
     if (!s.historyNeeds2fa && s.historySource == HISTORY_SOURCE_LIBRARY && s.history.isNotEmpty()) {
         item {
             Notice(
-                title = "Не все приложения могут отображаться в истории покупок",
-                text = "Список получен без кода подтверждения. Ставить и скачивать отсюда можно, но полную историю лучше открыть с кодом.",
+                title = stringResource(R.string.acc_ne_vse_prilozheniya_mogut),
+                text = stringResource(R.string.acc_spisok_poluchen_bez_koda),
                 tone = NoticeTone.Warning,
             ) {
                 SecondaryButton(
-                    "Повторить с кодом",
+                    stringResource(R.string.acc_povtorit_s_kodom),
                     onClick = vm::retryHistoryWithCode,
                     loading = s.historyLoading,
                     modifier = Modifier.fillMaxWidth(),
@@ -474,8 +476,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
         item {
             EmptyState(
                 icon = Icons.Outlined.History,
-                title = "История пока пуста",
-                text = "Нажмите «Обновить», чтобы загрузить покупки этого Apple ID.",
+                title = stringResource(R.string.acc_istoriya_poka_pusta),
+                text = stringResource(R.string.acc_nazhmite_obnovit_chtoby_zagruzit),
             )
         }
         return
@@ -484,8 +486,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
         item(key = "history-nothing") {
             EmptyState(
                 icon = Icons.Outlined.SearchOff,
-                title = "Ничего не найдено",
-                text = "В истории покупок нет приложений по запросу «${s.historySearch.trim()}».",
+                title = stringResource(R.string.dev_nichego_ne_naydeno),
+                text = stringResource(R.string.acc_v_istorii_pokupok_net, s.historySearch.trim()),
             )
         }
     }
@@ -505,20 +507,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
                     CheckBox(allSelected)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        if (s.historySelected.isEmpty()) "Выбрать все" else "Выбрано: ${s.historySelected.size}",
+                        if (s.historySelected.isEmpty()) stringResource(R.string.acc_vybrat_vse) else stringResource(R.string.acc_vybrano, s.historySelected.size),
                         color = signumColors.text,
                         fontSize = 14.sp,
                         modifier = Modifier.weight(1f),
                     )
                     if (s.historySelected.isNotEmpty()) {
-                        TextAction("Снять", onClick = vm::clearHistorySelection, color = signumColors.muted)
+                        TextAction(stringResource(R.string.acc_snyat), onClick = vm::clearHistorySelection, color = signumColors.muted)
                     }
                 }
                 if (s.historySelected.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PrimaryButton(
-                            "На iPhone",
+                            stringResource(R.string.acc_na_iphone),
                             onClick = {
                                 vm.enqueueSelectedHistory(true)
                                 goInstalls()
@@ -528,7 +530,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
                             modifier = Modifier.weight(1f),
                         )
                         SecondaryButton(
-                            "Скачать",
+                            stringResource(R.string.acc_skachat),
                             onClick = { vm.enqueueSelectedHistory(false) },
                             icon = Icons.Outlined.Download,
                             modifier = Modifier.weight(1f),
@@ -551,13 +553,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SecondaryButton(
-                    "Загрузить ещё",
+                    stringResource(R.string.acc_zagruzit_esche),
                     onClick = { vm.loadMoreHistory(false) },
                     loading = s.historyLoadingMore,
                     modifier = Modifier.weight(1f),
                 )
                 SecondaryButton(
-                    "До конца",
+                    stringResource(R.string.acc_do_kontsa),
                     onClick = { vm.loadMoreHistory(true) },
                     enabled = !s.historyLoadingMore,
                     modifier = Modifier.weight(1f),
@@ -623,18 +625,19 @@ private fun HistoryRow(
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton("Установить", onClick = onInstall, icon = Icons.Outlined.InstallMobile, modifier = Modifier.weight(1f))
-            SecondaryButton("Только файл", onClick = onExport, icon = Icons.Outlined.Download, modifier = Modifier.weight(1f))
+            PrimaryButton(stringResource(R.string.acc_ustanovit), onClick = onInstall, icon = Icons.Outlined.InstallMobile, modifier = Modifier.weight(1f))
+            SecondaryButton(stringResource(R.string.acc_tolko_fayl), onClick = onExport, icon = Icons.Outlined.Download, modifier = Modifier.weight(1f))
         }
     }
 }
 
+@Composable
 private fun sessionLabel(state: SessionState): String = when (state) {
-    SessionState.active, SessionState.saved -> "Готов к восстановлению"
-    SessionState.expired -> "Вход истёк"
-    SessionState.needs_2fa -> "Нужен код"
-    SessionState.damaged -> "Вход повреждён"
-    SessionState.not_saved -> "Нужно подключить"
+    SessionState.active, SessionState.saved -> stringResource(R.string.acc_gotov_k_vosstanovleniyu)
+    SessionState.expired -> stringResource(R.string.acc_vhod_istek)
+    SessionState.needs_2fa -> stringResource(R.string.acc_nuzhen_kod)
+    SessionState.damaged -> stringResource(R.string.acc_vhod_povrezhden)
+    SessionState.not_saved -> stringResource(R.string.acc_nuzhno_podklyuchit)
 }
 
 private fun normalize(value: String): String =
