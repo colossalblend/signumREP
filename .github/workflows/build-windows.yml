@@ -87,7 +87,10 @@ jobs:
           names = set(z.namelist())
           assert any(n.endswith('/signum.exe') or n == 'signum.exe' for n in names)
           assert any(n.endswith('/uninstall.exe') or n == 'uninstall.exe' for n in names)
-          assert any(n.endswith('/resources/apple-tools/windows-x64/v5/ipatool.exe') for n in names)
+          # pack_payload.py пишет пути без ведущего «/» (resources/apple-tools/…),
+          # поэтому проверяем и точное имя, и вложенный путь.
+          ipa = 'resources/apple-tools/windows-x64/v5/ipatool.exe'
+          assert any(n == ipa or n.endswith('/' + ipa) for n in names), 'нет ' + ipa
           print('Windows installer payload:', len(names), 'files')
           PY
 
@@ -96,5 +99,13 @@ jobs:
         with:
           name: signum-windows-installer-1.2.4
           path: installers/Signum_1.2.4_Setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Signum exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: signum-windows-exe-1.2.4
+          path: src-tauri/target/release/signum.exe
           if-no-files-found: error
           retention-days: 14
