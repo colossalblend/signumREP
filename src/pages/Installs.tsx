@@ -1,8 +1,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDown, ArrowUp, ArrowUpCircle, ArrowUpRight, CheckCircle2, CircleDashed, Copy, Download, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2, X, XCircle } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import ActivationModal from "../components/ActivationModal";
 import PageHeader from "../components/PageHeader";
+import { Skeleton } from "../components/Skeleton";
 import { hydrateActivation, takePendingPostInstallActivation } from "../lib/activation";
 import { command, errorMessage } from "../lib/tauri";
 import { tourInstallJob, useTourDemo, useTourSignal } from "../lib/tourStore";
@@ -42,8 +44,17 @@ function historyStatusLabel(status: string): string {
   return labels[status] ?? status;
 }
 
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export default function Installs() {
+  const navigate = useNavigate();
   const [jobs, setJobs] = useState<InstallJob[]>([]);
+  // До первого ответа очереди показываем заглушку, а не «Очередь пуста».
+  const [jobsLoaded, setJobsLoaded] = useState(false);
+  const jobsRef = useRef<InstallJob[]>([]);
+  jobsRef.current = jobs;
   const [history, setHistory] = useState<ActionHistoryEntry[]>([]);
   const [queuePaused, setQueuePaused] = useState(false);
   const [queueBusy, setQueueBusy] = useState(false);
@@ -65,29 +76,42 @@ export default function Installs() {
 
   const load = useCallback(() => Promise.all([
     command<InstallJob[]>("list_install_jobs").then(next => {
-      setJobs(next);
+      // Опрос идёт каждые 3 с: не перерисовываем список, если ничего не поменялось.
+      setJobs(current => sameJson(current, next) ? current : next);
       for (const job of next) {
         if (job.status === "done") tryShowPostInstallActivation(job.id, job);
       }
-    }).catch(() => undefined),
-    command<ActionHistoryEntry[]>("list_action_history").then(setHistory).catch(() => undefined),
+    }).catch(() => undefined).finally(() => setJobsLoaded(true)),
+    command<ActionHistoryEntry[]>("list_action_history")
+      .then(next => setHistory(current => sameJson(current, next) ? current : next)).catch(() => undefined),
     command<{ paused: boolean }>("get_install_queue_status").then(status => setQueuePaused(status.paused)).catch(() => undefined),
   ]), [tryShowPostInstallActivation]);
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 3000);
+    // В свёрнутом/скрытом окне не опрашиваем; при возврате — сразу обновляем.
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 3000);
+    const onVisible = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", onVisible);
     const unlisten = listen<ProgressEvent>("install-progress", ({ payload }) => {
+      // Новая задача — перечитываем список. Вызов вынесен из функции-апдейтера:
+      // в StrictMode React вызывает её дважды, и запрос уходил бы два раза.
+      if (!jobsRef.current.some(j => j.id === payload.job_id)) {
+        void load();
+        return;
+      }
       setJobs(current => {
-        const found = current.find(j => j.id === payload.job_id);
-        if (!found) { void load(); return current; }
-        return current.map(job => job.id === payload.job_id ? { ...job, phase: payload.phase, percent: payload.percent, message: payload.message, status: payload.status, error: payload.error } : job);
+        return current.map(job => job.id === payload.job_id ? { ...job, phase: payload.phase, percent: payload.percent, message: payload.message, status: payload.status, error: payload.error, error_hint: payload.error_hint } : job);
       });
       if (payload.status === "done") {
         tryShowPostInstallActivation(payload.job_id);
       }
     });
-    return () => { window.clearInterval(timer); void unlisten.then(fn => fn()); };
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      void unlisten.then(fn => fn());
+    };
   }, [load, tryShowPostInstallActivation]);
 
   const tourDemo = useTourDemo();
@@ -163,6 +187,9 @@ export default function Installs() {
     }
   }
 
+  // Стабильный колбэк для memo-строк заданий: прогресс одного задания не должен
+  // перерисовывать весь список.
+  const reloadJobs = useCallback(() => { void load(); }, [load]);
   const shownJobs = useMemo(() => (tourJob ? [tourJob, ...jobs] : jobs), [jobs, tourJob]);
   const filteredJobs = useMemo(() => shownJobs.filter(job => {
     if (jobFilter === "active") return job.status === "queued" || job.status === "running";
@@ -260,13 +287,41 @@ export default function Installs() {
             ))}
           </div>
           {jobs.some(job => job.status === "done" || job.status === "failed" || job.status === "cancelled") && (
-            <button type="button" className="btn-secondary px-2.5 py-1.5 text-[11px]" onClick={() => void command<void>("clear_finished_install_jobs").then(load)}>
+            <button type="button" className="btn-secondary px-2.5 py-1.5 text-[11px]" onClick={() => void command<void>("clear_finished_install_jobs").then(load).catch(e => setQueueError(errorMessage(e)))}>
               <Trash2 size={13} />Очистить завершённые
             </button>
           )}
         </div>
       )}
-      {filteredJobs.length === 0 ? <div className="panel flex min-h-72 flex-col items-center justify-center text-center"><div className="rounded-2xl bg-white/5 p-4 text-slate-600"><Download size={30} /></div><h2 className="mt-4 font-bold">{shownJobs.length ? "Ничего не найдено" : "Очередь пуста"}</h2><p className="mt-2 max-w-md text-sm text-slate-500">{shownJobs.length ? "Для этого фильтра задач нет." : "Выберите приложение в каталоге, скачайте его или укажите файл с компьютера. Здесь же появятся обновления для того, что уже стоит на iPhone."}</p></div> : filteredJobs.map(job => <div className="mb-3" key={job.id}><JobRow job={job} demo={job.id === tourInstallJob.id} onChanged={() => void load()} /></div>)}
+      {!jobsLoaded && shownJobs.length === 0 ? (
+        <div role="status" aria-label="Загрузка очереди" className="space-y-3">
+          {[0, 1].map(i => (
+            <div key={i} className="panel flex items-center gap-4 p-5">
+              <Skeleton className="h-9 w-9 rounded-xl" />
+              <div className="min-w-0 flex-1">
+                <Skeleton className="h-4 w-1/3" />
+                <Skeleton className="mt-2 h-3 w-1/2" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : filteredJobs.length === 0 ? (
+        <div className="panel flex min-h-72 flex-col items-center justify-center p-6 text-center">
+          <div className="rounded-2xl bg-white/5 p-4 text-slate-500"><Download size={30} /></div>
+          <h2 className="mt-4 font-bold">{shownJobs.length ? "Ничего не найдено" : "Очередь пуста"}</h2>
+          <p className="mt-2 max-w-md text-sm text-slate-500">{shownJobs.length ? "Для этого фильтра задач нет." : "Выберите приложение в каталоге, скачайте его или укажите файл с компьютера. Здесь же появятся обновления для того, что уже стоит на iPhone."}</p>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            {shownJobs.length ? (
+              <button type="button" className="btn-secondary" onClick={() => setJobFilter("all")}>Показать все</button>
+            ) : (
+              <>
+                <button type="button" className="btn-primary" onClick={() => navigate("/")}>Открыть Каталог</button>
+                <button type="button" className="btn-secondary" onClick={() => navigate("/ipa-signing")}>Выбрать IPA-файл</button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : filteredJobs.map(job => <div className="cv-row mb-3" key={job.id}><JobRow job={job} demo={job.id === tourInstallJob.id} onChanged={reloadJobs} /></div>)}
     </div>
     {history.length > 0 && (
       <section className="mt-10">
@@ -298,7 +353,7 @@ export default function Installs() {
   </div>;
 }
 
-function JobRow({ job, onChanged, demo = false }: { job: InstallJob; onChanged: () => void; demo?: boolean }) {
+function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChanged: () => void; demo?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const Icon = job.status === "done" ? CheckCircle2 : job.status === "failed" ? XCircle : job.status === "cancelled" ? X : job.status === "running" ? LoaderCircle : CircleDashed;
@@ -309,7 +364,8 @@ function JobRow({ job, onChanged, demo = false }: { job: InstallJob; onChanged: 
       ? "Не удалось скачать файл. Проверьте интернет, вход в Apple ID и доступ к папке экспорта. Подключать iPhone для скачивания не нужно."
       : errorMessage(job.error)
     : job.message;
-  const actionHint = job.error ? errorHint(details, exportJob) : "";
+  // Подсказка из Rust точнее общей; если в тексте ошибки уже есть «Что сделать» — не дублируем.
+  const actionHint = !job.error ? "" : job.error_hint ?? (/что сделать/i.test(details) ? "" : errorHint(details, exportJob));
   const canCancel = job.status === "queued" || job.status === "running";
   const indeterminate = job.status === "running" && job.percent < 1;
 
@@ -402,6 +458,10 @@ function JobRow({ job, onChanged, demo = false }: { job: InstallJob; onChanged: 
     </div>
   </div>;
 }
+
+// Строка задания в memo: события прогресса меняют только своё задание (map со spread),
+// остальные строки сохраняют ссылку и не перерисовываются.
+const JobRow = memo(JobRowImpl);
 
 function errorHint(message: string, exportJob = false): string {
   const value = message.toLowerCase();

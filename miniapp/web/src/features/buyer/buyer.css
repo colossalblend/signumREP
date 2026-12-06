@@ -976,15 +976,18 @@
   display: flex;
   align-items: center;
   gap: 18px;
-  padding: 20px;
+  min-width: 0;
+  padding: 18px;
 }
 
+/* Не задаём фиксированные 64px: официальные «*-colors.png» альбомные и при
+   квадратном ограничителе становились мелкими. Размером управляет сам
+   PhoneProductImage, а flex не даёт ему сжаться рядом с длинным названием. */
 .picker-summary__art {
   display: grid;
   place-items: center;
-  width: 64px;
   flex: none;
-  filter: drop-shadow(0 12px 18px rgb(0 0 0 / 0.25));
+  min-width: 0;
 }
 
 .picker-summary__text {
@@ -1000,6 +1003,7 @@
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.15;
+  overflow-wrap: anywhere;
 }
 
 .picker-models {
@@ -1720,6 +1724,23 @@
 @media (max-width: 360px) {
   .how {
     grid-template-columns: 1fr;
+  }
+
+  .picker-summary {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 16px;
+  }
+
+  .picker-summary__art {
+    align-self: center;
+  }
+
+  .picker-summary__text {
+    width: 100%;
+    align-items: center;
+    text-align: center;
   }
 }
 

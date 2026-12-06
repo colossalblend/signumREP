@@ -1,15 +1,54 @@
 {
-  "v5_mode": "ipatool-cpp from Sorvigolova/ipatool 1.3.4; embedded Store authentication/SAP/KBSync",
-  "v5_source": "https://github.com/Sorvigolova/ipatool/releases/tag/1.3.4",
+  "v5_mode": "ipatool-cpp from Sorvigolova/ipatool 1.3.7; embedded Store authentication/SAP/KBSync, native system-proxy resolution and CA pinning on init./auth.itunes.apple.com",
+  "v5_source": "https://github.com/Sorvigolova/ipatool/releases/tag/v1.3.7",
   "v4_mode": "ipatool-go (sapfix): signs Apple actions locally, needs libunicorn.dll on Windows",
   "v2_mode": "Go sapfix: X-Apple-ActionSignature via sapsigner (Unicorn FairPlay) or macOS CommerceKit",
   "source": "C:\\ipatool\\ipatool-main (majd/ipatool + sapfix SignAction)",
   "helper": "sapsigner / sapsign-ssh / IPATOOL_SAP_HELPER",
   "v3_mode": "Preserved legacy ipatool-cpp; not selected when SAP helper is present",
-  "verified_at": "2026-11-25",
-  "v5_version": "1.3.4",
-  "device_tools": "kda2495/IPA_Downloader 4.5.1",
-  "device_tools_release": "https://github.com/kda2495/IPA_Downloader/releases/tag/4.5.1",
-  "ipa_downloader_sha256": "b7888586773a5a4f1e51616515231208dd94de64cbd0408c5cac805c3c4b7486",
-  "note": "kbsync sidecars (kbsync.exe, assets.bin, libunicorn.dll, ucworker.dll) are not part of IPA_Downloader 4.5.1 and are carried over from the 1.3.2 bundle"
+  "verified_at": "2026-12-06",
+  "v5_version": "1.3.7",
+  "v5_previous_version": "1.3.6",
+  "v5_upgrade_reason": "1.3.7 adds native system-proxy resolution on all three desktop platforms (Windows WinINET/WPAD/PAC, macOS SCDynamicStoreCopyProxies, Linux libproxy via dlopen) with a proxy->direct fallback, so a standalone engine no longer needs the GUI to export *_PROXY. It also pins the two fixed Apple hosts to an embedded Apple CA bundle, and stamps a real VERSIONINFO + application manifest into the Windows EXE. Carried over from 1.3.6: the kbsync blob is no longer cached in the account file (upstream 1da49b3), which removed the torn-write race behind slow or failing Apple ID sign-in in Signum.",
+  "v5_upstream_commits": {
+    "03ace40718034bdb3709abf8b2ccbc2693713971": "Proxy servers now supported (Windows WinHTTP proxy + Apple CA pinning on init./auth.itunes.apple.com)",
+    "1b80352fe23b9178f3c10f250725228f68e9ee1c": "Proxy support for all platforms (win_proxy.cpp -> system_proxy.cpp; macOS SystemConfiguration, Linux libproxy via dlopen)",
+    "f2ab75e5e5251e74942e2087e9cfe40015a0d8bd": "Added version (VERSIONINFO + app.manifest generated from CMake project version)",
+    "5db0af9e49078c3f5a02da9280be5419b51a2b0f": "Mbedtls v4 vcpkg overlay added (required to build from source)",
+    "852bb24ef1e0aef01812b94d76721cab5c3c391f": "tag v1.3.7 (release.yml packaging)"
+  },
+  "v5_runtime_notes": {
+    "cert_pinning": "1.3.7 verifies init.itunes.apple.com and auth.itunes.apple.com against an embedded Apple CA bundle instead of the system trust store. A TLS-intercepting local AV (Kaspersky, ESET) or a corporate MITM proxy will fail that check and break sign-in at the bag/authenticate step, even though a browser works.",
+    "cert_pinning_escape": "Set IPATOOL_NO_PIN=1 in the engine environment to fall back to the system trust store. Recommended GUI behaviour: on an SSL/connect failure against init./auth.itunes.apple.com, retry once with IPATOOL_NO_PIN=1 and tell the user their antivirus is inspecting HTTPS.",
+    "proxy_precedence": "An explicit HTTPS_PROXY / https_proxy / ALL_PROXY / all_proxy in the environment wins; the engine then leaves proxy handling to libcurl. Only when none is set does it read the OS configuration.",
+    "proxy_fallback": "If the resolved proxy itself cannot be reached (DNS, TCP connect, CONNECT/SOCKS handshake) the engine retries the request once directly, so a stale system proxy no longer looks like 'no internet'.",
+    "linux_libproxy": "Linux proxy detection dlopen()s libproxy.so.1 at runtime. It is optional: without it the engine falls back to the *_PROXY env vars only. Package it as a Recommends, not a hard dependency.",
+    "kbsync": "Since 1.3.6 kbsync is never cached in ~/.ipatool/account; it is generated fresh (about 3 s) per run and `kbsync --refresh` no longer exists."
+  },
+  "v5_release_assets_sha256": {
+    "ipatool-cpp-1.3.7-windows-amd64.zip": "445687784a5c905fb7f2313731562bdc8cc6e32e48b60e0283db937a0a4dee15",
+    "ipatool-cpp-1.3.7-macOS-arm64.zip": "adc07484b9216d679c556e8f775700f7b13b72109e54017dbe21c8140239f781",
+    "ipatool-cpp-1.3.7-macOS-amd64.zip": "c474d4de9b4b4dca63382b70f6cec162f167177a04cae0856bdee78bc3494c3f",
+    "ipatool-cpp-1.3.7-linux-amd64.zip": "68c702290b11ac7f06103742d8bdba46fa9e52adab490bbd2247ee8a88afff63"
+  },
+  "v5_release_assets_size": {
+    "ipatool-cpp-1.3.7-windows-amd64.zip": 24833203,
+    "ipatool-cpp-1.3.7-macOS-arm64.zip": 25083932,
+    "ipatool-cpp-1.3.7-macOS-amd64.zip": 25214518,
+    "ipatool-cpp-1.3.7-linux-amd64.zip": 25786959
+  },
+  "v5_previous_release_assets_sha256": {
+    "ipatool-cpp-1.3.6-windows-amd64.zip": "5620274be253ebe175720888db7bc9d4d94ca725aea9f4b7551e6174a9addd4b",
+    "ipatool-cpp-1.3.6-macOS-arm64.zip": "9b01b3a27aa1b326d982568803e2f340c32af7c8b53d076966b7ebadca18449d",
+    "ipatool-cpp-1.3.6-macOS-amd64.zip": "202ad5eb775e83345bcbd25ba200653cc4c7e6f0d584ff894499b12fcd1859b7",
+    "ipatool-cpp-1.3.6-linux-amd64.zip": "dff0aef0036812a40ed1b8636a8f868476ab14d67bd31cb406a422ef6e93a950"
+  },
+  "v5_tag_naming": "Upstream tags are inconsistent: 1.3.4, 1.3.5 and 1.3.6 have no prefix, v1.3.7 does. Archive names stay 'ipatool-cpp-<version>-<platform>.zip' without the v.",
+  "v5_via": "upstream GitHub release (byte-identical to kda2495/IPA_Downloader master after 4.6.2)",
+  "v5_vendored_source": "third_party/ipatool-cpp (upstream v1.3.7 852bb24 + Signum patches, see SIGNUM-VENDOR.md); build with scripts/build-ipatool-cpp.sh or .github/workflows/build-ipatool-cpp.yml",
+  "upstream_recheck_2026-12-06": {
+    "ipatool": "Sorvigolova/ipatool: newest tag is still v1.3.7 (852bb24); third_party/ipatool-cpp/upstream re-diffed against `git archive v1.3.7` - identical, all 5 Signum patches apply cleanly",
+    "ipa_downloader": "kda2495/IPA_Downloader master 993007b ($ScriptVersion 4.6.3, untagged; newest tag 4.6.2): commits after e3c7a72 touch only IPA_Downloader.ps1 strings/version; MainApp binaries are byte-identical (ipatool-cpp 1.3.7 sha256 as recorded per platform)",
+    "engine_usage_doc": "docs/ipa-downloader-engine-usage-2026-12.md"
+  }
 }

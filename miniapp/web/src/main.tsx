@@ -11,7 +11,12 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 
 import { initTelegram, normalizeLaunchHash, waitForTelegramSdk } from "./lib/telegram";
+import { initPerformanceProfile } from "./lib/performance";
 import { JuicyBackground, LiquidGlassDefs } from "./components/ui";
+
+// Ставим data-performance до первого кадра React: иначе WebView сначала создаст
+// тяжёлые полноэкранные слои, а затем тут же уничтожит их, что видно как рывок.
+initPerformanceProfile();
 
 /*
  * SDK Telegram теперь грузится с defer (index.html), а не блокирующим синхронным тегом —

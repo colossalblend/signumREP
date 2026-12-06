@@ -259,10 +259,69 @@ fn proxy_reachable(url: &str) -> bool {
 }
 
 /// В журнал — без логина и пароля, если они вдруг есть в адресе.
-fn redact(url: &str) -> String {
+pub(crate) fn redact(url: &str) -> String {
     match (url.split_once("://"), url.rsplit_once('@')) {
         (Some((scheme, _)), Some((_, host))) => format!("{scheme}://***@{host}"),
         _ => url.to_string(),
+    }
+}
+
+/// Сколько помним, что прокси из настроек Signum рабочий.
+const PREFLIGHT_OK_FOR: Duration = Duration::from_secs(180);
+/// Отказ помним недолго: человек мог уже поднять прокси или поправить порт.
+const PREFLIGHT_FAIL_FOR: Duration = Duration::from_secs(20);
+const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Проверка прокси из настроек Signum перед запросами к Apple.
+///
+/// Системный прокси проверяется в [`system_proxy_url`] и при отказе просто
+/// пропускается. Прокси, который человек вписал сам, молча обходить нельзя —
+/// его включают ровно затем, чтобы к Apple не ходить напрямую. Поэтому вместо
+/// минутного таймаута внутри ipatool отвечаем сразу и понятно: «Прокси не
+/// отвечает». Проверяем настоящим запросом к узлу Apple через прокси (CONNECT
+/// для HTTP, рукопожатие для SOCKS): любой HTTP-ответ значит, что путь есть.
+pub(crate) async fn preflight_configured_proxy(url: &str) -> Result<(), String> {
+    static CACHE: OnceLock<Mutex<Option<(String, Instant, Result<(), String>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Some((cached_url, at, verdict)) = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+    {
+        let ttl = if verdict.is_ok() { PREFLIGHT_OK_FOR } else { PREFLIGHT_FAIL_FOR };
+        if cached_url == url && at.elapsed() < ttl {
+            return verdict.clone();
+        }
+    }
+    let verdict = probe_through_proxy(url).await;
+    match &verdict {
+        Ok(()) => crate::diag_log::note("app", &format!("proxy preflight: {} ok", redact(url))),
+        Err(error) => crate::diag_log::note("app", &format!("proxy preflight failed: {error}")),
+    }
+    *cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some((url.to_string(), Instant::now(), verdict.clone()));
+    verdict
+}
+
+async fn probe_through_proxy(url: &str) -> Result<(), String> {
+    let shown = redact(url);
+    let fail = |why: String| {
+        format!(
+            "Прокси не отвечает: {shown} ({why}). Проверьте адрес, порт и логин прокси в настройках Signum или выключите прокси."
+        )
+    };
+    let proxy = reqwest::Proxy::all(url).map_err(|error| fail(error.to_string()))?;
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .connect_timeout(PREFLIGHT_TIMEOUT)
+        .timeout(PREFLIGHT_TIMEOUT)
+        .build()
+        .map_err(|error| fail(error.to_string()))?;
+    match client.head(format!("https://{PROBE_HOST}/")).send().await {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_timeout() => Err(fail(format!("нет ответа за {} с", PREFLIGHT_TIMEOUT.as_secs()))),
+        Err(error) if error.is_connect() => Err(fail("не удалось подключиться к прокси или через него к Apple".into())),
+        Err(error) => Err(fail(error.to_string())),
     }
 }
 

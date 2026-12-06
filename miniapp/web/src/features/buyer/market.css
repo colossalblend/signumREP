@@ -1,0 +1,185 @@
+/* ─────────────── Каталог: витрина, фильтры, строки ───────────────
+   Подключается ПОСЛЕ buyer.css и дополняет его: здесь только то, что касается
+   новой вёрстки Маркета, чтобы остальные экраны покупателя не затрагивались.
+   ──────────────────────────────────────────────────────────── */
+
+/* ─────────────── Витрина дня ─────────────── */
+
+.market-featured {
+  margin-bottom: 18px;
+}
+
+.featured {
+  --featured-color: var(--tangerine);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  padding: 16px;
+  text-align: left;
+  color: inherit;
+  overflow: hidden;
+}
+
+/* Цветной отсвет от иконки приложения. Это обычный градиент без blur и без
+   отдельного слоя: на скорость прокрутки не влияет. */
+.featured::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: radial-gradient(90% 120% at 86% -20%, color-mix(in srgb, var(--featured-color) 30%, transparent), transparent 64%);
+  pointer-events: none;
+}
+
+.featured__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+.featured__badge svg {
+  width: 12px;
+  height: 12px;
+}
+
+.featured__body {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.featured__text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.featured__title {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.featured__dev {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.featured__meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 3px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+
+.featured__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.featured__sales {
+  color: var(--text-3);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.featured__price {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* ─────────────── Залипающая панель фильтров ─────────────── */
+
+/* Строка поиска и категории остаются под рукой на длинном списке.
+   Фон непрозрачный (не стекло): закреплённый элемент с backdrop-filter — это
+   пересчёт размытия на КАЖДЫЙ кадр прокрутки, самый дорогой сценарий для WebView. */
+.market-filters {
+  position: sticky;
+  top: calc(var(--inset-top) + 64px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 calc(var(--gutter) * -1) 14px;
+  padding: 10px var(--gutter) 8px;
+  background: linear-gradient(180deg, var(--bg) 72%, transparent 100%);
+}
+
+.market-filters .market-cats {
+  margin-bottom: 0;
+}
+
+/* На слабых устройствах sticky с полупрозрачным градиентом тоже заставляет
+   браузер держать отдельный слой — делаем фон плотным. */
+:root[data-performance="lite"] .market-filters {
+  background: var(--bg);
+}
+
+/* ─────────────── Строка каталога ─────────────── */
+
+.app-row__dev {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.app-row__price {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+/* Цена теперь в капсуле, поэтому шеврону нужно чуть больше воздуха. */
+.app-row__trail {
+  gap: 8px;
+}
+
+/* ─────────────── Лента продавцов ─────────────── */
+
+.market-sellers .section-title {
+  align-items: center;
+}
+
+/* ─────────────── Узкие экраны ─────────────── */
+
+@media (max-width: 360px) {
+  .featured__title {
+    font-size: 18px;
+  }
+  .featured__foot {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .app-row__price {
+    height: 26px;
+    padding: 0 8px;
+  }
+}

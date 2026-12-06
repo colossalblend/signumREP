@@ -3,11 +3,13 @@ import { open, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { ChevronRight, ClipboardCopy, Cloud, Database, FileText, FolderOpen, GraduationCap, Info, KeyRound, LoaderCircle, Monitor, Moon, PackageOpen, Play, RefreshCw, Save, Square, Sun, Trash2, Wrench, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate } from "react-router-dom";
+import BonjourNotice from "../components/BonjourNotice";
 import PageHeader from "../components/PageHeader";
 import ToggleSwitch from "../components/ToggleSwitch";
 import { applyAppearance } from "../lib/appearance";
 import { command, errorMessage, setDetailedErrors } from "../lib/tauri";
-import { resetOnboarding } from "../lib/tourStore";
+import { requestTourStart, savedTourStep, useTourDemo } from "../lib/tourStore";
+import { STEPS as TOUR_STEPS } from "../components/tour/steps";
 import type { AppSettings, AppVersionInfo, CachedIpa, IcloudEnsureResult, IcloudSetupProgress, IpatoolEngine, IpatoolKeychainMode, OtaUpdateInfo } from "../types";
 
 function isWindowsClient(): boolean {
@@ -120,6 +122,9 @@ function settingsSnapshot(s: AppSettings): string {
 
 export default function Settings() {
   const navigate = useNavigate();
+  // Перечитываем сохранённый шаг, когда обучение закрывается.
+  const tourRunning = useTourDemo();
+  const tourResumeStep = useMemo(() => (tourRunning ? 0 : savedTourStep()), [tourRunning]);
   const [settings, setSettings] = useState<AppSettings>(empty);
   const [savedSettings, setSavedSettings] = useState<AppSettings | null>(null);
   const [busy, setBusy] = useState(true);
@@ -184,9 +189,11 @@ export default function Settings() {
   useEffect(() => {
     Promise.all([
       command<AppSettings>("get_settings"),
-      command<number>("get_cache_size"),
-      command<CachedIpa[]>("list_cached_ipas"),
-      command<AppVersionInfo>("get_app_version_info"),
+      // Второстепенные данные не должны ронять весь экран: при сбое одного
+      // вызова раньше не показывались и сами настройки.
+      command<number>("get_cache_size").catch(() => null),
+      command<CachedIpa[]>("list_cached_ipas").catch(() => [] as CachedIpa[]),
+      command<AppVersionInfo>("get_app_version_info").catch(() => null),
       command<{ active: boolean; hasLog: boolean }>("get_diag_status").catch(() => ({ active: false, hasLog: false })),
     ])
       .then(async ([s, bytes, ipas, versionInfo, diag]) => {
@@ -199,9 +206,9 @@ export default function Settings() {
         setSavedSettings(next);
         setDetailedErrors(s.detailed_errors);
         applyAppearance(s);
-        setCache(formatBytes(bytes));
+        if (bytes !== null) setCache(formatBytes(bytes));
         setCachedIpas(ipas);
-        setAppVersion(versionInfo);
+        if (versionInfo) setAppVersion(versionInfo);
         setDiagActive(!!diag.active);
         setDiagHasLog(!!diag.hasLog);
         await loadRandomPassphrase(mode);
@@ -442,17 +449,18 @@ export default function Settings() {
             на iPhone. Ничего менять не придётся — просто пройдём по шагам.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-secondary shrink-0"
-          onClick={() => {
-            resetOnboarding();
-            window.location.reload();
-          }}
-        >
-          <GraduationCap size={15} />
-          Пройти заново
-        </button>
+        <div className="flex shrink-0 flex-wrap gap-2">
+          {tourResumeStep > 0 && tourResumeStep < TOUR_STEPS.length && (
+            <button type="button" className="btn-primary" onClick={() => requestTourStart(tourResumeStep)}>
+              <Play size={15} />
+              Продолжить с шага {tourResumeStep + 1}
+            </button>
+          )}
+          <button type="button" className="btn-secondary" onClick={() => requestTourStart(0)}>
+            <GraduationCap size={15} />
+            {tourResumeStep > 0 ? "Сначала" : "Пройти заново"}
+          </button>
+        </div>
       </section>
 
       <section className="panel mt-5 p-6">
@@ -501,7 +509,7 @@ export default function Settings() {
           </div>
         </div>
 
-        <div className="mt-5 border-t border-white/[0.06] pt-5">
+        <div data-tour="settings-proxy" className="mt-5 border-t border-white/[0.06] pt-5">
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="text-xs font-semibold text-slate-200">Прокси для Apple</div>
@@ -860,6 +868,7 @@ export default function Settings() {
               </div>
             </div>
           )}
+          {isWindowsClient() && <BonjourNotice />}
         </section>
       </div>
 

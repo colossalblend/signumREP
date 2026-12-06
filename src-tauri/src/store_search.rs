@@ -110,17 +110,16 @@ fn needs_account_lookup(query: &str, apps: &[StoreSearchApp]) -> bool {
 async fn itunes_search_apps(query: &str) -> Vec<StoreSearchApp> {
     let Ok(client) = http_client() else { return Vec::new(); };
     let responses = if query.chars().all(|ch| ch.is_ascii_digit()) {
-        match client.get(ITUNES_LOOKUP).query(&[("id", query), ("entity", "software")]).send().await {
-            Ok(response) if response.status().is_success() => response.json::<JsonValue>().await.ok()
+        match crate::apple_http::get_with_retry(client.get(ITUNES_LOOKUP).query(&[("id", query), ("entity", "software")])).await {
+            Ok(response) => response.json::<JsonValue>().await.ok()
                 .map(|value| parse_itunes_apps(&value)).unwrap_or_default(),
             _ => Vec::new(),
         }
     } else {
         futures_util::future::join_all(["ru", "us"].into_iter().map(|country| async move {
-            let Ok(response) = client.get(ITUNES_SEARCH).query(&[
+            let Ok(response) = crate::apple_http::get_with_retry(client.get(ITUNES_SEARCH).query(&[
                 ("term", query), ("entity", "software"), ("country", country), ("limit", "50"),
-            ]).send().await else { return Vec::new(); };
-            if !response.status().is_success() { return Vec::new(); }
+            ])).await else { return Vec::new(); };
             response.json::<JsonValue>().await.ok().map(|value| parse_itunes_apps(&value)).unwrap_or_default()
         })).await.into_iter().flatten().collect()
     };
@@ -499,7 +498,7 @@ async fn itunes_developers(query: &str, country: &str) -> Vec<StoreDeveloper> {
     let Ok(client) = http_client() else {
         return Vec::new();
     };
-    let Ok(response) = client
+    let request = client
         .get(ITUNES_SEARCH)
         .query(&[
             ("term", query),
@@ -507,15 +506,10 @@ async fn itunes_developers(query: &str, country: &str) -> Vec<StoreDeveloper> {
             ("attribute", "softwareDeveloper"),
             ("country", country),
             ("limit", "60"),
-        ])
-        .send()
-        .await
-    else {
+        ]);
+    let Ok(response) = crate::apple_http::get_with_retry(request).await else {
         return Vec::new();
     };
-    if !response.status().is_success() {
-        return Vec::new();
-    }
     let Ok(value) = response.json::<JsonValue>().await else {
         return Vec::new();
     };
@@ -564,22 +558,17 @@ async fn itunes_artist_apps(artist_id: &str, country: &str) -> Vec<StoreSearchAp
     let Ok(client) = http_client() else {
         return Vec::new();
     };
-    let Ok(response) = client
+    let request = client
         .get(ITUNES_LOOKUP)
         .query(&[
             ("id", artist_id),
             ("entity", "software"),
             ("country", country),
             ("limit", &DEVELOPER_APPS_LIMIT.to_string()),
-        ])
-        .send()
-        .await
-    else {
+        ]);
+    let Ok(response) = crate::apple_http::get_with_retry(request).await else {
         return Vec::new();
     };
-    if !response.status().is_success() {
-        return Vec::new();
-    }
     let Ok(value) = response.json::<JsonValue>().await else {
         return Vec::new();
     };

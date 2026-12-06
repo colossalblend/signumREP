@@ -200,6 +200,8 @@ export interface PurchaseHistoryResult {
   sessionSaved?: boolean;
                                       
   fromCache?: boolean;
+  /** Когда список получен от Apple (unix-секунды). */
+  cachedAtUnix?: number | null;
                                        
   debugLogPath?: string | null;
   /** `reportproblem` — полная история; `library` — ipatool без кода, может быть неполной. */
@@ -384,6 +386,8 @@ export interface InstallJob {
   message: string;
   status: JobStatus;
   error?: string;
+  /** «Что сделать» по ошибке Apple/ipatool, подобранное в Rust (apple_errors). */
+  error_hint?: string;
   created_at: number;
   kind?: InstallJobKind;
   retryable?: boolean;
@@ -396,6 +400,7 @@ export interface ProgressEvent {
   message: string;
   status: JobStatus;
   error?: string;
+  error_hint?: string;
 }
 
 export type SessionState = "active" | "saved" | "expired" | "needs_2fa" | "damaged" | "not_saved";
@@ -536,6 +541,8 @@ export interface AppSettings {
   proxy_user: string;
   proxy_password: string;
   favorite_app_ids?: string[];
+  /** Каталожные id, для которых не предлагать обновления («Заморозить версию»). */
+  frozen_app_ids?: string[];
   auto_resign_before_expiry?: boolean;
   downloads_dir: string;
   exports_dir: string;

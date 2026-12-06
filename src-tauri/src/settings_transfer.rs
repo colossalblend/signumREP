@@ -877,6 +877,10 @@ pub async fn import_signum_settings(
         // при сохранении, а войти придётся заново.
         crate::ipatool_debug_log("settings import: random keychain mode without passphrase");
     }
+    // save_settings берёт список замороженных приложений из файла на диске,
+    // а не из переданных настроек, — поэтому файл кладём заранее.
+    let raw_settings = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    write_atomic(&crate::settings_path(&app)?, raw_settings.as_bytes())?;
     crate::save_settings(app.clone(), settings)?;
 
     crate::auth_cache::invalidate_all();

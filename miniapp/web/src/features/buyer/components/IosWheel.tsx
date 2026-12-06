@@ -21,8 +21,8 @@ export function IosWheel({ values, value, onChange, isDimmed, label }: IosWheelP
   const ref = useRef<HTMLDivElement>(null);
   const reduce = useReducedMotion();
   const lastIndex = useRef(Math.max(0, values.indexOf(value)));
-  const settle = useRef<number>();
-  const frame = useRef<number>();
+  const settle = useRef<number | undefined>(undefined);
+  const frame = useRef<number | undefined>(undefined);
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
 

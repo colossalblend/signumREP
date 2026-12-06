@@ -9,8 +9,8 @@ export default defineConfig({
     {
       name: "setup-index-html",
       closeBundle() {
-        const from = path.resolve(__dirname, "setup-dist/setup.html");
-        const to = path.resolve(__dirname, "setup-dist/index.html");
+        const from = path.resolve(import.meta.dirname, "setup-dist/setup.html");
+        const to = path.resolve(import.meta.dirname, "setup-dist/index.html");
         if (fs.existsSync(from)) fs.renameSync(from, to);
       },
     },
@@ -19,8 +19,8 @@ export default defineConfig({
   build: {
     outDir: "setup-dist",
     emptyOutDir: true,
-    rollupOptions: {
-      input: path.resolve(__dirname, "setup.html"),
+    rolldownOptions: {
+      input: path.resolve(import.meta.dirname, "setup.html"),
     },
   },
 });

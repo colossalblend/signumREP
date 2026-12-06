@@ -292,6 +292,25 @@ export default function IpaSigning() {
           <FileArchive size={18} className="text-brand-300" />
           Файл
         </div>
+        {!ipaPath && !shownInspect && !inspecting ? (
+          <div className="mt-4 flex flex-col items-center rounded-xl border border-dashed border-white/10 bg-black/10 px-6 py-8 text-center">
+            <div className="rounded-2xl bg-white/5 p-3.5 text-slate-500"><FileArchive size={26} /></div>
+            <h3 className="mt-3 text-sm font-bold text-theme">Файл не выбран</h3>
+            <p className="mt-1.5 max-w-md text-xs leading-5 text-slate-500">
+              Укажите .ipa на компьютере — Signum проверит, подписан ли он, и предложит установить на iPhone или сохранить.
+              Нет файла — скачайте приложение из Каталога.
+            </p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <button type="button" className="btn-primary" onClick={() => void chooseIpa()}>
+                <Upload size={16} />
+                Выбрать файл
+              </button>
+              <button type="button" className="btn-secondary" onClick={() => navigate("/")}>
+                Открыть Каталог
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button type="button" className="btn-secondary" onClick={() => void chooseIpa()}>
             <Upload size={16} />
@@ -303,6 +322,7 @@ export default function IpaSigning() {
             </button>
           )}
         </div>
+        )}
         {ipaName && (
           <p className="mt-3 break-all text-xs text-slate-400">{ipaName}</p>
         )}
