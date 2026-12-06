@@ -1419,5 +1419,8 @@ html.light .setup-error { color: #be123c; background: #fff1f2; }
   opacity: calc(1 - var(--logo-on, 0));
 }
 .signum-logo__tint {
-  background: linear-gradient(135deg, rgb(var(--logo-from)) 0%, rgb(var(--logo-mid)) 50%, rgb(var(--logo-to)) 100%);
+  /* Белый блик слева сверху — как на исходной иконке. */
+  background:
+    radial-gradient(120% 90% at 8% 0%, rgb(255 255 255 / 0.26) 0%, rgb(255 255 255 / 0.1) 38%, rgb(255 255 255 / 0) 68%),
+    linear-gradient(135deg, rgb(var(--logo-from)) 0%, rgb(var(--logo-mid)) 50%, rgb(var(--logo-to)) 100%);
 }

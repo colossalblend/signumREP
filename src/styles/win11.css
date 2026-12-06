@@ -875,8 +875,12 @@ html[data-design="win11"] .transition-colors {
   from { opacity: 0; transform: translateY(28px); }
   to { opacity: 1; transform: none; }
 }
+/* Заливка только «backwards», не «both»: анимация transform, застывшая на
+   последнем кадре, делает страницу контейнером для position: fixed, и окна
+   поверх затемнения (подтверждения в настройках и т. п.) уезжали при
+   прокрутке вместе со страницей. */
 html[data-design="win11"] .app-content > * {
-  animation: win11-page-in 333ms var(--ease-out) both;
+  animation: win11-page-in 333ms var(--ease-out) backwards;
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-design="win11"] .app-content > * { animation: none; }
