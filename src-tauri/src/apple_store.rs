@@ -325,7 +325,7 @@ pub async fn lookup_adam_id(bundle_id: &str) -> Option<String> {
         "https://itunes.apple.com/lookup?bundleId={}&entity=software&limit=1",
         urlencoding_lite(bundle)
     );
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = crate::apple_http::get_with_retry(client.get(&url)).await.ok()?;
     let status = resp.status().as_u16();
     let body = resp.text().await.ok()?;
     crate::diag_log::http("GET", &url, status, "", body.as_bytes());
