@@ -275,6 +275,14 @@ export function initTelegram() {
     wa.onEvent("safeAreaChanged", applyInsets);
     wa.onEvent("contentSafeAreaChanged", applyInsets);
     wa.onEvent("fullscreenChanged", applyInsets);
+    // Мини-апп свёрнут или Telegram ушёл в фон (Bot API 8.0): ставим на паузу все CSS-анимации
+    // (спиннеры, пульсации, мерцание скелетонов) — WebView продолжает их считать и тратить батарею.
+    wa.onEvent("deactivated", () => {
+      document.documentElement.dataset.active = "false";
+    });
+    wa.onEvent("activated", () => {
+      delete document.documentElement.dataset.active;
+    });
     document.documentElement.dataset.platform = wa.platform;
   } else {
     window.addEventListener("resize", applyInsets, { passive: true });
