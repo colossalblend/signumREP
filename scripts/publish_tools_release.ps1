@@ -7,11 +7,14 @@ param(
     [string]$AnisetteVersion = '3.0.0-legacy',
 
     # ipatool-cpp (Sorvigolova) — engine v5, SAP signer compiled in.
+    # Keep in sync with apple-tools/*/SOURCE.json and linux_x64/SOURCE.json:
+    # the value lands in backend/signum/files/tools/manifest.json and is what
+    # clients compare against to decide whether to download an update.
     [ValidatePattern('^\d+(\.\d+){0,3}([+-][A-Za-z0-9.]+)?$')]
-    [string]$IpatoolCppVersion = '1.3.2',
+    [string]$IpatoolCppVersion = '1.3.6',
 
     [ValidatePattern('^\d+(\.\d+){0,3}([+-][A-Za-z0-9.]+)?$')]
-    [string]$IpatoolWindowsCppVersion = '1.3.2',
+    [string]$IpatoolWindowsCppVersion = '1.3.6',
 
     [string]$MacOsAnisetteX64,
     [string]$MacOsAnisetteArm64,
@@ -68,6 +71,28 @@ function Add-OptionalAsset {
     }
     Copy-ToolAsset -Target $Target -Name $Name -Source $Source -Version $Version -TargetDirectory $TargetDirectory
 }
+
+# Guard against publishing a manifest whose v5 version disagrees with the
+# provenance files: that is exactly how 1.3.2 stayed advertised while 1.3.4
+# was bundled. A mismatch is a hard stop, not a warning.
+function Assert-ProvenanceVersion {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceJson,
+        [Parameter(Mandatory = $true)][string]$Expected
+    )
+    if (-not (Test-Path -LiteralPath $SourceJson -PathType Leaf)) { return }
+    $json = Get-Content -LiteralPath $SourceJson -Raw | ConvertFrom-Json
+    $declared = [string]$json.v5_version
+    if ([string]::IsNullOrWhiteSpace($declared)) { return }
+    if ($declared -ne $Expected) {
+        throw "v5 version mismatch: $SourceJson declares $declared but the script publishes $Expected. Update one of them."
+    }
+}
+
+Assert-ProvenanceVersion -SourceJson (Join-Path $repoRoot 'apple-tools\windows-x64\SOURCE.json') -Expected $IpatoolWindowsCppVersion
+Assert-ProvenanceVersion -SourceJson (Join-Path $repoRoot 'apple-tools\macos-x64\SOURCE.json') -Expected $IpatoolCppVersion
+Assert-ProvenanceVersion -SourceJson (Join-Path $repoRoot 'apple-tools\macos-arm64\SOURCE.json') -Expected $IpatoolCppVersion
+Assert-ProvenanceVersion -SourceJson (Join-Path $repoRoot 'linux_x64\SOURCE.json') -Expected $IpatoolCppVersion
 
 $targets = [ordered]@{
     'windows-x64' = [ordered]@{}

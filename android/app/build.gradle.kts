@@ -13,9 +13,12 @@ android {
     defaultConfig {
         applicationId = "com.appbank.signum"
         minSdk = 26
+        // targetSdk поднимать только после прогона на устройстве: новые
+        // ограничения платформы задевают установку по USB/Wi-Fi и запуск
+        // libsapsigner.so.
         targetSdk = 36
-        versionCode = 44
-        versionName = "1.2.4"
+        versionCode = 45
+        versionName = "1.2.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

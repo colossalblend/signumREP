@@ -30,13 +30,11 @@
     background-color var(--dur-3) var(--ease-out);
 }
 
-/* Настоящее преломление — только когда LiquidGlassDefs смонтирован и движок Chromium. */
 :root[data-lg="refract"] .glass[data-refract="true"] {
   -webkit-backdrop-filter: var(--glass-filter) blur(calc(var(--glass-b) * 0.45)) saturate(var(--glass-s));
   backdrop-filter: var(--glass-filter) blur(calc(var(--glass-b) * 0.45)) saturate(var(--glass-s));
 }
 
-/* Кромка: градиентная рамка 1px через mask-composite. */
 .glass::before {
   content: "";
   position: absolute;
@@ -62,7 +60,6 @@
   pointer-events: none;
 }
 
-/* Блик: мягкое «небо» сверху + световое пятно под пальцем/курсором. */
 .glass::after {
   content: "";
   position: absolute;
@@ -80,7 +77,6 @@
   transition: opacity var(--dur-3) var(--ease-out);
 }
 
-/* — Интенсивность — */
 .glass--soft {
   --glass-b: 14px;
   --glass-s: 1.5;
@@ -94,13 +90,6 @@
   --glass-filter: url(#lg-refract-strong);
 }
 
-/*
- * Облегчённое стекло для постоянно видимых элементов, которые плывут НАД
- * прокручивающимся контентом (нижний таб-бар, компактная шапка при скролле).
- * У них backdrop-filter пересчитывается на каждый кадр скролла — в отличие от
- * шитов/тостов, где фон под стеклом не двигается. Плотность фона та же, что у
- * --strong (чтобы вид не изменился), но блюр и SVG-преломление сильно легче.
- */
 .glass--chrome {
   --glass-b: 14px;
   --glass-s: 1.6;
@@ -114,7 +103,6 @@
     inset 0 1px 1px -0.5px var(--glass-rim-hi);
 }
 
-/* — Оттенки — */
 .glass--tint-tangerine {
   --glass-tint-color: var(--tangerine);
   --glass-tint-amount: 16%;
@@ -139,7 +127,6 @@
   --glass-fill: color-mix(in srgb, var(--bg) 70%, transparent);
 }
 
-/* — Интерактивное стекло — */
 .glass--interactive {
   cursor: pointer;
   -webkit-user-select: none;
@@ -156,7 +143,6 @@
   --light: 1;
 }
 
-/* Пользователь просит меньше прозрачности — плотная подложка без блюра. */
 @media (prefers-reduced-transparency: reduce) {
   .glass {
     -webkit-backdrop-filter: none !important;
@@ -165,19 +151,31 @@
   }
 }
 
-/*
- * На время короткого входного появления карточки (стеклянная карточка влетает
- * с opacity/transform, например лента продавцов, строка продавца в приложении)
- * backdrop-filter у НЕЁ САМОЙ временно выключаем. В отличие от статичного стекла,
- * здесь элемент со своим блюром одновременно двигается/масштабируется — браузер
- * обязан каждый кадр заново «проявлять» размытый фон под новым положением/размером,
- * и при нескольких одновременно появляющихся карточках (лесенкой) это и даёт
- * подлагивание именно в момент загрузки списка. Без блюра анимация — обычный
- * дешёвый transform на почти той же тонированной подложке (цвет/прозрачность не
- * меняются, только пропадает размытие того, что под карточкой, на ~250мс входа).
- * Снимается самим компонентом после завершения входной анимации (onAnimationComplete).
- */
 .glass.glass--entering {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* На слабом GPU сохраняем полупрозрачность и кромку, но уменьшаем радиус blur
+   и гарантированно не включаем SVG displacement. Это дешевле именно во время
+   прокрутки, когда фон под каждой карточкой меняется каждый кадр. */
+:root[data-performance="lite"] .glass {
+  --glass-b: 10px;
+  --glass-s: 1.25;
+  --glass-fill: var(--glass-tint-strong);
+  -webkit-backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s)) !important;
+  backdrop-filter: blur(var(--glass-b)) saturate(var(--glass-s)) !important;
+  box-shadow:
+    inset 0 1px 1px -0.5px var(--glass-rim-hi),
+    var(--shadow-1);
+}
+
+:root[data-performance="lite"] .glass--chrome {
+  --glass-b: 8px;
+}
+
+:root[data-performance="lite"] .glass--flat,
+:root[data-performance="lite"] .glass.glass--entering {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
