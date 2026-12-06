@@ -1,13 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { open, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { ArrowLeftRight, ChevronRight, ClipboardCopy, Cloud, Database, FileText, FolderOpen, GraduationCap, Info, KeyRound, LoaderCircle, Monitor, Moon, PackageOpen, Play, RefreshCw, Save, Square, Sun, Trash2, Wrench, Zap } from "lucide-react";
+import { ArrowLeftRight, Palette, ChevronRight, ClipboardCopy, Cloud, Database, FileText, FolderOpen, GraduationCap, Info, KeyRound, LoaderCircle, Monitor, Moon, PackageOpen, Play, RefreshCw, Save, Square, Sun, Trash2, Wrench, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate } from "react-router-dom";
 import BonjourNotice from "../components/BonjourNotice";
 import PageHeader from "../components/PageHeader";
 import SettingsTransfer from "../components/SettingsTransfer";
 import ToggleSwitch from "../components/ToggleSwitch";
-import { applyAppearance } from "../lib/appearance";
+import { AccentChoice, DesignChoice } from "../components/Personalization";
+import { applyAppearance, resolveDesign } from "../lib/appearance";
 import { command, errorMessage, setDetailedErrors } from "../lib/tauri";
 import { requestTourStart, savedTourStep, useTourDemo } from "../lib/tourStore";
 import { STEPS as TOUR_STEPS } from "../components/tour/steps";
@@ -25,6 +26,8 @@ const empty: AppSettings = {
   downloads_dir: "",
   exports_dir: "",
   theme: "dark",
+  design: "default",
+  accent: "",
   auto_update: true,
   auto_purchase_new_apps: false,
   auto_resign_before_expiry: false,
@@ -94,6 +97,8 @@ function settingsSnapshot(s: AppSettings): string {
     downloads_dir: s.downloads_dir,
     exports_dir: s.exports_dir,
     theme: s.theme,
+    design: resolveDesign(s.design),
+    accent: s.accent ?? "",
     auto_update: s.auto_update,
     auto_purchase_new_apps: !!s.auto_purchase_new_apps,
     auto_resign_before_expiry: !!s.auto_resign_before_expiry,
@@ -158,6 +163,23 @@ export default function Settings() {
 
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+
+  // Тема, дизайн и акцент видны сразу, до сохранения; если уйти без
+  // сохранения, возвращается сохранённое оформление.
+  const savedAppearanceRef = useRef<AppSettings | null>(null);
+  savedAppearanceRef.current = savedSettings;
+  const appearanceKey = JSON.stringify([
+    settings.theme, settings.design, settings.accent, settings.lite_design, settings.lite_static_loaders,
+    settings.lite_reduce_motion, settings.lite_simple_scrolling, settings.lite_disable_blur,
+    settings.lite_disable_shadows, settings.lite_flat_backgrounds,
+  ]);
+  useEffect(() => {
+    if (savedSettings) applyAppearance(settings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appearanceKey, savedSettings]);
+  useEffect(() => () => {
+    if (savedAppearanceRef.current) applyAppearance(savedAppearanceRef.current);
+  }, []);
 
   function handleVersionClick() {
     if (devMenuUnlocked) return;
@@ -653,6 +675,23 @@ export default function Settings() {
             />
           </label>
         )}
+      </section>
+
+      <section className="panel mt-5 p-6" data-section="personalization">
+        <SectionTitle icon={<Palette />} title="Дизайн и цвет" />
+        <p className="mt-3 text-xs leading-5 text-slate-500">
+          Видно сразу. Чтобы оставить — сохраните настройки.
+        </p>
+        <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+          <DesignChoice
+            value={resolveDesign(settings.design)}
+            onChange={design => setSettings(s => ({ ...s, design }))}
+          />
+          <AccentChoice
+            value={settings.accent ?? ""}
+            onChange={accent => setSettings(s => ({ ...s, accent }))}
+          />
+        </div>
       </section>
 
       <div className="mt-5 grid gap-5 md:grid-cols-2">

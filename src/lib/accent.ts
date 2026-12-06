@@ -278,7 +278,7 @@ export function deriveAccent(input: string): AccentInfo {
   const gradTo = scale(fillL - 0.045);
 
   // Текст-акцент: на тёмных поверхностях — светлый оттенок, на светлых — тёмный.
-  const text300 = walkLightness(lch, Math.max(L + 0.19, 0.78), 1, rgb => minContrast(rgb, DARK_SURFACES) >= 6, 0.85);
+  const text300 = walkLightness(lch, Math.min(Math.max(L + 0.19, 0.78), 0.9), 1, rgb => minContrast(rgb, DARK_SURFACES) >= 6, 0.85);
   const ink = walkLightness(lch, Math.min(L - 0.12, 0.47), -1, rgb => minContrast(rgb, LIGHT_SURFACES) >= 6.5);
   const inkSoft = walkLightness(lch, Math.min(L - 0.07, 0.52), -1, rgb => minContrast(rgb, LIGHT_SURFACES) >= 5);
 
@@ -286,7 +286,7 @@ export function deriveAccent(input: string): AccentInfo {
   // (AccentLight2), в светлой — тёмный с белым (AccentDark1).
   const winDarkFill = walkLightness(lch, Math.max(L, 0.76), 1, rgb => contrast(BLACK, rgb) >= 8);
   const winLightFill = walkLightness(lch, Math.min(L, 0.5), -1, rgb => contrast(WHITE, rgb) >= 5);
-  const winDarkText = walkLightness(lch, Math.max(L + 0.25, 0.84), 1, rgb => minContrast(rgb, DARK_SURFACES) >= 7, 0.8);
+  const winDarkText = walkLightness(lch, Math.min(Math.max(L + 0.25, 0.84), 0.92), 1, rgb => minContrast(rgb, DARK_SURFACES) >= 7, 0.8);
   const winLightText = walkLightness(lch, Math.min(L - 0.1, 0.44), -1, rgb => minContrast(rgb, LIGHT_SURFACES) >= 7);
 
   const vars: Record<string, string> = {
