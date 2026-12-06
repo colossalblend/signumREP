@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apple_errors;
 mod apple_history;
+mod apple_http;
 mod apple_region;
 mod apple_signing;
 mod apple_store;
@@ -543,6 +545,10 @@ struct InstallJob {
     message: String,
     status: JobStatus,
     error: Option<String>,
+    /// «Что сделать» для ошибки: `apple_errors::action_hint`. Пусто — UI
+    /// подбирает общую подсказку сам.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_hint: Option<String>,
     created_at: u64,
     #[serde(default = "default_job_kind")]
     kind: String,
@@ -621,6 +627,8 @@ struct ProgressEvent {
     message: String,
     status: JobStatus,
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_hint: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -827,7 +835,7 @@ fn ensure_not_cancelled(state: &AppState, job_id: &str) -> Result<(), String> {
 }
 
 fn clear_cancel_flag(state: &AppState, job_id: &str) {
-    state.cancel_flags.lock().unwrap().remove(job_id);
+    state.cancel_flags.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(job_id);
 }
 
 fn get_cached_account_versions(state: &AppState, app_id: &str) -> Option<Vec<JsonValue>> {
@@ -901,11 +909,11 @@ fn forget_version_list_checks(key: Option<&str>) {
 
 fn clear_account_version_cache(state: &AppState) {
     forget_version_list_checks(None);
-    *state.account_cache_owner.lock().unwrap() = None;
-    state.version_page_cache.lock().unwrap().clear();
-    state.account_version_cache.lock().unwrap().clear();
-    state.version_probe_cache.lock().unwrap().clear();
-    state.version_picker_cache.lock().unwrap().clear();
+    *state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -935,7 +943,7 @@ fn account_catalog_cache_matches(cache: &AccountCatalogCache, email: &str) -> bo
 fn bind_account_catalog_cache(app: &AppHandle, email: &str) {
     let state = app.state::<AppState>();
     let email = normalize_account_email(email);
-    if state.account_cache_owner.lock().unwrap().as_deref() == Some(email.as_str()) {
+    if state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() == Some(email.as_str()) {
         return;
     }
     clear_account_version_cache(&state);
@@ -944,25 +952,25 @@ fn bind_account_catalog_cache(app: &AppHandle, email: &str) {
         .and_then(|raw| serde_json::from_slice::<AccountCatalogCache>(&raw).ok())
         .filter(|cache| account_catalog_cache_matches(cache, &email))
         .unwrap_or_default();
-    *state.account_version_cache.lock().unwrap() = cached.owned;
-    *state.version_probe_cache.lock().unwrap() = cached.probes;
-    *state.version_picker_cache.lock().unwrap() = cached.pickers;
-    *state.version_page_cache.lock().unwrap() = cached.pages;
-    *state.account_cache_owner.lock().unwrap() = Some(email);
+    *state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.owned;
+    *state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.probes;
+    *state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.pickers;
+    *state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.pages;
+    *state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(email);
 }
 
 fn persist_account_catalog_cache(app: &AppHandle) {
     if DEMO_MODE { return; }
     let state = app.state::<AppState>();
-    let Some(email) = state.account_cache_owner.lock().unwrap().clone() else { return; };
+    let Some(email) = state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return; };
     if stored_auth_email(app).as_deref() != Some(email.as_str()) { return; }
     let cache = AccountCatalogCache {
         email: email.clone(),
         saved_at: now(),
-        owned: state.account_version_cache.lock().unwrap().clone(),
-        probes: state.version_probe_cache.lock().unwrap().clone(),
-        pickers: state.version_picker_cache.lock().unwrap().clone(),
-        pages: state.version_page_cache.lock().unwrap().clone(),
+        owned: state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
+        probes: state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
+        pickers: state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
+        pages: state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
     };
     if let (Ok(path), Ok(raw)) = (account_catalog_cache_path(app, &email), serde_json::to_vec(&cache)) {
         // A truncated cache is ignored on read; account/session secrets are never stored here.
@@ -981,6 +989,11 @@ struct ProcessProgress {
     to: f64,
     last_raw: Arc<StdMutex<f64>>,
     known_total_bytes: Arc<StdMutex<Option<u64>>>,
+    /// Когда процесс в последний раз подал признак жизни: строка в выводе или
+    /// рост скачиваемого файла.
+    last_activity: Arc<StdMutex<Instant>>,
+    /// Таймаут процесса считается от последней активности, а не от запуска.
+    idle_timeout: bool,
 }
 
 impl ProcessProgress {
@@ -993,25 +1006,48 @@ impl ProcessProgress {
             to,
             last_raw: Arc::new(StdMutex::new(0.0)),
             known_total_bytes: Arc::new(StdMutex::new(None)),
+            last_activity: Arc::new(StdMutex::new(Instant::now())),
+            idle_timeout: false,
         }
     }
 
+    /// Таймаут процесса — по бездействию. IPA_Downloader вообще не ограничивает
+    /// загрузку по времени; абсолютные 15 минут убивали здоровый движок на
+    /// большом IPA и медленной сети прямо посреди скачивания.
+    fn with_idle_timeout(mut self) -> Self {
+        self.idle_timeout = true;
+        self
+    }
+
+    fn touch(&self) {
+        if let Ok(mut at) = self.last_activity.lock() {
+            *at = Instant::now();
+        }
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.last_activity
+            .lock()
+            .map(|at| at.elapsed())
+            .unwrap_or_default()
+    }
+
     fn seed_raw(&self, raw: f64) {
-        *self.last_raw.lock().unwrap() = raw.clamp(0.0, 100.0);
+        *self.last_raw.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = raw.clamp(0.0, 100.0);
     }
 
     fn note_total_bytes(&self, total_bytes: u64) {
         if total_bytes == 0 {
             return;
         }
-        let mut known = self.known_total_bytes.lock().unwrap();
+        let mut known = self.known_total_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *known = Some(known.map_or(total_bytes, |value| value.max(total_bytes)));
     }
 
     async fn publish_raw(&self, raw: f64, message: &str) {
         let raw = raw.clamp(0.0, 100.0);
         let should_publish = {
-            let mut last = self.last_raw.lock().unwrap();
+            let mut last = self.last_raw.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if raw < *last {
                 false
             } else {
@@ -1033,7 +1069,7 @@ impl ProcessProgress {
     async fn publish_download_progress(&self, raw: f64, message: &str) {
         let raw = raw.clamp(0.0, 100.0);
         let should_publish = {
-            let mut last = self.last_raw.lock().unwrap();
+            let mut last = self.last_raw.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if raw < *last {
                 false
             } else {
@@ -1078,7 +1114,7 @@ impl ProcessProgress {
         }
         let state = self.app.state::<AppState>();
         let percent = {
-            let last = self.last_raw.lock().unwrap();
+            let last = self.last_raw.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.from + (self.to - self.from) * (*last / 100.0)
         };
         let message = if clean.chars().count() > 180 {
@@ -1683,8 +1719,47 @@ fn copy_file_if_exists(src: &Path, dst: &Path) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::copy(src, dst).map_err(|e| e.to_string())?;
-    Ok(())
+    // Сначала во временный файл рядом, затем переименование: оборванное
+    // копирование (нет места, антивирус, закрытие приложения) раньше
+    // оставляло полфайла `account`/`cookies` — и сессия считалась испорченной.
+    let tmp = sibling_temp_path(dst);
+    if let Err(error) = fs::copy(src, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.to_string());
+    }
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// `<имя>.signum-tmp` в той же папке: rename в пределах папки атомарен.
+fn sibling_temp_path(dst: &Path) -> PathBuf {
+    let mut name = dst.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".signum-tmp");
+    dst.with_file_name(name)
+}
+
+#[cfg(test)]
+mod atomic_copy_tests {
+    use super::*;
+
+    #[test]
+    fn copy_replaces_target_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("signum-copy-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src");
+        let dst = dir.join("sub").join("cookies");
+        fs::write(&src, b"new").unwrap();
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(&dst, b"old").unwrap();
+        copy_file_if_exists(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+        assert!(!sibling_temp_path(&dst).exists());
+        assert!(copy_file_if_exists(&dir.join("missing"), &dst).is_ok());
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 fn backup_ipatool_session_for_account(app: &AppHandle, email: &str) -> Result<(), String> {
@@ -1754,7 +1829,13 @@ fn restore_ipatool_session_for_account(app: &AppHandle, email: &str) -> Result<(
             let _ = fs::remove_file(ipatool_dir.join("account"));
         }
     }
-    copy_file_if_exists(&source.join("cookies"), &ipatool_dir.join("cookies"))?;
+    if source.join("cookies").is_file() {
+        copy_file_if_exists(&source.join("cookies"), &ipatool_dir.join("cookies"))?;
+    } else {
+        // Без своего jar у восстановленного аккаунта не должны остаться
+        // cookies предыдущего Apple ID: смесь двух сессий Apple не принимает.
+        let _ = fs::remove_file(ipatool_dir.join("cookies"));
+    }
     // Jars parked for the other engine family belong to whatever was here
     // before; the restored account brought its own.
     let _ = fs::remove_file(ipatool_dir.join(LIBCURL_JAR_BACKUP));
@@ -4105,7 +4186,7 @@ async fn ensure_kbsync_present(app: &AppHandle) {
         return;
     };
     if !kbsync_presence_needs_check(
-        kbsync_presence_memo().lock().unwrap().as_ref(),
+        kbsync_presence_memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref(),
         &email,
         Instant::now(),
     ) {
@@ -4117,7 +4198,7 @@ async fn ensure_kbsync_present(app: &AppHandle) {
         KbsyncWarmOutcome::Ready => true,
         KbsyncWarmOutcome::Unavailable => false,
     };
-    *kbsync_presence_memo().lock().unwrap() = Some(KbsyncPresence {
+    *kbsync_presence_memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(KbsyncPresence {
         email,
         ready,
         checked_at: Instant::now(),
@@ -4126,7 +4207,7 @@ async fn ensure_kbsync_present(app: &AppHandle) {
 
 /// Забыть, что KBSync проверяли: файл аккаунта переписан или удалён.
 fn forget_kbsync_presence() {
-    *kbsync_presence_memo().lock().unwrap() = None;
+    *kbsync_presence_memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -4390,7 +4471,7 @@ fn stage_engine_with_signer(
 fn macos_dir_accepts_files(dir: &Path) -> bool {
     static KNOWN: OnceLock<StdMutex<HashMap<PathBuf, bool>>> = OnceLock::new();
     let known = KNOWN.get_or_init(|| StdMutex::new(HashMap::new()));
-    if let Some(answer) = known.lock().unwrap().get(dir) {
+    if let Some(answer) = known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(dir) {
         return *answer;
     }
     let probe = dir.join(format!(".signum-write-probe-{}", std::process::id()));
@@ -4400,7 +4481,7 @@ fn macos_dir_accepts_files(dir: &Path) -> bool {
         .open(&probe)
         .is_ok();
     let _ = fs::remove_file(&probe);
-    known.lock().unwrap().insert(dir.to_path_buf(), writable);
+    known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(dir.to_path_buf(), writable);
     writable
 }
 
@@ -6199,8 +6280,10 @@ fn save_catalog_response(path: &Path, value: &JsonValue) -> Result<(), String> {
     let raw = serde_json::to_vec(&CatalogResponseCache { saved_at: now(), value: value.clone() })
         .map_err(|e| e.to_string())?;
     let temp = path.with_extension(format!("{}.part", Uuid::new_v4()));
-    fs::write(&temp, raw).map_err(|e| e.to_string())?;
-    let result = fs::rename(&temp, path).map_err(|e| e.to_string());
+    // Недописанный .part (кончилось место) тоже убираем, а не копим в кэше.
+    let result = fs::write(&temp, raw)
+        .and_then(|()| fs::rename(&temp, path))
+        .map_err(|e| e.to_string());
     if result.is_err() { let _ = fs::remove_file(temp); }
     result
 }
@@ -7026,7 +7109,7 @@ async fn load_owned_version_ids(
     app: &AppHandle,
     adam_id: &str,
 ) -> Result<VersionPickerList, String> {
-    if let Some(ids) = app.state::<AppState>().version_probe_cache.lock().unwrap().get(adam_id).cloned() {
+    if let Some(ids) = app.state::<AppState>().version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(adam_id).cloned() {
         let ids = take_recent_version_ids(ids, None, usize::MAX);
         return Ok(VersionPickerList {
             latest_id: ids.first().cloned(), ids, latest_display: None, region_blocked: false,
@@ -7180,7 +7263,45 @@ async fn run_ipatool_version_metadata(
         "-i".into(), adam_id.to_string(),
         "--external-version-id".into(), external_version_id.to_string(),
     ]);
-    run_process_raw_error(program, &args, timeout, None).await
+    // IPA_Downloader повторяет get-version-metadata один раз, последовательно:
+    // одиночный сетевой сбой CDN/Apple не должен оставлять сборку без подписи
+    // и минимальной iOS. Таймаут не повторяем — он уже выел бюджет.
+    let first = run_process_raw_error(program, &args, timeout, None).await;
+    match first {
+        Err(error) if version_metadata_retry_worthwhile(&error) => {
+            ipatool_debug_log(&format!(
+                "get-version-metadata retry {adam_id}:{external_version_id}: {}",
+                technical_excerpt(&error, 200)
+            ));
+            run_process_raw_error(program, &args, timeout, None).await
+        }
+        other => other,
+    }
+}
+
+/// Повторять ли неудачный get-version-metadata. Не повторяем таймаут (второй
+/// съел бы весь бюджет страницы), истёкший вход и запрос кода — повтор не
+/// поможет, а лишний запрос к Apple с протухшим токеном ни к чему.
+fn version_metadata_retry_worthwhile(error: &str) -> bool {
+    if is_process_timeout_error(error) {
+        return false;
+    }
+    let lowered = error.to_ascii_lowercase();
+    !(is_password_token_expired_error(error)
+        || is_two_factor_error(error)
+        || lowered.contains("not logged in"))
+}
+
+#[cfg(test)]
+mod version_metadata_retry_tests {
+    use super::*;
+
+    #[test]
+    fn retries_network_failures_only() {
+        assert!(version_metadata_retry_worthwhile("curl: (56) Failure when receiving data from the peer"));
+        assert!(!version_metadata_retry_worthwhile(&format!("{PROCESS_TIMEOUT_PREFIX} (20 с).")));
+        assert!(!version_metadata_retry_worthwhile("Error: not logged in"));
+    }
 }
 
 async fn min_ios_with_reserve<P, R, F>(primary: P, reserve: R) -> Option<String>
@@ -7709,9 +7830,9 @@ async fn fetch_app_store_versions(
     if !input.refresh && !DEMO_MODE {
         let owner_matches = stored_auth_email(&app)
             .map(|email| normalize_account_email(&email))
-            .is_some_and(|email| state.account_cache_owner.lock().unwrap().as_deref() == Some(email.as_str()));
+            .is_some_and(|email| state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() == Some(email.as_str()));
         if owner_matches {
-            if let Some(page) = state.version_page_cache.lock().unwrap().get(&page_key).cloned() {
+            if let Some(page) = state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&page_key).cloned() {
                 return Ok(page);
             }
         }
@@ -7743,12 +7864,12 @@ async fn fetch_app_store_versions(
     // first on ipatool_lock) re-uses it instead of another 5–15 s spawn.
     let refresh = input.refresh && recent_version_list_check(&app, adam_id).is_none();
     if refresh {
-        state.version_page_cache.lock().unwrap().retain(|key, _| !key.starts_with(&format!("{adam_id}:")));
-    } else if let Some(page) = state.version_page_cache.lock().unwrap().get(&page_key).cloned() {
+        state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !key.starts_with(&format!("{adam_id}:")));
+    } else if let Some(page) = state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&page_key).cloned() {
         return Ok(page);
     }
     let cached = if refresh {
-        state.version_probe_cache.lock().unwrap().remove(adam_id);
+        state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(adam_id);
         None
     } else {
         state
@@ -7798,7 +7919,7 @@ async fn fetch_app_store_versions(
         offset: start,
         region_blocked: list.region_blocked,
     };
-    state.version_page_cache.lock().unwrap().insert(page_key, page.clone());
+    state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(page_key, page.clone());
     persist_account_catalog_cache(&app);
     Ok(page)
 }
@@ -7978,7 +8099,7 @@ async fn probe_version_on_account_for_catalog_version(
     // Reuse list-versions external IDs; re-evaluate per catalog row (external_version_id).
     {
         let state = app.state::<AppState>();
-        let cache = state.version_probe_cache.lock().unwrap();
+        let cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(ids) = cache.get(&cache_key) {
             return Some(version_available_on_account(version, ids));
         }
@@ -8015,7 +8136,7 @@ async fn probe_version_on_account_for_catalog_version(
                         let result = version_available_on_account(version, &ids);
                         {
                             let state = app.state::<AppState>();
-                            let mut cache = state.version_probe_cache.lock().unwrap();
+                            let mut cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             cache.insert(cache_key, ids);
                         }
                         return Some(result);
@@ -8101,7 +8222,7 @@ async fn probe_version_on_account_for_catalog_version(
 
     {
         let state = app.state::<AppState>();
-        let mut cache = state.version_probe_cache.lock().unwrap();
+        let mut cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.insert(cache_key, ids);
     }
     Some(result)
@@ -8232,9 +8353,9 @@ fn refresh_owned_catalog_metadata(
 
 /// Drop the cached list-versions answers for one app's catalog rows.
 fn forget_version_probe_cache(state: &AppState, versions: &[JsonValue]) {
-    let mut cache = state.version_probe_cache.lock().unwrap();
-    let mut pickers = state.version_picker_cache.lock().unwrap();
-    let mut pages = state.version_page_cache.lock().unwrap();
+    let mut cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut pickers = state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut pages = state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for version in versions {
         let key = catalog_version_probe_cache_key(version);
         cache.remove(&key);
@@ -8259,7 +8380,7 @@ async fn probe_owned_catalog_versions_cached(
 ) -> (Vec<JsonValue>, usize) {
     if force {
         // Clearing account_version_cache alone is not enough: the probe below
-        state.account_version_cache.lock().unwrap().remove(app_id);
+        state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(app_id);
         // answers from version_probe_cache first, so «Обновить список» would
         // replay the old verdict and an app bought after the first probe would
         // stay invisible until the whole catalog is reloaded.
@@ -8713,7 +8834,15 @@ struct PendingJobRecord {
     #[serde(default)]
     sign_input: Option<apple_signing::SignAndInstallInput>,
     created_at: u64,
+    /// Сколько раз задачу уже возобновляли после перезапуска Signum. Если
+    /// задача роняет приложение или каждый раз прерывается, она не должна
+    /// запускаться сама по кругу: после MAX_PENDING_JOB_RESUMES её показываем
+    /// как неудачную с кнопкой «Повторить».
+    #[serde(default)]
+    resume_attempts: u32,
 }
+
+const MAX_PENDING_JOB_RESUMES: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ActionHistoryEntry {
@@ -9107,12 +9236,9 @@ async fn itunes_lookup_bundle_id(adam_id: &str) -> Option<String> {
                 "https://itunes.apple.com/lookup?id={adam_id}&country={country}&entity=software"
             )
         };
-        let Ok(resp) = client.get(&url).send().await else {
+        let Ok(resp) = apple_http::get_with_retry(client.get(&url)).await else {
             continue;
         };
-        if !resp.status().is_success() {
-            continue;
-        }
         let Ok(value) = resp.json::<JsonValue>().await else {
             continue;
         };
@@ -9742,12 +9868,9 @@ async fn app_sold_in_storefront(adam_id: &str, iso2: &str) -> bool {
         return false;
     };
     let url = format!("https://itunes.apple.com/lookup?id={adam_id}&country={iso2}");
-    let Ok(response) = client.get(&url).send().await else {
+    let Ok(response) = apple_http::get_with_retry(client.get(&url)).await else {
         return false;
     };
-    if !response.status().is_success() {
-        return false;
-    }
     response
         .json::<JsonValue>()
         .await
@@ -10326,11 +10449,12 @@ async fn enrich_history_apps_from_itunes(apps: &mut [apple_history::HistoryApp])
                 break;
             }
             let joined = missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",");
-            let Ok(resp) = client
-                .get("https://itunes.apple.com/lookup")
-                .query(&[("id", joined.as_str()), ("country", country), ("entity", "software")])
-                .send()
-                .await
+            let Ok(resp) = apple_http::get_with_retry(
+                client
+                    .get("https://itunes.apple.com/lookup")
+                    .query(&[("id", joined.as_str()), ("country", country), ("entity", "software")]),
+            )
+            .await
             else {
                 continue;
             };
@@ -11236,8 +11360,11 @@ fn ipatool_cookie_file_is_corrupt(path: &Path) -> bool {
     if cpp_engine_owns_ipatool_store() {
         return false;
     }
+    // Сам libcurl-jar «ремонтировать» нельзя ни при каком раскладе: это
+    // рабочая сессия v5, а не мусор. Перед Go-движком его откладывает
+    // swap_cookie_jars_for_engine, а не эта чистка.
     fs::read(path)
-        .map(|raw| ipatool_cookie_bytes_are_corrupt(&raw))
+        .map(|raw| !ipatool_cookie_bytes_are_libcurl(&raw) && ipatool_cookie_bytes_are_corrupt(&raw))
         .unwrap_or(false)
 }
 
@@ -12566,6 +12693,29 @@ fn session_lookup_missed_engine(error: &str) -> bool {
     is_keychain_missing_item_error(&clean) || clean.to_ascii_lowercase().contains("not logged in")
 }
 
+/// Спрашивать ли `auth info` у других движков, когда основной не нашёл вход.
+///
+/// Если основной — v5 (ipatool-cpp), нет: как и IPA_Downloader, работаем одним
+/// движком. Go-движок при опросе переписывает `~/.ipatool/cookies` в свой JSON
+/// и переименовывает libcurl-jar в `cookies.corrupt`, а «не вошли» у v5 значит
+/// ровно это — сессии нет, нужен вход. Перебор остаётся только для старых
+/// движков (v4), которым мог достаться стор, записанный другим.
+fn cross_engine_session_probe_allowed(primary: &str) -> bool {
+    !is_cpp_ipatool(primary)
+}
+
+#[cfg(test)]
+mod cross_engine_probe_tests {
+    use super::*;
+
+    #[test]
+    fn v5_never_probes_other_engines() {
+        assert!(!cross_engine_session_probe_allowed("/a/v5/ipatool"));
+        assert!(!cross_engine_session_probe_allowed("/x/ipatool-v5-1.3.7"));
+        assert!(cross_engine_session_probe_allowed("/a/v4/ipatool"));
+    }
+}
+
 async fn verify_ipatool_session(app: &AppHandle) -> Result<String, String> {
     let tools = resolve_tool_paths(app)?;
     let keychain = resolve_ipatool_keychain(app)?;
@@ -12574,7 +12724,7 @@ async fn verify_ipatool_session(app: &AppHandle) -> Result<String, String> {
     let Err(error) = first else {
         return first;
     };
-    if !session_lookup_missed_engine(&error) {
+    if !session_lookup_missed_engine(&error) || !cross_engine_session_probe_allowed(&tools.ipatool) {
         return Err(error);
     }
     // Every Go engine rewrites `~/.ipatool/cookies` in its own JSON format and
@@ -12838,7 +12988,9 @@ fn swap_cookie_jars_for_engine(dir: &Path, cpp: bool) -> Option<&'static str> {
     let go_bak = dir.join(GO_JAR_BACKUP);
     let park = |from: &Path, to: &Path| {
         let _ = fs::remove_file(to);
-        if fs::rename(from, to).is_err() {
+        // Переименовать не вышло (файл занят на Windows) — копируем; jar
+        // удаляем только когда копия точно легла, иначе терялась сессия.
+        if fs::rename(from, to).is_err() && fs::copy(from, to).is_ok() {
             let _ = fs::remove_file(from);
         }
     };
@@ -14358,7 +14510,15 @@ async fn resolve_session_state(
     email: &str,
     is_active: bool,
 ) -> (bool, SessionState, Option<String>) {
-    if is_active {
+    // Проверка активной сессии трогает ~/.ipatool: чистит cookies, может
+    // вернуть файлы из резервной копии и запускает `auth info`. Делать это,
+    // пока движок качает или покупает (он держит ipatool_lock), значит
+    // переложить файлы из-под работающего процесса. Занято — значит сессией
+    // прямо сейчас пользуются: отвечаем «сохранена», не трогая файлы.
+    let state = app.state::<AppState>();
+    let lock = Arc::clone(&state.ipatool_lock);
+    let guard = if is_active { lock.try_lock().ok() } else { None };
+    if is_active && guard.is_some() {
         sanitize_ipatool_session_files();
     }
     let saved =
@@ -14370,7 +14530,7 @@ async fn resolve_session_state(
             Some("Сессия каталога не сохранена. Войдите в Apple ID снова.".into()),
         );
     }
-    if !is_active {
+    if !is_active || guard.is_none() {
         return (true, SessionState::Saved, None);
     }
     let tools = match resolve_tool_paths(app) {
@@ -14422,7 +14582,9 @@ async fn resolve_session_state(
     // ~/.ipatool/account. Asking the engine that does not own the layout also
     // answers "not found in the keyring", so try the other one before calling
     // the session lost. This mirrors verify_ipatool_session().
-    if owner.as_ref().is_err_and(|error| session_lookup_missed_engine(error)) {
+    if owner.as_ref().is_err_and(|error| session_lookup_missed_engine(error))
+        && cross_engine_session_probe_allowed(&tools.ipatool)
+    {
         for (engine, candidate) in login_tool_paths(app) {
             if candidate.ipatool == tools.ipatool {
                 continue;
@@ -15496,6 +15658,7 @@ async fn enqueue_sign_and_install(
         message: "Добавлено в очередь".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: true,
@@ -15514,6 +15677,7 @@ async fn enqueue_sign_and_install(
             local_path: None,
             sign_input: Some(input.clone()),
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -16044,6 +16208,7 @@ async fn update_job(
     error: Option<String>,
 ) {
     let state = app.state::<AppState>();
+    let error_hint = error.as_deref().and_then(apple_errors::action_hint);
     let mut jobs = state.jobs.lock().await;
     if let Some(job) = jobs.get_mut(id) {
         job.phase = phase.into();
@@ -16051,6 +16216,7 @@ async fn update_job(
         job.message = message.into();
         job.status = status.clone();
         job.error = error.clone();
+        job.error_hint = error_hint.clone();
     }
     drop(jobs);
     if matches!(status, JobStatus::Failed) {
@@ -16069,6 +16235,7 @@ async fn update_job(
             message: message.into(),
             status,
             error,
+            error_hint,
         },
     );
 }
@@ -16305,9 +16472,10 @@ async fn watch_ipa_download(
                 peak = scanned;
             } else if scanned > peak {
                 peak = scanned;
+                progress.touch();
             }
         }
-        let known_total = *progress.known_total_bytes.lock().unwrap();
+        let known_total = *progress.known_total_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(total_bytes) = known_total.filter(|value| *value > 0) {
             let current_bytes = if restarted {
                 peak
@@ -16351,6 +16519,9 @@ async fn consume_stream<R: AsyncRead + Unpin>(
         if read == 0 {
             break;
         }
+        if let Some(sink) = &progress {
+            sink.touch();
+        }
         pending.extend_from_slice(&chunk[..read]);
         while let Some(index) = pending.iter().position(|b| *b == b'\n' || *b == b'\r') {
             let bytes: Vec<u8> = pending.drain(..=index).collect();
@@ -16359,7 +16530,7 @@ async fn consume_stream<R: AsyncRead + Unpin>(
                 continue;
             }
             if !is_progress_only_line(&line) {
-                output.lock().unwrap().push(line.clone());
+                output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line.clone());
             }
             if let Some(sink) = &progress {
                 sink.publish(&line).await;
@@ -16369,7 +16540,7 @@ async fn consume_stream<R: AsyncRead + Unpin>(
     if !pending.is_empty() {
         let line = String::from_utf8_lossy(&pending).trim().to_string();
         if !line.is_empty() {
-            output.lock().unwrap().push(line.clone());
+            output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line.clone());
             if let Some(sink) = progress {
                 sink.publish(&line).await;
             }
@@ -16539,15 +16710,24 @@ pub(crate) fn apply_ipatool_child_env(
     if ENGINE_NO_PIN.load(Ordering::Relaxed) {
         command.env("IPATOOL_NO_PIN", "1");
     }
+    // ipatool-cpp (v5) не читает IPATOOL_UA/IPATOOL_MAC (getenv в upstream —
+    // только IPATOOL_NO_PIN, IPATOOL_ADI_EAGER_FP и *_PROXY). Как и
+    // IPA_Downloader, лишнего окружению v5 не даём; SAPSIGNER_MAC оставляем —
+    // его читают спутники-подписчики.
+    let cpp = is_cpp_ipatool(program);
     if let Ok(guard) = v6_slot().lock() {
         if let Some(id) = guard.as_ref() {
-            command.env("IPATOOL_UA", apple_store::CONFIGURATOR_UA);
+            if !cpp {
+                command.env("IPATOOL_UA", apple_store::CONFIGURATOR_UA);
+            }
             command.env("SAPSIGNER_MAC", &id.mac);
         }
     }
     if let Ok(guard) = process_account_mac().lock() {
         if let Some(mac) = guard.as_ref() {
-            command.env("IPATOOL_MAC", mac);
+            if !cpp {
+                command.env("IPATOOL_MAC", mac);
+            }
             command.env("SAPSIGNER_MAC", mac);
         }
     }
@@ -16595,8 +16775,13 @@ pub(crate) fn apply_ipatool_child_env(
     // Every ipatool spawn (login, auth info, download, purchase, list-versions,
     // kbsync, the PTY login) passes here: give the engine its own cookie jar
     // before the Go/cpp heuristics in sanitize look at it.
-    move_libcurl_jar_aside_for(program);
-    sanitize_ipatool_cookies();
+    // Только перед самим движком: ideviceinstaller, zsign и прочие помощники
+    // к ~/.ipatool не прикасаются, а чистка во время чужой загрузки — лишний
+    // шанс поймать файлы сессии посреди записи.
+    if is_ipatool_engine_binary(program) {
+        move_libcurl_jar_aside_for(program);
+        sanitize_ipatool_cookies();
+    }
     // macOS GUI apps: inject Homebrew/system bins so idevice* resolve.
     ensure_unix_tool_path_env(command);
     // Force a consistent home for ipatool-cpp. On Windows HOME is often unset;
@@ -16695,6 +16880,34 @@ mod child_proxy_tests {
         assert!(is_local_auth_command("/x/ipatool.exe", &args(&["auth", "revoke"])));
         assert!(!is_local_auth_command("/x/ipatool", &args(&["auth", "login", "-e", "a"])));
         assert!(!is_local_auth_command("/x/ideviceinstaller", &args(&["auth", "info"])));
+    }
+}
+
+/// Пора ли снимать процесс. `idle` задан — таймаут по бездействию: процесс,
+/// который пишет вывод или растит файл, не трогаем сколько бы он ни шёл.
+fn process_deadline_passed(elapsed: Duration, idle: Option<Duration>, limit: Duration) -> bool {
+    match idle {
+        Some(idle) => idle >= limit,
+        None => elapsed >= limit,
+    }
+}
+
+#[cfg(test)]
+mod process_deadline_tests {
+    use super::*;
+
+    #[test]
+    fn idle_mode_ignores_total_runtime() {
+        let limit = Duration::from_secs(600);
+        assert!(!process_deadline_passed(Duration::from_secs(7200), Some(Duration::from_secs(5)), limit));
+        assert!(process_deadline_passed(Duration::from_secs(7200), Some(Duration::from_secs(600)), limit));
+    }
+
+    #[test]
+    fn absolute_mode_counts_from_start() {
+        let limit = Duration::from_secs(30);
+        assert!(!process_deadline_passed(Duration::from_secs(29), None, limit));
+        assert!(process_deadline_passed(Duration::from_secs(30), None, limit));
     }
 }
 
@@ -16833,7 +17046,7 @@ async fn run_process_inner(
         }
         if watch_install_complete {
             if install_complete_since.is_none()
-                && ideviceinstaller_install_completed(&output.lock().unwrap())
+                && ideviceinstaller_install_completed(&output.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
             {
                 install_complete_since = Some(Instant::now());
             }
@@ -16842,13 +17055,19 @@ async fn run_process_inner(
             {
                 let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
-                return Ok(output.lock().unwrap().join("\n"));
+                return Ok(output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n"));
             }
         }
-        if started.elapsed() >= duration && install_complete_since.is_none() {
+        let idle_since = progress
+            .as_ref()
+            .filter(|progress| progress.idle_timeout)
+            .map(|progress| progress.idle_for());
+        if process_deadline_passed(started.elapsed(), idle_since, duration)
+            && install_complete_since.is_none()
+        {
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
-            let text = output.lock().unwrap().join("\n");
+            let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
             let program_name = Path::new(program)
                 .file_name()
                 .and_then(|value| value.to_str())
@@ -16860,8 +17079,10 @@ async fn run_process_inner(
             };
             let excerpt = technical_excerpt(&timeout_text, 1600);
             ipatool_debug_log(&format!(
-                "timeout program={program_name} secs={} excerpt={excerpt}",
-                duration.as_secs()
+                "timeout program={program_name} secs={} idle={} elapsed_s={} excerpt={excerpt}",
+                duration.as_secs(),
+                idle_since.is_some(),
+                started.elapsed().as_secs()
             ));
             return Err(with_technical_detail(
                 &format!(
@@ -16877,7 +17098,7 @@ async fn run_process_inner(
     // (anisette, kbsync): тогда EOF не придёт, пока жив помощник, а мы держали
     // бы ipatool_lock. Дочитываем с ограничением, как после kill.
     drain_killed_child_output(&mut out_task, &mut err_task).await;
-    let text = output.lock().unwrap().join("\n");
+    let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
     let diagnostic_text = if args.iter().any(|arg| arg == "kbsync") {
         redact_kbsync_output(&text)
     } else {
@@ -16900,7 +17121,7 @@ async fn run_process_inner(
     if status.success() {
         return Ok(text);
     }
-    if watch_install_complete && ideviceinstaller_install_completed(&output.lock().unwrap()) {
+    if watch_install_complete && ideviceinstaller_install_completed(&output.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
         return Ok(text);
     }
     // Keep the untouched output for the automatic report. The friendly Russian
@@ -17501,8 +17722,8 @@ async fn purchase_app_only(
                     remember_prefetched_license(&email, id);
                 }
                 forget_version_list_checks(Some(id));
-                state.version_probe_cache.lock().unwrap().remove(id);
-                state.version_picker_cache.lock().unwrap().remove(id);
+                state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+                state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
                 state
                     .version_page_cache
                     .lock()
@@ -17637,8 +17858,8 @@ async fn prefetch_app_license(
         None => {
             remember_prefetched_license(&email, &adam_id);
             forget_version_list_checks(Some(&adam_id));
-            state.version_probe_cache.lock().unwrap().remove(&adam_id);
-            state.version_picker_cache.lock().unwrap().remove(&adam_id);
+            state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&adam_id);
+            state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&adam_id);
             state
                 .version_page_cache
                 .lock()
@@ -18019,6 +18240,30 @@ fn cleanup_catalog_download(job_id: &str, ipa: &Path) {
     let _ = fs::remove_dir(dir);
 }
 
+/// Убрать скачанное задачей, если она не дошла до конца.
+///
+/// `cleanup_catalog_download` вызывался только на успехе: если установка на
+/// iPhone, пересборка или проверка версии падали после скачивания, IPA (до
+/// нескольких ГБ) навсегда оставался в `%TEMP%/signum-<job>`, а недокачанный
+/// файл — после обрыва. Папка своя для задачи, так что удаляем в ней всё, но
+/// только файлы и только на один уровень, без рекурсии.
+fn discard_catalog_download(job_id: &str) {
+    let dirs = catalog_download_temp_dir(job_id)
+        .ok()
+        .into_iter()
+        .chain(catalog_download_fallback_dir(job_id));
+    for dir in dirs {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        let _ = fs::remove_dir(&dir);
+    }
+}
+
 /// curl не смог записать полученные данные (CURLE_WRITE_ERROR) или на диске
 /// кончилось место. Сеть тут ни при чём: повтор в ту же папку не поможет.
 fn is_ipa_write_error(error: &str) -> bool {
@@ -18157,6 +18402,9 @@ fn replace_download_output_arg(args: &[String], output: &Path) -> Vec<String> {
     out
 }
 
+/// Сколько секунд загрузка может стоять без вывода и без роста файла.
+const IPATOOL_DOWNLOAD_IDLE_SECS: u64 = 600;
+
 /// Один запуск `ipatool download` с прогрессом по росту файла в `watch_dirs`.
 #[allow(clippy::too_many_arguments)]
 async fn run_ipatool_download_attempt(
@@ -18191,8 +18439,16 @@ async fn run_ipatool_download_attempt(
                 .await;
         })
     };
-    let result =
-        run_process_raw_error(ipatool, args, Duration::from_secs(900), Some(progress)).await;
+    // Не абсолютный лимит, а бездействие: ни строки вывода, ни роста файла
+    // за IPATOOL_DOWNLOAD_IDLE_SECS. Большой IPA на медленной сети качается
+    // часами — IPA_Downloader не ограничивает движок по времени вовсе.
+    let result = run_process_raw_error(
+        ipatool,
+        args,
+        Duration::from_secs(IPATOOL_DOWNLOAD_IDLE_SECS),
+        Some(progress.with_idle_timeout()),
+    )
+    .await;
     stop.store(true, Ordering::Relaxed);
     let _ = watch.await;
     result
@@ -18947,6 +19203,9 @@ async fn process_catalog(
         Ok(())
     }
     .await;
+    if operation.is_err() {
+        discard_catalog_download(job_id);
+    }
     let restore = finish_temporary_region(app, job_id, &guard, 97.0).await;
     clear_account_version_cache(&state);
     combine_region_outcome(operation, restore, "Приложение установлено на iPhone")
@@ -19020,6 +19279,9 @@ async fn process_catalog_export(
         Ok(())
     }
     .await;
+    if operation.is_err() {
+        discard_catalog_download(job_id);
+    }
     let restore = finish_temporary_region(app, job_id, &region, 97.0).await;
     combine_region_outcome(operation, restore, "Файл сохранён")
 }
@@ -19883,6 +20145,7 @@ async fn bank_alt_confirm_and_install(
         message: "Скачиваем IPA и ставим на iPhone…".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: false,
@@ -19975,6 +20238,7 @@ async fn bank_alt_resume_from_cache(
         message: "Скачиваем IPA и ставим на iPhone…".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: false,
@@ -20070,6 +20334,7 @@ async fn enqueue_catalog_install_inner(
         message: "Добавлено в очередь".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: true,
@@ -20088,6 +20353,7 @@ async fn enqueue_catalog_install_inner(
             local_path: None,
             sign_input: None,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -20129,6 +20395,7 @@ async fn enqueue_catalog_export(
         message: "Добавлено в очередь загрузки".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "export".into(),
         retryable: true,
@@ -20147,6 +20414,7 @@ async fn enqueue_catalog_export(
             local_path: None,
             sign_input: None,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -20176,6 +20444,7 @@ async fn enqueue_open_exports_folder(
         message: "Добавлено в очередь".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "open_exports".into(),
         retryable: false,
@@ -20194,6 +20463,7 @@ async fn enqueue_open_exports_folder(
             local_path: None,
             sign_input: None,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -20259,7 +20529,7 @@ async fn cancel_install_job(
     ) {
         return Err("Эту задачу уже нельзя отменить".into());
     }
-    if let Some(flag) = state.cancel_flags.lock().unwrap().get(&job_id) {
+    if let Some(flag) = state.cancel_flags.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&job_id) {
         flag.store(true, Ordering::Relaxed);
     }
     let mut updated = job.clone();
@@ -20268,6 +20538,7 @@ async fn cancel_install_job(
     updated.message = "Установка отменена".into();
     updated.percent = 0.0;
     updated.error = None;
+    updated.error_hint = None;
     jobs.insert(job_id.clone(), updated);
     drop(jobs);
     remove_pending_job(&app, &job_id);
@@ -20284,6 +20555,7 @@ async fn cancel_install_job(
             message: "Установка отменена".into(),
             status: JobStatus::Cancelled,
             error: None,
+            error_hint: None,
         },
     );
     Ok(())
@@ -20327,6 +20599,7 @@ async fn retry_install_job(
         message: "Задача запущена повторно".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: original.created_at,
         kind: original.kind.clone(),
         retryable: original.retryable,
@@ -20403,6 +20676,7 @@ async fn retry_install_job(
             local_path,
             sign_input,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -20444,6 +20718,7 @@ async fn enqueue_local_install(
         message: "Добавлено в очередь".into(),
         status: JobStatus::Queued,
         error: None,
+        error_hint: None,
         created_at: now(),
         kind: "install".into(),
         retryable: true,
@@ -20462,6 +20737,7 @@ async fn enqueue_local_install(
             local_path: Some(path.to_string_lossy().into_owned()),
             sign_input: None,
             created_at: job.created_at,
+            resume_attempts: 0,
         },
     );
     state
@@ -20571,10 +20847,25 @@ async fn clear_finished_install_jobs(state: State<'_, AppState>) -> Result<usize
 }
 
 async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>) {
-    let cache = load_cache(&app);
+    let mut cache = load_cache(&app);
+    let records = std::mem::take(&mut cache.pending_jobs);
+    // Сначала записываем счётчик возобновлений и убираем то, что сами не
+    // запустим: если Signum упадёт на этой задаче, при следующем запуске она
+    // не пойдёт по кругу.
+    cache.pending_jobs = records
+        .iter()
+        .filter(|record| record.resume_attempts < MAX_PENDING_JOB_RESUMES)
+        .cloned()
+        .map(|mut record| {
+            record.resume_attempts += 1;
+            record
+        })
+        .collect();
+    let _ = save_cache(&app, &cache);
     let state = app.state::<AppState>();
-    for record in cache.pending_jobs {
-        let job = InstallJob {
+    for record in records {
+        let exhausted = record.resume_attempts >= MAX_PENDING_JOB_RESUMES;
+        let mut job = InstallJob {
             id: record.id.clone(),
             title: record.title.clone(),
             subtitle: record.subtitle.clone(),
@@ -20583,6 +20874,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             message: "Возобновление после перезапуска…".into(),
             status: JobStatus::Queued,
             error: None,
+            error_hint: None,
             created_at: record.created_at,
             kind: record.kind.clone(),
             retryable: matches!(record.kind.as_str(), "install" | "export" | "sign_install"),
@@ -20599,6 +20891,21 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
                 _ => None,
             },
         };
+        if exhausted {
+            job.status = JobStatus::Failed;
+            job.phase = "failed".into();
+            job.message = "Установка не выполнена".into();
+            job.retryable = job.retry_payload.is_some();
+            job.error = Some(
+                "Задача прерывалась перезапуском Signum несколько раз подряд, поэтому сама больше не запускается.\n\n\
+                 Что сделать: нажмите «Повторить», когда iPhone подключён и вход в Apple ID выполнен."
+                    .into(),
+            );
+            diag_log::note("queue", &format!("{}: не возобновлена — {} перезапуска подряд", record.id, record.resume_attempts));
+            state.jobs.lock().await.insert(record.id.clone(), job);
+            continue;
+        }
+        let failed_copy = job.clone();
         state.jobs.lock().await.insert(record.id.clone(), job);
         register_cancel_flag(&state, &record.id);
         let queued = match record.kind.as_str() {
@@ -20629,6 +20936,22 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
         };
         if let Some(item) = queued {
             let _ = queue.send(item).await;
+        } else {
+            // Запись без входных данных (старый формат или повреждённый кэш):
+            // раньше задача навсегда висела «В очереди».
+            clear_cancel_flag(&state, &record.id);
+            remove_pending_job(&app, &record.id);
+            let mut failed = failed_copy;
+            failed.status = JobStatus::Failed;
+            failed.phase = "failed".into();
+            failed.message = "Установка не выполнена".into();
+            failed.retryable = false;
+            failed.error = Some(
+                "Не удалось восстановить задачу после перезапуска Signum — её данные не сохранились.\n\n\
+                 Что сделать: запустите установку заново из Каталога или «IPA-файла»."
+                    .into(),
+            );
+            state.jobs.lock().await.insert(record.id.clone(), failed);
         }
     }
 }

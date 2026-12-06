@@ -65,8 +65,8 @@ async fn store_metadata(item: &TransferItem) -> Option<JsonValue> {
     let key = if item.app_store_id.is_some() { "id" } else { "bundleId" };
     let id = item.app_store_id.as_deref().or(item.bundle_id.as_deref())?;
     for country in ["ru", "us", "kz"] {
-        let response = client.get("https://itunes.apple.com/lookup")
-            .query(&[(key, id), ("country", country), ("entity", "software")]).send().await;
+        let response = crate::apple_http::get_with_retry(client.get("https://itunes.apple.com/lookup")
+            .query(&[(key, id), ("country", country), ("entity", "software")])).await;
         let Ok(response) = response else { continue };
         let Ok(value) = response.json::<JsonValue>().await else { continue };
         let Some(found) = value.get("results").and_then(JsonValue::as_array).and_then(|items| items.first()) else { continue };

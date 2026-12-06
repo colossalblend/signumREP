@@ -39,7 +39,7 @@ function AppCard(
       data-tour={dataTour}
       type="button"
       aria-pressed={selectable ? !!selected : undefined}
-      className={`panel app-card group ${selected ? "ring-2 ring-brand-400" : ""}`}
+      className={`panel app-card cv-card group ${selected ? "ring-2 ring-brand-400" : ""}`}
     >
       <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full opacity-20 blur-3xl transition group-hover:opacity-35" style={{ background: accent }} />
       <div className="flex items-start justify-between gap-3">
@@ -52,6 +52,8 @@ function AppCard(
               src={iconUrl}
               alt=""
               draggable={false}
+              loading="lazy"
+              decoding="async"
               onError={() => setBrokenIcon(iconUrl)}
               className="relative h-[78px] w-[78px] rounded-[20px] object-cover drop-shadow-icon-lg ring-1 ring-white/20"
             />

@@ -17,7 +17,7 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
 const DEFAULT_STOREFRONT: &str = "143469-2,8";
@@ -325,7 +325,7 @@ pub async fn lookup_adam_id(bundle_id: &str) -> Option<String> {
         "https://itunes.apple.com/lookup?bundleId={}&entity=software&limit=1",
         urlencoding_lite(bundle)
     );
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = crate::apple_http::get_with_retry(client.get(&url)).await.ok()?;
     let status = resp.status().as_u16();
     let body = resp.text().await.ok()?;
     crate::diag_log::http("GET", &url, status, "", body.as_bytes());
@@ -1986,6 +1986,83 @@ pub async fn download_ipa(
     save_song_ipa(&dict, dest).await
 }
 
+/// Сколько обрывов подряд без продвижения терпим при загрузке IPA.
+const IPA_RESUME_ATTEMPTS: u32 = 4;
+
+/// Скачать IPA из CDN Apple; при обрыве потока — докачка Range-запросом с
+/// уже записанного байта, а не загрузка заново. Если CDN не отдаёт 206
+/// (диапазоны не поддержаны), файл начинается с нуля.
+async fn stream_ipa_with_resume(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    use futures_util::StreamExt;
+    let mut file = tokio::fs::File::create(dest)
+        .await
+        .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
+    let mut written: u64 = 0;
+    let mut resumes = 0u32;
+    loop {
+        let mut request = client
+            .get(url)
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity");
+        if written > 0 {
+            request = request.header("Range", format!("bytes={written}-"));
+        }
+        let resp = crate::apple_http::get_with_retry(request)
+            .await
+            .map_err(|error| format!("Не удалось скачать IPA. {error}"))?;
+        if written > 0 && resp.status().as_u16() != 206 {
+            // Сервер прислал файл целиком — начинаем запись заново.
+            crate::diag_log::note("ipa", "CDN не поддержал докачку, загрузка IPA с начала");
+            file.set_len(0)
+                .await
+                .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
+            file.seek(std::io::SeekFrom::Start(0))
+                .await
+                .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
+            written = 0;
+        }
+        let before = written;
+        let mut stream = resp.bytes_stream();
+        let mut broken = false;
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(chunk) => {
+                    file.write_all(&chunk)
+                        .await
+                        .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
+                    written += chunk.len() as u64;
+                }
+                Err(_) => {
+                    broken = true;
+                    break;
+                }
+            }
+        }
+        if !broken {
+            break;
+        }
+        // Обрыв после продвижения — не провал: у клиента общий таймаут
+        // 300 с, и большой IPA на медленном канале упирается в него. Считаем
+        // только обрывы подряд без единого нового байта.
+        if written > before {
+            resumes = 0;
+        }
+        resumes += 1;
+        if resumes > IPA_RESUME_ATTEMPTS {
+            return Err("Скачивание IPA несколько раз оборвалось. Проверьте интернет или VPN и повторите установку.".into());
+        }
+        crate::diag_log::note("ipa", &format!("обрыв загрузки IPA на {written} байт, докачка {resumes}/{IPA_RESUME_ATTEMPTS}"));
+        tokio::time::sleep(Duration::from_millis(500 * u64::from(resumes))).await;
+    }
+    file.flush()
+        .await
+        .map_err(|e| format!("Не удалось сохранить IPA: {e}"))
+}
+
 async fn save_song_ipa(dict: &Dictionary, dest: &Path) -> Result<PathBuf, String> {
     let song = first_song(dict).ok_or_else(|| "App Store не вернул ссылку на приложение.".to_string())?;
     let url = dict_str(song, "URL").ok_or_else(|| "App Store не вернул ссылку на приложение.".to_string())?;
@@ -1998,33 +2075,13 @@ async fn save_song_ipa(dict: &Dictionary, dest: &Path) -> Result<PathBuf, String
         fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку загрузки: {e}"))?;
     }
     let client = cdn_client()?;
-    let resp = client
-        .get(&url)
-        .header("Accept", "*/*")
-        .header("Accept-Encoding", "identity")
-        .send()
-        .await
-        .map_err(|_| "Не удалось скачать IPA. Проверьте интернет и повторите.".to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Не удалось скачать IPA ({})",
-            resp.status().as_u16()
-        ));
+    // Недокачанный файл не оставляем на диске: раньше обрыв посреди 2 ГБ
+    // оставлял огрызок IPA в папке загрузок.
+    let result = stream_ipa_with_resume(client, &url, dest).await;
+    if let Err(error) = result {
+        let _ = tokio::fs::remove_file(dest).await;
+        return Err(error);
     }
-    let mut file = tokio::fs::File::create(dest)
-        .await
-        .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
-    let mut stream = resp.bytes_stream();
-    use futures_util::StreamExt;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| "Скачивание IPA оборвалось. Повторите установку.".to_string())?;
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
-    }
-    file.flush()
-        .await
-        .map_err(|e| format!("Не удалось сохранить IPA: {e}"))?;
     let size = tokio::fs::metadata(dest)
         .await
         .map(|m| m.len())
@@ -2594,10 +2651,10 @@ mod min_ios_tests {
         store_version_label(adam, &min_ios_key(ext), "15.0");
         let updates = Mutex::new(Vec::new());
         let result = version_min_ios_batch(None, "", adam, &[ext.into()], |id, value| {
-            updates.lock().unwrap().push((id.to_string(), value.to_string()));
+            updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((id.to_string(), value.to_string()));
         }).await;
         assert_eq!(result.get(ext).map(String::as_str), Some("15.0"));
-        assert_eq!(*updates.lock().unwrap(), vec![(ext.into(), "15.0".into())]);
+        assert_eq!(*updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner), vec![(ext.into(), "15.0".into())]);
     }
 
     #[test]

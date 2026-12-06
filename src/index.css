@@ -1612,3 +1612,15 @@ html.light .market-success-core { color: #047857; background: #d1fae5; }
 @media (prefers-reduced-motion: reduce) {
   .skeleton { animation: none; }
 }
+
+/* Длинные списки (идея #14): браузер не верстает и не рисует строки/карточки за пределами
+   экрана. contain-intrinsic-size с `auto` запоминает реальную высоту после первого показа,
+   поэтому полоса прокрутки не прыгает. Работает в любом скролл-контейнере без обёрток. */
+.cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 74px;
+}
+.cv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 264px;
+}

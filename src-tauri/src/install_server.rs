@@ -62,7 +62,7 @@ fn snapshot(server: &Server, stopped: bool) -> InstallServerState {
 }
 
 fn emit_state(app: &AppHandle) {
-    let payload = servers().lock().unwrap().as_ref().map(|s| snapshot(s, false));
+    let payload = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|s| snapshot(s, false));
     if let Some(payload) = payload {
         let _ = app.emit("install-server-state", payload);
     }
@@ -184,7 +184,7 @@ fn start_server(
     let notify = Arc::new(tokio::sync::Notify::new());
 
     {
-        let mut guard = servers().lock().unwrap();
+        let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = Some(Server {
             state,
             downloaded: Arc::clone(&downloaded),
@@ -226,15 +226,15 @@ fn start_server(
                 )
                 .await;
             });
-            let mut guard = servers().lock().unwrap();
+            let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match guard.as_mut() {
-                Some(server) => server.tasks.lock().unwrap().push(handle),
+                Some(server) => server.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle),
                 None => break,
             }
         }
     });
-    if let Some(server) = servers().lock().unwrap().as_mut() {
-        server.tasks.lock().unwrap().push(accept);
+    if let Some(server) = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+        server.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(accept);
     }
 
     emit_state(app);
@@ -272,12 +272,12 @@ pub fn stop_install_server(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_install_server_state() -> Option<InstallServerState> {
-    servers().lock().unwrap().as_ref().map(|s| snapshot(s, false))
+    servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|s| snapshot(s, false))
 }
 
 fn stop_server_inner(app: &AppHandle) {
     let payload = {
-        let mut guard = servers().lock().unwrap();
+        let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(server) = guard.as_ref() else {
             return;
         };
@@ -285,7 +285,7 @@ fn stop_server_inner(app: &AppHandle) {
         server.shutdown.store(true, Ordering::Relaxed);
         server.notify.notify_waiters();
         {
-            let mut tasks = server.tasks.lock().unwrap();
+            let mut tasks = server.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for task in tasks.drain(..) {
                 task.abort();
             }
@@ -325,7 +325,7 @@ pub async fn install_via_server(
             return Err("Установка отменена".into());
         }
         let (downloaded, complete) = {
-            let guard = servers().lock().unwrap();
+            let guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match guard.as_ref() {
                 Some(server) => (
                     server.downloaded.load(Ordering::Relaxed),
@@ -464,7 +464,7 @@ async fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: 
 
 fn build_manifest(base_url: &str) -> Vec<u8> {
     let (bundle, version, title) = {
-        let guard = servers().lock().unwrap();
+        let guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match guard.as_ref() {
             Some(s) => (
                 if s.state.bundle_id.is_empty() {
