@@ -58,6 +58,7 @@ html[data-design="win11"].dark {
   --surface-card: rgba(255, 255, 255, 0.0512);
   --surface-card-secondary: rgba(255, 255, 255, 0.0326);
   --surface-layer: rgba(58, 58, 58, 0.3);
+  --surface-page: #282828; /* слой поверх Solid Base — для липких панелей */
   --surface-flyout: rgba(44, 44, 44, 0.96);
   --surface-flyout-acrylic: rgba(44, 44, 44, 0.82);
   --surface-dialog: #2b2b2b;
@@ -127,6 +128,7 @@ html[data-design="win11"].light {
   --surface-card: rgba(255, 255, 255, 0.7);
   --surface-card-secondary: rgba(246, 246, 246, 0.5);
   --surface-layer: rgba(255, 255, 255, 0.5);
+  --surface-page: #f9f9f9;
   --surface-flyout: rgba(252, 252, 252, 0.98);
   --surface-flyout-acrylic: rgba(252, 252, 252, 0.85);
   --surface-dialog: #ffffff;
@@ -882,3 +884,15 @@ html[data-design="win11"] .app-content > * {
 }
 html[data-design="win11"].lite.lite-reduce-motion .app-content > * { animation: none; }
 html[data-design="win11"].lite.lite-reduce-motion .nav-indicator { transition: none; }
+
+/* Окна поверх затемнения (свои фоны у каждого диалога) — тоже ContentDialog. */
+html[data-design="win11"] .fixed.inset-0[class*="bg-black/"] > :not(.fixed):not(button):not(.pointer-events-none) {
+  background: var(--surface-dialog);
+  border: 1px solid var(--stroke-surface);
+  border-radius: 8px;
+  box-shadow: var(--shadow-dialog);
+  color: var(--text-primary);
+}
+
+/* Цветные «размывки» по краю карточек — во Fluent плоские поверхности. */
+html[data-design="win11"] [class*="bg-gradient-to-"][class*="to-transparent"] { background-image: none; }
