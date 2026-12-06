@@ -18678,6 +18678,20 @@ fn is_resumable_download_error(error: &str) -> bool {
 
 /// curl не смог записать полученные данные (CURLE_WRITE_ERROR) или на диске
 /// кончилось место. Сеть тут ни при чём: повтор в ту же папку не поможет.
+/// Соединение с CDN Apple не установилось (обрыв TLS-рукопожатия, сервер не
+/// ответил на connect). В журналах такие сбои разовые: «Download error: HTTP
+/// request failed: SSL connect error», и ручной повтор через минуту проходит.
+/// Один автоматический повтор вместо ошибки. Сбой проверки сертификата сюда не
+/// входит: подмену сертификата антивирусом повтор не вылечит.
+fn is_download_connect_glitch(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("download error")
+        && (lower.contains("ssl connect error")
+            || lower.contains("couldn't connect to server")
+            || lower.contains("could not connect to server"))
+        && !lower.contains("certificate")
+}
+
 fn is_ipa_write_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("failed writing received data")
@@ -19098,6 +19112,7 @@ async fn download_catalog_ipa_inner(
             lower.contains("download failed after retries") || lower.contains("download failed: http")
         };
         if is_transient_ipatool_timeout(error) || is_peer_transfer_error(error)
+            || is_download_connect_glitch(error)
             || (engine_gave_up && !is_ipa_write_error(error))
         {
             let append_failed = error.to_ascii_lowercase().contains("minizip: failed to open output ipa for append");
@@ -19116,6 +19131,9 @@ async fn download_catalog_ipa_inner(
                 // Keep download.ipa.tmp: ipatool resumes/verifies it, then retries
                 // patching. Give Windows time to release the newly copied file.
                 tokio::time::sleep(Duration::from_secs(2)).await;
+            } else if is_download_connect_glitch(error) {
+                // Соединение не установилось — даём сети пару секунд.
+                tokio::time::sleep(Duration::from_secs(3)).await;
             } else {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -25333,6 +25351,13 @@ mod tests {
         assert!(super::is_resumable_download_error("Download error: Download failed after retries: Couldn't connect to server"));
         assert!(super::is_resumable_download_error("Download error: Download failed: HTTP 403"));
         assert!(super::is_resumable_download_error("Failure when receiving data from the peer"));
+        assert!(super::is_download_connect_glitch(
+            "Download error: HTTP request failed: SSL connect error"
+        ));
+        assert!(!super::is_download_connect_glitch(
+            "Download error: HTTP request failed: SSL peer certificate or SSH remote key was not OK"
+        ));
+        assert!(!super::is_download_connect_glitch("Login error: HTTP request failed: SSL connect error"));
         assert!(!super::is_resumable_download_error(
             "Download error: Download failed after retries: Failed writing received data to disk/application"
         ));
