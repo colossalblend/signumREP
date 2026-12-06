@@ -9,6 +9,7 @@ import PageHeader from "../components/PageHeader";
 import StatusMessage from "../components/StatusMessage";
 import StoreSearch from "../components/StoreSearch";
 import TestFlightModal from "../components/TestFlightModal";
+import ToggleSwitch from "../components/ToggleSwitch";
 import {
   activationForInstalledVersion,
   resolveAppActivation,
@@ -116,6 +117,7 @@ export default function Catalog() {
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") ?? "");
   const [storeSearching, setStoreSearching] = useState(false);
   const [favorites, setFavorites] = useState<string[]>([]);
+  const [frozenIds, setFrozenIds] = useState<string[]>([]);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -337,13 +339,24 @@ export default function Catalog() {
 
   useEffect(() => {
     void command<AppSettings>("get_settings")
-      .then(settings => setFavorites(settings.favorite_app_ids ?? []))
+      .then(settings => {
+        setFavorites(settings.favorite_app_ids ?? []);
+        setFrozenIds(settings.frozen_app_ids ?? []);
+      })
       .catch(() => undefined);
   }, []);
 
   async function toggleFavorite(appId: string) {
     try {
       setFavorites(await command<string[]>("toggle_favorite_app", { appId }));
+    } catch (e) {
+      setResolveError(errorMessage(e));
+    }
+  }
+
+  async function toggleFrozen(appId: string) {
+    try {
+      setFrozenIds(await command<string[]>("toggle_frozen_app", { appId }));
     } catch (e) {
       setResolveError(errorMessage(e));
     }
@@ -1466,6 +1479,24 @@ export default function Catalog() {
                     Установить можно снова — будет переустановка.
                   </p>
                 </div>
+              </div>
+            )}
+
+            {(offer.installed_on_device || frozenIds.includes(offer.app_id)) && (
+              <div className="mt-3 flex items-center justify-between gap-4 rounded-xl border border-white/[0.06] bg-black/10 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-theme">Заморозить версию</div>
+                  <p className="mt-0.5 text-[11px] leading-5 text-slate-500">
+                    {frozenIds.includes(offer.app_id)
+                      ? "Обновления этого приложения не предлагаются. Установить другую версию можно как обычно."
+                      : "Не предлагать обновления этого приложения — для тех, кто держит старую сборку."}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={frozenIds.includes(offer.app_id)}
+                  onChange={() => void toggleFrozen(offer.app_id)}
+                  aria-label="Заморозить версию: не предлагать обновления"
+                />
               </div>
             )}
 

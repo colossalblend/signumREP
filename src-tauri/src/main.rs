@@ -371,6 +371,9 @@ struct AppSettings {
     /// Catalog ids the user pinned to the top of the catalog.
     #[serde(default)]
     favorite_app_ids: Vec<String>,
+    /// Catalog ids whose updates the user does not want offered («заморозить версию»).
+    #[serde(default)]
+    frozen_app_ids: Vec<String>,
     /// Re-sign and reinstall a signed app on its own, shortly before the
     /// profile expires. Off unless the user turns it on: it wakes the iPhone
     /// and talks to Apple without being asked.
@@ -5583,6 +5586,7 @@ fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
         install_method: "usb".into(),
         ipatool_engine: default_ipatool_engine(),
         favorite_app_ids: Vec::new(),
+        frozen_app_ids: Vec::new(),
         auto_resign_before_expiry: false,
     })
 }
@@ -5789,6 +5793,11 @@ fn regenerate_ipatool_random_passphrase(app: AppHandle) -> Result<String, String
 #[tauri::command]
 fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     let mut settings = settings;
+    // Список замороженных меняет только toggle_frozen_app: экран Настроек
+    // сохраняет загруженную раньше копию и иначе стёр бы свежие отметки.
+    if let Ok(current) = load_settings(&app) {
+        settings.frozen_app_ids = current.frozen_app_ids;
+    }
     if settings.exports_dir.trim().is_empty() {
         settings.exports_dir = default_signum_exports_dir()?.to_string_lossy().into_owned();
     }
@@ -9231,6 +9240,7 @@ async fn fetch_purchase_history(
             install_method: "usb".into(),
             ipatool_engine: default_ipatool_engine(),
         favorite_app_ids: Vec::new(),
+        frozen_app_ids: Vec::new(),
         auto_resign_before_expiry: false,
         })
     });
@@ -20670,6 +20680,14 @@ async fn collect_app_updates(app: &AppHandle) -> Result<Vec<AppUpdateFoundEvent>
     // The update watch runs on a timer, so a per-app info.php call meant the
     // whole catalogue's worth of requests firing in the background — competing
     // for the connection with whatever the user was doing. One request instead.
+    // «Заморозить версию»: такие приложения не проверяем и не предлагаем обновить.
+    let frozen: HashSet<String> = load_settings(app)
+        .map(|settings| settings.frozen_app_ids.into_iter().collect())
+        .unwrap_or_default();
+    let catalog: Vec<_> = catalog
+        .into_iter()
+        .filter(|item| catalog_item_id(item).is_none_or(|id| !frozen.contains(&id)))
+        .collect();
     let scan_ids: Vec<String> = catalog.iter().filter_map(catalog_item_id).collect();
     let scanned = fetch_catalog_versions_batch(app, &scan_ids).await?;
 
@@ -20766,6 +20784,28 @@ fn toggle_favorite_app(app: AppHandle, app_id: String) -> Result<Vec<String>, St
     let favorites = settings.favorite_app_ids.clone();
     save_settings(app, settings)?;
     Ok(favorites)
+}
+
+/// Freeze or unfreeze updates for a catalog app (п. 18). Returns the new list.
+#[tauri::command]
+fn toggle_frozen_app(app: AppHandle, app_id: String) -> Result<Vec<String>, String> {
+    let mut settings = load_settings(&app)?;
+    let app_id = app_id.trim().to_string();
+    if app_id.is_empty() {
+        return Ok(settings.frozen_app_ids);
+    }
+    match settings.frozen_app_ids.iter().position(|item| item == &app_id) {
+        Some(at) => {
+            settings.frozen_app_ids.remove(at);
+        }
+        None => settings.frozen_app_ids.push(app_id),
+    }
+    let frozen = settings.frozen_app_ids.clone();
+    // Пишем файл напрямую: save_settings сохраняет frozen_app_ids с диска
+    // и вдобавок трогает автозапуск и сессии, что здесь ни к чему.
+    let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    fs::write(settings_path(&app)?, raw).map_err(|e| e.to_string())?;
+    Ok(frozen)
 }
 
 /// Everything the catalog says is newer than what the iPhone has.
@@ -25134,6 +25174,7 @@ fn main() {
             resolve_app_store_versions_labels,
             plan_store_region_for_app,
             toggle_favorite_app,
+            toggle_frozen_app,
             list_signed_apps,
             renew_signed_app,
             list_app_updates,

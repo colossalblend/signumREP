@@ -536,6 +536,8 @@ export interface AppSettings {
   proxy_user: string;
   proxy_password: string;
   favorite_app_ids?: string[];
+  /** Каталожные id, для которых не предлагать обновления («Заморозить версию»). */
+  frozen_app_ids?: string[];
   auto_resign_before_expiry?: boolean;
   downloads_dir: string;
   exports_dir: string;
