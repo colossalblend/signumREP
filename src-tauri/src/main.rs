@@ -17170,7 +17170,11 @@ async fn purchase_apps_on_accounts(
             }
             match purchase_store_app(&app, &tools, &keychain, &input).await {
                 Ok(Some(_)) => row.failed.push(format!("{}: Покупка не подтверждена магазином.", item.title)),
-                Ok(None) => row.ok += 1,
+                Ok(None) => {
+                    row.ok += 1;
+                    // Установка с этого Apple ID уже не будет повторять покупку.
+                    remember_prefetched_license(email, &item.app_store_id);
+                }
                 Err(error) => row.failed.push(format!("{}: {error}", item.title)),
             }
         }
