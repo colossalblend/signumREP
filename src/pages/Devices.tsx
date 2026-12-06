@@ -1,5 +1,5 @@
 import { BatteryCharging, Cable, CheckCircle2, Download, HardDrive, List, LoaderCircle, RefreshCw, Search, ShieldCheck, Smartphone, Wifi, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { deviceModel, deviceDisplayName, deviceSubtitle } from "../lib/deviceNames";
 import AppTransfer from "../components/AppTransfer";
@@ -37,6 +37,9 @@ export default function Devices() {
   const [appSearch, setAppSearch] = useState("");
   const [showOffloadedOnly, setShowOffloadedOnly] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState<string | null>(null);
+  // Номер запроса списка приложений: ответ для iPhone, который уже сменили
+  // или обновили, не должен попасть на экран.
+  const appsRequest = useRef(0);
 
   const refreshDevices = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true);
@@ -46,8 +49,10 @@ export default function Devices() {
         command<DeviceInfo[]>("list_connected_devices"),
         command<{ selected_device_udid?: string }>("get_settings"),
       ]);
+      appsRequest.current += 1;
       setApps([]);
       setAppsLoaded(false);
+      setAppsLoading(false);
       setDevices(list);
       const savedUdid = settings.selected_device_udid?.trim();
       const selected = (savedUdid ? list.find(item => item.udid === savedUdid) : undefined) ?? list[0] ?? null;
@@ -71,8 +76,10 @@ export default function Devices() {
       const picked = await command<DeviceInfo>("select_device", { input: { udid } });
       setSelectedUdid(picked.udid);
       setDevice(picked);
+      appsRequest.current += 1;
       setApps([]);
       setAppsLoaded(false);
+      setAppsLoading(false);
       setMessage(`Выбрано: ${deviceModel(picked)}`);
     } catch (e) {
       setMessage(errorMessage(e));
@@ -80,16 +87,20 @@ export default function Devices() {
   }, []);
 
   const loadApps = useCallback(async () => {
+    const request = ++appsRequest.current;
     setAppsLoading(true);
     setMessage("");
     try {
-      setApps(await command<InstalledApp[]>("list_installed_apps"));
+      const list = await command<InstalledApp[]>("list_installed_apps");
+      if (request !== appsRequest.current) return;
+      setApps(list);
       setAppsLoaded(true);
     } catch (e) {
+      if (request !== appsRequest.current) return;
       setApps([]);
       setMessage(errorMessage(e));
     } finally {
-      setAppsLoading(false);
+      if (request === appsRequest.current) setAppsLoading(false);
     }
   }, []);
 
@@ -165,7 +176,10 @@ export default function Devices() {
           <p className="mt-2 max-w-md text-sm text-slate-500">
             {message || "Подключите устройство разблокированным кабелем USB."}
           </p>
-          <button className="btn-primary mt-5" onClick={() => void trust()}><ShieldCheck size={16} />Доверять устройству</button>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <button className="btn-primary" onClick={() => void refresh()}><RefreshCw size={16} />Проверить снова</button>
+            <button className="btn-secondary" onClick={() => void trust()}><ShieldCheck size={16} />Доверять устройству</button>
+          </div>
         </div>
       ) : (
         <>
@@ -178,6 +192,7 @@ export default function Devices() {
                     key={item.udid}
                     type="button"
                     onClick={() => void selectDevice(item.udid)}
+                    aria-pressed={selectedUdid === item.udid}
                     className={`flex items-center gap-3 rounded-xl border p-4 text-left transition ${
                       selectedUdid === item.udid
                         ? "border-emerald-400/25 bg-emerald-400/[0.05]"
@@ -264,7 +279,7 @@ export default function Devices() {
                   <Search className="shrink-0 text-brand-300" size={17} />
                   <input value={appSearch} onChange={event => setAppSearch(event.target.value)} placeholder="Поиск по приложениям" aria-label="Поиск по установленным приложениям" className="min-w-0 flex-1 bg-transparent text-sm text-theme outline-none placeholder:text-muted" />
                   {appSearch && <button type="button" onClick={() => setAppSearch("")} aria-label="Очистить поиск" className="text-slate-500 hover:text-white"><X size={15} /></button>}
-                  <button type="button" className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${showOffloadedOnly ? "bg-amber-400/15 text-amber-200" : "bg-white/[0.05] text-slate-500 hover:text-white"}`} onClick={() => setShowOffloadedOnly(value => !value)}>
+                  <button type="button" aria-pressed={showOffloadedOnly} className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${showOffloadedOnly ? "bg-amber-400/15 text-amber-200" : "bg-white/[0.05] text-slate-500 hover:text-white"}`} onClick={() => setShowOffloadedOnly(value => !value)}>
                     Сгруженные
                   </button>
                 </div>
@@ -287,7 +302,18 @@ export default function Devices() {
                   </div>
                 ))}
                 </div>
-                {visibleApps.length === 0 && <div className="panel p-6 text-center text-sm text-slate-500">Ничего не найдено</div>}
+                {visibleApps.length === 0 && (
+                  <div className="panel flex flex-col items-center gap-3 p-6 text-center text-sm text-slate-500">
+                    Ничего не найдено
+                    <button
+                      type="button"
+                      className="btn-secondary px-3 py-1.5 text-xs"
+                      onClick={() => { setAppSearch(""); setShowOffloadedOnly(false); }}
+                    >
+                      Сбросить фильтр
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </section>
