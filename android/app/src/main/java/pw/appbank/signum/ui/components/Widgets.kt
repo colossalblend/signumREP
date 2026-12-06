@@ -1175,9 +1175,15 @@ fun rememberCopyText(): (String) -> Unit {
     val clipboard = androidx.compose.ui.platform.LocalClipboard.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    return remember(clipboard, scope, haptic) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return remember(clipboard, scope, haptic, context) {
         { text: String ->
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            // С Android 13 система сама показывает, что скопировано; на старых
+            // версиях без подсказки было непонятно, сработало ли нажатие.
+            if (android.os.Build.VERSION.SDK_INT < 33) {
+                android.widget.Toast.makeText(context, "Скопировано", android.widget.Toast.LENGTH_SHORT).show()
+            }
             scope.launch {
                 runCatching {
                     clipboard.setClipEntry(
