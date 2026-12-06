@@ -2,13 +2,14 @@ import {
   AlertTriangle, CheckCircle2, Download, Eye, EyeOff, Globe, History, KeyRound, Library, LoaderCircle, LogOut,
   Plus, RefreshCw, Search, Smartphone, Trash2, UserRound, X,
 } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Checkbox from "../components/Checkbox";
 import LoginProgress, { type LoginKind } from "../components/LoginProgress";
 import PageHeader from "../components/PageHeader";
 import SelectMenu from "../components/SelectMenu";
 import { formatAuthError, isTwoFactorError } from "../lib/auth";
+import { useDebouncedValue, useIncrementalList, useStableCallback } from "../lib/listPerf";
 import { cacheBustUrl } from "../lib/media";
 import { command, errorMessage, logUi } from "../lib/tauri";
 import {
@@ -48,6 +49,103 @@ function normalizeSearchText(value: string): string {
     .replace(/\p{M}/gu, "")
     .toLocaleLowerCase();
 }
+
+interface PurchaseHistoryRowProps {
+  item: PurchaseHistoryApp;
+  icon: string | null | undefined;
+  selected: boolean;
+  installBusy: boolean;
+  exportBusy: boolean;
+  checkboxDisabled: boolean;
+  actionsDisabled: boolean;
+  onToggle: (id: string) => void;
+  onInstall: (item: PurchaseHistoryApp) => void;
+  onExport: (item: PurchaseHistoryApp) => void;
+}
+
+/**
+ * Строка истории покупок. В memo + .cv-row (content-visibility): при 1000+ покупках
+ * перерисовываются только строки с изменившимся состоянием, а невидимые не верстаются.
+ */
+const PurchaseHistoryRow = memo(function PurchaseHistoryRow({
+  item, icon, selected, installBusy, exportBusy, checkboxDisabled, actionsDisabled, onToggle, onInstall, onExport,
+}: PurchaseHistoryRowProps) {
+  return (
+    <div
+      className={`cv-row flex flex-wrap items-center gap-3 rounded-xl border p-3 sm:flex-nowrap ${
+        selected
+          ? "border-brand-400/35 bg-brand-400/[0.08]"
+          : "border-white/[0.06] bg-black/10"
+      }`}
+    >
+      <Checkbox
+        checked={selected}
+        onChange={() => onToggle(item.adamId)}
+        disabled={checkboxDisabled}
+        aria-label={`Выбрать ${item.name}`}
+      />
+      <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-white/5">
+        {icon ? (
+          <img
+            src={icon}
+            alt=""
+            className="h-full w-full object-cover"
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+          />
+        ) : (
+          <div className="grid h-full w-full place-items-center text-slate-600">
+            <Smartphone size={20} />
+          </div>
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-semibold text-slate-100">{item.name}</div>
+        <div className="mt-0.5 truncate text-[11px] text-slate-500">
+          {[
+            item.artist,
+            item.bundleId
+              && !item.bundleId.startsWith("app.store.")
+              ? item.bundleId
+              : "",
+            item.date ? item.date.slice(0, 10) : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </div>
+      </div>
+      <div className="flex w-full shrink-0 flex-wrap gap-2 sm:w-auto sm:flex-nowrap">
+        <button
+          type="button"
+          className="btn-primary flex-1 px-3 py-2 text-[11px] sm:flex-none"
+          disabled={actionsDisabled}
+          onClick={() => onInstall(item)}
+        >
+          {installBusy ? (
+            <LoaderCircle size={14} className="animate-spin" />
+          ) : (
+            <Smartphone size={14} />
+          )}
+          На iPhone
+        </button>
+        <button
+          type="button"
+          className="btn-secondary flex-1 px-3 py-2 text-[11px] sm:flex-none"
+          disabled={actionsDisabled}
+          onClick={() => onExport(item)}
+        >
+          {exportBusy ? (
+            <LoaderCircle size={14} className="animate-spin" />
+          ) : (
+            <Download size={14} />
+          )}
+          Скачать
+        </button>
+      </div>
+    </div>
+  );
+});
 
 function appMatchesQuery(item: PurchaseHistoryApp, query: string): boolean {
   const q = normalizeSearchText(query).trim();
@@ -658,10 +756,13 @@ export default function Account() {
   const shownHistory = tourDemo ? tourHistoryRows : historyItems;
   const shownHistoryLoaded = tourDemo ? true : historyLoaded;
 
+  // Поиск по 1000+ покупкам: фильтруем после короткой паузы в наборе, а не на каждую букву.
+  const historyQuery = useDebouncedValue(historySearch, 160);
   const purchaseRows = useMemo(
-    () => shownHistory.filter(item => appMatchesQuery(item, historySearch)),
-    [shownHistory, historySearch],
+    () => (historyQuery.trim() ? shownHistory.filter(item => appMatchesQuery(item, historyQuery)) : shownHistory),
+    [shownHistory, historyQuery],
   );
+  const historyList = useIncrementalList(purchaseRows, { pageSize: 60, resetKey: historyQuery });
   const selectedHistorySet = useMemo(() => new Set(selectedHistoryIds), [selectedHistoryIds]);
   const visibleHistoryIds = useMemo(
     () => purchaseRows.map(item => item.adamId).filter(Boolean),
@@ -734,6 +835,16 @@ export default function Account() {
       setHistoryActionId(null);
     }
   }
+
+  // Постоянные ссылки для memo-строк истории: иначе каждая перерисовка страницы
+  // пересоздавала бы обработчики и перерисовывала все строки.
+  const toggleHistorySelectedStable = useStableCallback(toggleHistorySelected);
+  const queueInstallFromHistoryStable = useStableCallback((item: PurchaseHistoryApp) => {
+    void queueInstallFromHistory(item);
+  });
+  const queueExportFromHistoryStable = useStableCallback((item: PurchaseHistoryApp) => {
+    void queueExportFromHistory(item);
+  });
 
   async function queueSelectedFromHistory(install: boolean) {
     const items = historyItems.filter(item => selectedHistorySet.has(item.adamId));
@@ -1939,89 +2050,31 @@ export default function Account() {
                 )}
               </div>
             ) : (
-              purchaseRows.map(item => {
-                const rowKey = item.adamId;
-                const selected = selectedHistorySet.has(rowKey);
-                const installBusy = historyActionId === `${rowKey}:install`;
-                const exportBusy = historyActionId === `${rowKey}:export`;
-                const rowBusy = !!historyActionId || !!historyBatchBusy;
-                const icon = cacheBustUrl(item.artwork, iconStamp);
-                return (
-                  <div
-                    key={rowKey}
-                    className={`flex flex-wrap items-center gap-3 rounded-xl border p-3 sm:flex-nowrap ${
-                      selected
-                        ? "border-brand-400/35 bg-brand-400/[0.08]"
-                        : "border-white/[0.06] bg-black/10"
-                    }`}
-                  >
-                    <Checkbox
-                      checked={selected}
-                      onChange={() => toggleHistorySelected(rowKey)}
-                      disabled={busy || historyLoading || rowBusy}
-                      aria-label={`Выбрать ${item.name}`}
+              <>
+                {historyList.visible.map(item => {
+                  const rowKey = item.adamId;
+                  return (
+                    <PurchaseHistoryRow
+                      key={rowKey}
+                      item={item}
+                      icon={cacheBustUrl(item.artwork, iconStamp)}
+                      selected={selectedHistorySet.has(rowKey)}
+                      installBusy={historyActionId === `${rowKey}:install`}
+                      exportBusy={historyActionId === `${rowKey}:export`}
+                      checkboxDisabled={busy || historyLoading || !!historyActionId || !!historyBatchBusy}
+                      actionsDisabled={
+                        busy || historyLoading || historyLoadingMore || !!historyActionId || !!historyBatchBusy
+                      }
+                      onToggle={toggleHistorySelectedStable}
+                      onInstall={queueInstallFromHistoryStable}
+                      onExport={queueExportFromHistoryStable}
                     />
-                    <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-white/5">
-                      {icon ? (
-                        <img
-                          src={icon}
-                          alt=""
-                          className="h-full w-full object-cover"
-                          loading="lazy"
-                          draggable={false}
-                        />
-                      ) : (
-                        <div className="grid h-full w-full place-items-center text-slate-600">
-                          <Smartphone size={20} />
-                        </div>
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-slate-100">{item.name}</div>
-                      <div className="mt-0.5 truncate text-[11px] text-slate-500">
-                        {[
-                          item.artist,
-                          item.bundleId
-                            && !item.bundleId.startsWith("app.store.")
-                            ? item.bundleId
-                            : "",
-                          item.date ? item.date.slice(0, 10) : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </div>
-                    </div>
-                    <div className="flex w-full shrink-0 flex-wrap gap-2 sm:w-auto sm:flex-nowrap">
-                      <button
-                        type="button"
-                        className="btn-primary flex-1 px-3 py-2 text-[11px] sm:flex-none"
-                        disabled={busy || historyLoading || historyLoadingMore || rowBusy}
-                        onClick={() => void queueInstallFromHistory(item)}
-                      >
-                        {installBusy ? (
-                          <LoaderCircle size={14} className="animate-spin" />
-                        ) : (
-                          <Smartphone size={14} />
-                        )}
-                        На iPhone
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-secondary flex-1 px-3 py-2 text-[11px] sm:flex-none"
-                        disabled={busy || historyLoading || historyLoadingMore || rowBusy}
-                        onClick={() => void queueExportFromHistory(item)}
-                      >
-                        {exportBusy ? (
-                          <LoaderCircle size={14} className="animate-spin" />
-                        ) : (
-                          <Download size={14} />
-                        )}
-                        Скачать
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+                {historyList.remaining > 0 && (
+                  <div ref={historyList.sentinelRef} className="h-px" aria-hidden />
+                )}
+              </>
             )}
             {historyHasMore && (
               <button
