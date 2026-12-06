@@ -526,7 +526,82 @@ export interface SignedAppRecord {
   expires_unix?: number | null;
   signed_at: number;
   cert_mode?: string | null;
-  last_renew_attempt?: number | null;
+  /** Своя копия исходного IPA для переподписи. */
+  source_ipa?: string | null;
+  /** Apple ID, которым подписано: переподпись идёт им же. */
+  apple_id?: string | null;
+  team_id?: string | null;
+  /** Переключатель автопереподписи у приложения; null — включено. */
+  auto_resign?: boolean | null;
+  resign?: ResignStatus;
+}
+
+export type ResignState =
+  | "idle" | "queued" | "running" | "succeeded" | "failed"
+  | "needs_auth" | "device_offline" | "limit_reached" | "no_source";
+
+export interface ResignStatus {
+  state: ResignState;
+  message?: string | null;
+  last_attempt?: number | null;
+  last_success?: number | null;
+  failures: number;
+  next_attempt?: number | null;
+  job_id?: string | null;
+  /** usb | wifi */
+  link?: string | null;
+  automatic: boolean;
+}
+
+export type ResignVerdict =
+  | { kind: "unsupported" }
+  | { kind: "off" }
+  | { kind: "unknown_expiry" }
+  | { kind: "not_yet"; due_at: number }
+  | { kind: "in_flight" }
+  | { kind: "needs_user" }
+  | { kind: "backoff"; until: number }
+  | { kind: "due" };
+
+export interface AutoResignApp extends SignedAppRecord {
+  auto_enabled: boolean;
+  supported: boolean;
+  verdict: ResignVerdict;
+  due_at?: number | null;
+  source_available: boolean;
+  source_kept: boolean;
+  in_flight: boolean;
+}
+
+export interface DeviceLinks {
+  udid: string;
+  usb: boolean;
+  wifi: boolean;
+}
+
+export interface AutoResignOverview {
+  enabled: boolean;
+  launch_at_login: boolean;
+  background_enabled: boolean;
+  check_interval_secs: number;
+  lead_secs: number;
+  last_check?: number | null;
+  next_check?: number | null;
+  apps: AutoResignApp[];
+  needs_auth: string[];
+  /** Действующие бесплатные подписи по iPhone — iOS пускает 3. */
+  free_devices: { udid: string; apps: number }[];
+  devices: DeviceLinks[];
+  devices_error?: string | null;
+}
+
+export interface WifiStatus {
+  udid: string;
+  usb: boolean;
+  wifi: boolean;
+  /** null — не удалось узнать (нет кабеля или сопряжения). */
+  wifi_sync_enabled?: boolean | null;
+  message?: string | null;
 }
 
 export interface AppSettings {
@@ -544,6 +619,8 @@ export interface AppSettings {
   /** Каталожные id, для которых не предлагать обновления («Заморозить версию»). */
   frozen_app_ids?: string[];
   auto_resign_before_expiry?: boolean;
+  /** Запускать Signum при входе в систему (в трей) — для автопереподписи. */
+  launch_at_login?: boolean;
   downloads_dir: string;
   exports_dir: string;
   theme: "light" | "dark" | "system";

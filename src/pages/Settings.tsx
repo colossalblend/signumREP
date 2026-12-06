@@ -102,6 +102,7 @@ function settingsSnapshot(s: AppSettings): string {
     auto_update: s.auto_update,
     auto_purchase_new_apps: !!s.auto_purchase_new_apps,
     auto_resign_before_expiry: !!s.auto_resign_before_expiry,
+    launch_at_login: !!s.launch_at_login,
     lite_design: !!s.lite_design,
     detailed_errors: !!s.detailed_errors,
     auto_diag: s.auto_diag !== false,
@@ -790,19 +791,36 @@ export default function Settings() {
           <div className="mt-3 flex items-start justify-between gap-4 rounded-xl border border-white/[0.06] bg-black/10 p-4">
             <span className="min-w-0">
               <span className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-medium text-slate-100">Продлевать подпись самому</span>
+                <span className="text-xs font-medium text-slate-100">Автопереподпись</span>
               </span>
               <span className="mt-1.5 block text-[11px] leading-5 text-slate-500">
-                Приложение, подписанное бесплатным Apple ID, перестаёт открываться через неделю.
-                С этой настройкой Signum подпишет и поставит его заново за пару дней до этого —
-                нужен подключённый iPhone и тот же файл, которым подписывали.
+                Приложение, подписанное бесплатным Apple ID, перестаёт открываться через 7 дней.
+                С этой настройкой Signum за сутки до этого сам подпишет его тем же Apple ID и поставит
+                поверх — данные остаются. iPhone — по кабелю или в той же сети Wi-Fi; Signum должен
+                быть запущен (закрытое окно уходит в трей). Список и переключатели по приложениям —
+                на странице «IPA-файл».
               </span>
             </span>
             <ToggleSwitch
               className="mt-0.5 shrink-0"
               checked={!!settings.auto_resign_before_expiry}
               onChange={checked => setSettings(s => ({ ...s, auto_resign_before_expiry: checked }))}
-              aria-label="Продлевать подпись самому"
+              aria-label="Автопереподпись"
+            />
+          </div>
+          <div className="mt-3 flex items-start justify-between gap-4 rounded-xl border border-white/[0.06] bg-black/10 p-4">
+            <span className="min-w-0">
+              <span className="text-xs font-medium text-slate-100">Запускать при входе в систему</span>
+              <span className="mt-1.5 block text-[11px] leading-5 text-slate-500">
+                Signum стартует сам при входе в Windows или macOS — сразу в трей, без окна. Нужно, чтобы
+                автопереподпись работала, даже если вы не открывали Signum.
+              </span>
+            </span>
+            <ToggleSwitch
+              className="mt-0.5 shrink-0"
+              checked={!!settings.launch_at_login}
+              onChange={checked => setSettings(s => ({ ...s, launch_at_login: checked }))}
+              aria-label="Запускать при входе в систему"
             />
           </div>
         </section>

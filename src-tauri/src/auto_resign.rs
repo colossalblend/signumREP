@@ -937,9 +937,10 @@ pub struct AppView {
     pub in_flight: bool,
 }
 
+/// Сколько действующих бесплатных подписей на одном iPhone (iOS пускает 3).
 #[derive(Debug, Clone, Serialize)]
-pub struct FreeAccountUsage {
-    pub apple_id: String,
+pub struct FreeDeviceUsage {
+    pub udid: String,
     pub apps: usize,
 }
 
@@ -955,7 +956,7 @@ pub struct Overview {
     pub next_check: Option<u64>,
     pub apps: Vec<AppView>,
     pub needs_auth: Vec<String>,
-    pub free_accounts: Vec<FreeAccountUsage>,
+    pub free_devices: Vec<FreeDeviceUsage>,
     pub devices: Vec<wifi_sync::DeviceLinks>,
     pub devices_error: Option<String>,
 }
@@ -970,7 +971,7 @@ pub async fn auto_resign_overview(app: AppHandle) -> Result<Overview, String> {
     let (bundles, paths) = pending_bundles(&app).await;
     let mut apps = Vec::new();
     let mut needs_auth = Vec::new();
-    let mut free: Vec<FreeAccountUsage> = Vec::new();
+    let mut free: Vec<FreeDeviceUsage> = Vec::new();
     for record in records {
         let pending = record_pending(&record, &bundles, &paths);
         let supported = record_supported(&record);
@@ -995,10 +996,10 @@ pub async fn auto_resign_overview(app: AppHandle) -> Result<Overview, String> {
             .is_some_and(|p| Path::new(p).is_file());
         // Лимит «3 приложения» касается действующих подписей на iPhone.
         if record.team_kind == "free" && record.expires_unix.is_some_and(|at| at > now) {
-            let id = record.apple_id.clone().unwrap_or_else(|| "—".into());
-            match free.iter_mut().find(|f| f.apple_id == id) {
+            let udid = record.udid.clone().unwrap_or_default();
+            match free.iter_mut().find(|f| f.udid == udid) {
                 Some(slot) => slot.apps += 1,
-                None => free.push(FreeAccountUsage { apple_id: id, apps: 1 }),
+                None => free.push(FreeDeviceUsage { udid, apps: 1 }),
             }
         }
         apps.push(AppView {
@@ -1027,7 +1028,7 @@ pub async fn auto_resign_overview(app: AppHandle) -> Result<Overview, String> {
         next_check: (last > 0).then_some(last + CHECK_INTERVAL_SECS),
         apps,
         needs_auth,
-        free_accounts: free,
+        free_devices: free,
         devices,
         devices_error,
     })
