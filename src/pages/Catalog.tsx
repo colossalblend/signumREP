@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, ChevronDown, Download, FolderOpen, GraduationCap, History, ListChecks, LoaderCircle, QrCode, RefreshCw, RotateCcw, Search, Smartphone, Star, Store, Wand2, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Download, FolderOpen, GraduationCap, History, ListChecks, LoaderCircle, QrCode, RefreshCw, RotateCcw, Search, ShoppingBag, Smartphone, Star, Store, Wand2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import ActivationModal from "../components/ActivationModal";
@@ -17,7 +17,8 @@ import {
 import { bankDisplayName, bankIconUrl, detectBankFromApp, detectBankKey } from "../lib/bankAlt";
 import { searchCatalogApps } from "../lib/catalogSearch";
 import { formatMinIos, formatVersionWithIos } from "../lib/format";
-import { command, errorMessage, logUi, fetchAppStoreVersions, resolveAppStoreVersionsIos, namedAppStoreVersions } from "../lib/tauri";
+import { command, errorMessage, logUi, fetchAppStoreVersions, resolveAppStoreVersionsIos, namedAppStoreVersions, prefetchAppLicense } from "../lib/tauri";
+import type { LicensePrefetchStatus } from "../lib/tauri";
 import {
   hideTourOffer,
   requestTourStart,
@@ -153,6 +154,20 @@ export default function Catalog() {
                                                                       
   const offerRequestRef = useRef(0);
   const versionsRequestRef = useRef(0);
+  // Число версий в последнем ответе (-1 — ещё грузится): по нему prefetch
+  // решает, надо ли перечитать список после получения лицензии.
+  const versionsCountRef = useRef(-1);
+  // App Store ID, для которого лицензию уже запросили в этом окне, — чтобы
+  // «Обновить» и повторные открытия не запускали второй purchase.
+  const prefetchedAdamRef = useRef<string | null>(null);
+  const [licenseStatus, setLicenseStatus] = useState<LicensePrefetchStatus | null>(null);
+  const [purchasing, setPurchasing] = useState(false);
+  const [purchaseNote, setPurchaseNote] = useState("");
+  const [purchaseOk, setPurchaseOk] = useState(false);
+  // Итог покупки относится к одному окну приложения: закрыли окно — забыли.
+  useEffect(() => {
+    if (!offer) setPurchaseNote("");
+  }, [offer]);
   const versionsOffsetRef = useRef(0);
   const [activation, setActivation] = useState<{ appTitle: string; data: AppActivation } | null>(null);
   const [exportQueued, setExportQueued] = useState(() => sessionStorage.getItem("signum-export-queued") === "1");
@@ -465,10 +480,41 @@ export default function Catalog() {
     }
   }
 
+  // Лицензию бесплатного приложения берём сразу, вместе со списком версий
+  // (как в поиске App Store): установка и скачивание потом не ждут шаг
+  // «Привязка к Apple ID», а у ещё не купленного приложения появляются
+  // версии. Платные бэкенд сам не покупает. iPhone здесь не нужен.
+  function prefetchLicense(selected: CatalogInstallOffer) {
+    const adamId = selected.app_store_id?.trim();
+    if (!adamId || selected.app_id === TOUR_APP_ID || selected.source !== "app_store" || !selected.in_store) return;
+    if (prefetchedAdamRef.current === adamId) return;
+    prefetchedAdamRef.current = adamId;
+    setLicenseStatus(null);
+    const request = versionsRequestRef.current;
+    void prefetchAppLicense(adamId)
+      .then(status => {
+        if (prefetchedAdamRef.current !== adamId) return;
+        setLicenseStatus(status);
+        if (status !== "acquired" || request !== versionsRequestRef.current) return;
+        // Список был пуст, потому что приложения не было в покупках, —
+        // теперь оно есть, перечитываем.
+        if (versionsCountRef.current === 0) void loadAppStoreVersions(selected, true);
+      })
+      .catch(() => {
+        // Не вышло — не страшно: задача установки/скачивания попробует сама.
+        if (prefetchedAdamRef.current === adamId) prefetchedAdamRef.current = null;
+      });
+  }
+
   async function loadAppStoreVersions(selected: CatalogInstallOffer, refresh = false) {
     logUi("запросил версии", `${selected.title} · ${selected.app_store_id ?? "без id"}`);
     const request = ++versionsRequestRef.current;
     if (!selected.app_store_id?.trim()) return;
+    versionsCountRef.current = -1;
+    if (!refresh && prefetchedAdamRef.current !== selected.app_store_id.trim()) {
+      setLicenseStatus(null);
+      setPurchaseNote("");
+    }
     setVersionsLoading(true);
     setVersionsLoadingMore(false);
     setIosLoadingIds(new Set());
@@ -480,13 +526,18 @@ export default function Catalog() {
     setVersionsTotal(0);
     setVersionsVisibleCount(VERSIONS_PAGE);
     setVersionsSearch("");
+    // Сначала отправляем запрос списка версий, потом prefetch: оба ходят
+    // через ipatool, и список не должен ждать за покупкой лицензии.
+    const pageRequest = fetchAppStoreVersions(selected.app_store_id, { refresh });
+    if (!refresh) prefetchLicense(selected);
     try {
-      const page = await fetchAppStoreVersions(selected.app_store_id, { refresh });
+      const page = await pageRequest;
       if (request !== versionsRequestRef.current) return;
       const versions = await namedAppStoreVersions(selected.app_store_id, page.versions || []);
       if (request !== versionsRequestRef.current) return;
       versionsOffsetRef.current = page.offset + (page.versions || []).length;
       setAppStoreVersions(versions);
+      versionsCountRef.current = versions.length;
       setVersionsHasMore(!!page.hasMore);
       setVersionsTotal(page.total || versions.length);
       setChosenVersion(versions.find(version => version.isLatest) ?? versions[0] ?? null);
@@ -661,6 +712,43 @@ export default function Catalog() {
     navigate("/installs");
   }
 
+  /** Купить приложение на активном Apple ID, ничего не скачивая и не
+   *  трогая iPhone. После покупки перечитываем версии — становятся доступны
+   *  «Установить» и «Скачать файл». */
+  async function purchaseOnly(selected: CatalogInstallOffer) {
+    if (purchasing) return;
+    const adamId = selected.app_store_id?.trim();
+    if (!adamId) return;
+    // Бесплатность подтверждена только ответами prefetch: «paid» — точно
+    // платное, остальное (страна, сбой) — цена не известна. В обоих случаях
+    // спрашиваем, как и массовая покупка в поиске App Store.
+    const knownFree = licenseStatus === "soft" || licenseStatus === "acquired" || licenseStatus === "cached";
+    if (!knownFree && !window.confirm(
+      licenseStatus === "paid"
+        ? `«${selected.title}» — платное приложение. Покупка спишет деньги с Apple ID. Продолжить?`
+        : `Не удалось проверить цену «${selected.title}». Если приложение платное, покупка спишет деньги с Apple ID. Продолжить?`,
+    )) return;
+    logUi("нажал «Купить на Apple ID»", `${selected.title} · ${adamId}`);
+    setPurchasing(true);
+    setPurchaseNote("");
+    setPurchaseOk(false);
+    try {
+      const message = await command<string>("purchase_app_only", {
+        appStoreId: adamId,
+        bundleId: selected.bundle_id || null,
+        title: selected.title,
+      });
+      setPurchaseOk(true);
+      setPurchaseNote(message);
+      void loadAppStoreVersions(selected, true);
+    } catch (e) {
+      setPurchaseOk(false);
+      setPurchaseNote(errorMessage(e));
+    } finally {
+      setPurchasing(false);
+    }
+  }
+
   async function queueOpenExportsFolder() {
     try {
       await command<string>("enqueue_open_exports_folder");
@@ -675,6 +763,16 @@ export default function Catalog() {
   const catalogActionNeedsOwnedVersion = !!offer
     && offer.app_store_id !== HAPP_APP_STORE_ID;
   const catalogActionDisabled = catalogActionNeedsOwnedVersion && !offerVersionConfirmedOnAccount;
+  // «Купить на Apple ID»: приложение есть в App Store, а в покупках активного
+  // Apple ID его версий нет. Без кнопки окно упиралось в «Нет версии в покупках».
+  const canPurchaseOffer = !!offer
+    && offer.app_id !== TOUR_APP_ID
+    && offer.source === "app_store"
+    && offer.in_store
+    && !!offer.app_store_id?.trim()
+    && !versionsLoading
+    && !versionsError
+    && appStoreVersions.length === 0;
 
   const catalogSubtitle = deviceIos
     ? `Банки и важные приложения · iPhone iOS ${deviceIos}`
@@ -1600,6 +1698,24 @@ export default function Catalog() {
                 <Download size={15} />
                 {versionsLoading ? "Загружаем версии…" : "Скачать файл"}
               </button>
+              {canPurchaseOffer && (
+                <button
+                  className="btn-secondary w-full"
+                  disabled={purchasing || queueBusy}
+                  onClick={() => void purchaseOnly(offer)}
+                >
+                  {purchasing ? <LoaderCircle size={15} className="animate-spin" /> : <ShoppingBag size={15} />}
+                  Купить на Apple ID
+                </button>
+              )}
+              {purchaseNote && (
+                <p
+                  role={purchaseOk ? "status" : "alert"}
+                  className={`px-1 text-xs leading-5 whitespace-pre-line ${purchaseOk ? "text-emerald-300" : "text-rose-300"}`}
+                >
+                  {purchaseNote}
+                </p>
+              )}
               {actionError && (
                 <p role="alert" className="text-xs leading-5 text-rose-300 whitespace-pre-line">{actionError}</p>
               )}
