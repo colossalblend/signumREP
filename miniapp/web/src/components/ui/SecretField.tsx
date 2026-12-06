@@ -5,7 +5,7 @@
 // <SecretField label="Пароль" value={creds.password} />  <SecretField label="Apple ID" value={creds.apple_id} masked={false} />
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Check, Copy, Eye, EyeOff } from "lucide-react";
 import { haptic } from "../../lib/telegram";
 import { springs } from "../../lib/motion";
@@ -34,7 +34,7 @@ export function SecretField({ label, value, masked = true, autoHideMs = 60_000, 
   const [held, setHeld] = useState(false);
   const [copied, setCopied] = useState(false);
   const [deadline, setDeadline] = useState<number | null>(null);
-  const timer = useRef<number>();
+  const timer = useRef<number | undefined>(undefined);
   const visible = shown || held;
 
   const hide = useCallback(() => {

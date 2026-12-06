@@ -4,7 +4,7 @@
 // <GlassButton variant="primary" size="lg" block loading={busy} icon={<Wallet />} onClick={pay}>Оплатить</GlassButton>
 
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { motion, type HTMLMotionProps } from "motion/react";
+import { m as motion, type HTMLMotionProps } from "motion/react";
 import { haptic } from "../../lib/telegram";
 import { springs } from "../../lib/motion";
 import { Spinner } from "./Spinner";

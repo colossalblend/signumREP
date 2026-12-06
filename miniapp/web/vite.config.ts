@@ -37,11 +37,14 @@ export default defineConfig(({ mode }) => ({
     sourcemap: false,
     cssCodeSplit: true,
     assetsInlineLimit: 0,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          react: ["react", "react-dom", "react-router-dom"],
-          motion: ["motion", "motion/react"],
+        // Отдельный чанк для React (+router) — кэшируется между релизами мини-аппа. motion
+        // сюда не прибит: лёгкое ядро (`m`, AnimatePresence) попадает в общий чанк, а полный
+        // набор возможностей (жесты, drag, layout) — в ленивый чанк lib/motionFeatures.ts.
+        manualChunks(id: string) {
+          if (/[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) return "react";
+          return undefined;
         },
       },
     },

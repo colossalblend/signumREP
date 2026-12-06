@@ -1,7 +1,7 @@
 // Строка продавца на экране приложения (как SellerRow десктопного Маркета).
 
 import { forwardRef, useState } from "react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { ChevronRight } from "lucide-react";
 import type { Offer } from "../../../api/types";
 import { Price, SellerAvatar } from "../../../components/ui";

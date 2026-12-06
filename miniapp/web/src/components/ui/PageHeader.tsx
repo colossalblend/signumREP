@@ -5,7 +5,7 @@
 // <PageHeader eyebrow="Маркет" title="Приложения" subtitle="12 предложений" actions={<IconButton …/>} />
 
 import { useEffect, useState, type ReactNode } from "react";
-import { AnimatePresence, motion, useMotionValueEvent, useScroll, useTransform } from "motion/react";
+import { AnimatePresence, m as motion, useMotionValueEvent, useScroll, useTransform } from "motion/react";
 import { ChevronLeft } from "lucide-react";
 import { hasNativeBackButton, onBackVisibilityChange, triggerBack } from "../../lib/telegram";
 import { springs } from "../../lib/motion";

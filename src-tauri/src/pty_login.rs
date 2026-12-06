@@ -8,8 +8,10 @@
 //! который запускает ipatool в настоящем терминале. Второй парольный шаг Apple
 //! не получает вовсе: меньше запросов, меньше риска лимита.
 //!
-//! Откаты, когда псевдотерминал недоступен (не Windows, ConPTY не создался,
-//! живая сессия не дожила до кода) — классический второй запуск с --auth-code.
+//! На macOS и Linux то же самое делает обычный псевдотерминал (openpty).
+//!
+//! Откаты, когда псевдотерминал недоступен (не создался, живая сессия не
+//! дожила до кода) — классический второй запуск с --auth-code.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -161,27 +163,26 @@ fn looks_like_2fa_prompt(lowered: &str) -> bool {
     PROMPT_MARKERS.iter().any(|marker| lowered.contains(marker))
 }
 
-// ── Реализация: только Windows (ConPTY) ─────────────────────────────────────
+/// Сколько раз движок уже спросил код. Если после отправленного кода
+/// подсказка появилась снова — код не принят, и движок ждёт другой из stdin:
+/// без этой проверки сессия висела бы до общего лимита (10 минут).
+fn prompt_count(lowered: &str) -> usize {
+    PROMPT_MARKERS
+        .iter()
+        .map(|marker| lowered.matches(marker).count())
+        .sum()
+}
 
-#[cfg(target_os = "windows")]
+// ── Реализация: Windows (ConPTY) и macOS/Linux (openpty) ────────────────────
+
+#[cfg(any(target_os = "windows", unix))]
 mod imp {
     use super::*;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
-    use windows_sys::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, COORD, HPCON};
-    use windows_sys::Win32::System::Pipes::CreatePipe;
-    use windows_sys::Win32::System::Threading::{
-        CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-        InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
-        WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-        LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, STARTUPINFOEXW,
-    };
-
-    /// HANDLE в windows-sys — сырой указатель, не Send. В задачи уезжает как
-    /// usize, а здесь возвращается обратно (`x as HANDLE`).
-    const STILL_ACTIVE: u32 = 259;
+    #[cfg(target_os = "windows")]
+    use conpty::{spawn_conpty as spawn_pty, ConPtySession as PtySession};
+    #[cfg(unix)]
+    use unix_pty::{spawn_pty, PtySession};
 
     // ── Парковка живой сессии ────────────────────────────────────────────────
 
@@ -225,6 +226,16 @@ mod imp {
             return None;
         }
         Some(parked)
+    }
+
+    /// Движок входа жив и ждёт код (или проверяет его): его cookies и файл
+    /// аккаунта в ~/.ipatool сейчас пишутся, хотя ipatool_lock не занят.
+    pub(super) fn live_session() -> bool {
+        parked_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|parked| !parked.task.is_finished())
     }
 
     fn put_parked(parked: ParkedLogin) {
@@ -301,12 +312,19 @@ mod imp {
             .filter(|arg| arg.as_str() != "--non-interactive")
             .cloned()
             .collect();
+        // Свой прокси из настроек проверяем до запуска, как run_process_inner:
+        // иначе мёртвый прокси выглядел бы минутным зависанием входа.
+        if let Some(proxy) = crate::child_proxy_url().filter(|proxy| !proxy.system) {
+            if let Err(error) = crate::system_proxy::preflight_configured_proxy(&proxy.url).await {
+                return Some(Err(error));
+            }
+        }
         let program_path = crate::windows_plain_path(Path::new(program));
         let mut command = std::process::Command::new(&program_path);
         command.args(&args);
-        crate::apply_ipatool_child_env(&mut command, program, &program_path);
+        crate::apply_ipatool_child_env(&mut command, program, &program_path, &args);
 
-        let session = match unsafe { spawn_conpty(&command) } {
+        let session = match unsafe { spawn_pty(&mut command) } {
             Ok(session) => session,
             Err(error) => {
                 crate::ipatool_debug_log(&format!("pty-login unavailable: {error}"));
@@ -342,7 +360,7 @@ mod imp {
                     // Тот же текст, что вернул бы движок без TTY: UI показывает
                     // поле ввода кода, сессия тем временем жива.
                     Some(Err(crate::format_login_error(
-                        "2FA code is required: the engine waits for the code in a live ConPTY session",
+                        "2FA code is required: the engine waits for the code in a live pty session",
                         password,
                     )))
                 }
@@ -361,7 +379,7 @@ mod imp {
     // ── Жизненный цикл одной сессии ──────────────────────────────────────────
 
     async fn run_flow(
-        mut session: ConPtySession,
+        mut session: PtySession,
         cancel: Arc<AtomicBool>,
         park_tx: tokio::sync::oneshot::Sender<ParkInfo>,
         password: String,
@@ -369,10 +387,12 @@ mod imp {
         let started = Instant::now();
         let mut parked: Option<tokio::sync::mpsc::Receiver<String>> = None;
         let mut code_sent: Option<String> = None;
+        let mut prompts_at_code = 0usize;
         let mut park_tx = Some(park_tx);
 
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            // Свой флаг (новый вход, сброс стора) или «Отменить» в форме входа.
+            if cancel.load(Ordering::Relaxed) || crate::active_login_cancelled() {
                 session.kill();
                 crate::ipatool_debug_log("pty-login cancelled");
                 return Err("Вход отменён.".into());
@@ -402,8 +422,23 @@ mod imp {
                             return Err(format!("Не удалось передать код в сессию входа: {error}"));
                         }
                         code_sent = Some(code);
+                        prompts_at_code = prompt_count(&lowered);
                         crate::ipatool_debug_log("pty-login 2FA code written to live session");
                     }
+                } else if prompt_count(&lowered) > prompts_at_code {
+                    // Движок снова спрашивает код: Apple его не принял.
+                    session.kill();
+                    let text = masked_output(&session, code_sent.as_deref());
+                    crate::ipatool_debug_log(&format!(
+                        "pty-login code re-prompted output={}",
+                        crate::technical_excerpt(&text, 1200)
+                    ));
+                    let clean = crate::strip_ansi(&text);
+                    return Err(if crate::is_invalid_2fa_code_error(&clean) {
+                        crate::format_login_error(&text, &password)
+                    } else {
+                        "Apple не принял код подтверждения: неверный код. Запросите новый код и попробуйте ещё раз.".into()
+                    });
                 }
             } else if looks_like_2fa_prompt(&lowered) {
                 let (code_tx, code_rx) = tokio::sync::mpsc::channel(2);
@@ -416,7 +451,7 @@ mod imp {
                 parked = Some(code_rx);
             }
 
-            if session.eof.load(Ordering::Relaxed) {
+            if session.finished() {
                 break;
             }
             tokio::time::sleep(POLL).await;
@@ -439,7 +474,7 @@ mod imp {
         Err(crate::format_login_error(&text, &password))
     }
 
-    fn raw_output(session: &ConPtySession) -> String {
+    fn raw_output(session: &PtySession) -> String {
         let buffer = session
             .buffer
             .lock()
@@ -447,13 +482,13 @@ mod imp {
         String::from_utf8_lossy(&buffer).into_owned()
     }
 
-    fn lowered_output(session: &ConPtySession) -> String {
+    fn lowered_output(session: &PtySession) -> String {
         crate::strip_ansi(&raw_output(session)).to_ascii_lowercase()
     }
 
     /// Вывод для журнала: пароль форматируется как обычно, введённый код
     /// маскируем — ConPTY его эхом возвращает в тот же поток.
-    fn masked_output(session: &ConPtySession, code: Option<&str>) -> String {
+    fn masked_output(session: &PtySession, code: Option<&str>) -> String {
         let text = raw_output(session);
         match code {
             Some(code) if !code.is_empty() => text.replace(code, "******"),
@@ -461,266 +496,522 @@ mod imp {
         }
     }
 
-    // ── ConPTY ───────────────────────────────────────────────────────────────
+    // ── ConPTY (Windows) ─────────────────────────────────────────────────────
 
-    struct ConPtySession {
-        hpc: HPCON,
-        input_write: HANDLE,
-        output_read: HANDLE,
-        process: HANDLE,
-        buffer: Arc<StdMutex<Vec<u8>>>,
-        eof: Arc<AtomicBool>,
-    }
+    #[cfg(target_os = "windows")]
+    mod conpty {
+        use super::*;
 
-    // Сессию держит одна задача: хендлы внутри — сырые указатели, но доступ
-    // идёт только из владельца (или через Arc<StdMutex> для буфера чтения).
-    unsafe impl Send for ConPtySession {}
-
-    impl ConPtySession {
-        async fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
-            // Хендлы — сырые указатели, поэтому в задачи уезжают как usize.
-            let handle = self.input_write as usize;
-            let payload = bytes.to_vec();
-            tokio::task::spawn_blocking(move || unsafe {
-                let mut written: u32 = 0;
-                let ok = WriteFile(
-                    handle as HANDLE,
-                    payload.as_ptr(),
-                    payload.len() as u32,
-                    &mut written,
-                    std::ptr::null_mut(),
-                );
-                if ok == 0 {
-                    Err(format!("WriteFile: {}", std::io::Error::last_os_error()))
-                } else {
-                    Ok(())
-                }
-            })
-            .await
-            .map_err(|join| format!("writer task: {join}"))?
-        }
-
-        async fn wait_exit(&mut self) -> Option<u32> {
-            let handle = self.process as usize;
-            tokio::task::spawn_blocking(move || unsafe {
-                WaitForSingleObject(handle as HANDLE, TERM_WAIT_MS);
-                let mut code: u32 = 0;
-                if GetExitCodeProcess(handle as HANDLE, &mut code) != 0 && code != STILL_ACTIVE {
-                    Some(code)
-                } else {
-                    None
-                }
-            })
-            .await
-            .unwrap_or(None)
-        }
-
-        fn kill(&mut self) {
-            unsafe {
-                TerminateProcess(self.process, 1);
-            }
-        }
-    }
-
-    impl Drop for ConPtySession {
-        fn drop(&mut self) {
-            // Если приложение закрывается, пока сессия жива, — добиваем
-            // процесс: задача runtime уже остановлена, кода никто не введёт.
-            self.kill();
-            unsafe {
-                // Закрытие псевдоконсоли завершает conhost, и чтение на другом
-                // потоке разблокируется.
-                ClosePseudoConsole(self.hpc);
-                let deadline = Instant::now() + Duration::from_secs(1);
-                while !self.eof.load(Ordering::Relaxed) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                CloseHandle(self.input_write);
-                CloseHandle(self.output_read);
-                CloseHandle(self.process);
-            }
-        }
-    }
-
-    unsafe fn spawn_conpty(command: &std::process::Command) -> Result<ConPtySession, String> {
-        // Список атрибутов под один PSEUDOCONSOLE.
-        let mut attr_size: usize = 0;
-        if InitializeProcThreadAttributeList(
-            std::ptr::null_mut(),
-            1,
-            0,
-            &mut attr_size,
-        ) == 0
-            && attr_size == 0
-        {
-            return Err(format!(
-                "InitializeProcThreadAttributeList: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let mut attr_buf = vec![0u8; attr_size];
-        let attr_list = attr_buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-        if InitializeProcThreadAttributeList(attr_list, 1, 0, &mut attr_size) == 0 {
-            return Err(format!(
-                "InitializeProcThreadAttributeList: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-
-        // Две трубы: в псевдоконсоль (наш ввод) и из неё (вывод движка).
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: std::ptr::null_mut(),
-            bInheritHandle: 0,
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+        use windows_sys::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, COORD, HPCON};
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+            InitializeProcThreadAttributeList, ResumeThread, TerminateProcess,
+            UpdateProcThreadAttribute, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
+            EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+            STARTUPINFOEXW,
         };
-        let mut input_read: HANDLE = std::ptr::null_mut();
-        let mut input_write: HANDLE = std::ptr::null_mut();
-        let mut output_read: HANDLE = std::ptr::null_mut();
-        let mut output_write: HANDLE = std::ptr::null_mut();
-        if CreatePipe(&mut input_read, &mut input_write, &sa, 0) == 0 {
-            return Err(format!(
-                "CreatePipe(input): {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        if CreatePipe(&mut output_read, &mut output_write, &sa, 0) == 0 {
-            CloseHandle(input_read);
-            CloseHandle(input_write);
-            return Err(format!(
-                "CreatePipe(output): {}",
-                std::io::Error::last_os_error()
-            ));
-        }
 
-        let mut hpc: HPCON = std::mem::zeroed();
-        let size = COORD { X: 120, Y: 40 };
-        let hr = CreatePseudoConsole(size, input_read, output_write, 0, &mut hpc);
-        // Эти концы нужны только псевдоконсоли.
-        CloseHandle(input_read);
-        CloseHandle(output_write);
-        if hr != 0 {
-            DeleteProcThreadAttributeList(attr_list);
-            return Err(format!(
-                "CreatePseudoConsole: HRESULT {hr:#x} (нужен Windows 10 1809 или новее)"
-            ));
+        /// HANDLE в windows-sys — сырой указатель, не Send. В задачи уезжает как
+        /// usize, а здесь возвращается обратно (`x as HANDLE`).
+        const STILL_ACTIVE: u32 = 259;
+
+        // ── ConPTY ───────────────────────────────────────────────────────────────
+
+        pub(super) struct ConPtySession {
+            hpc: HPCON,
+            input_write: HANDLE,
+            output_read: HANDLE,
+            process: HANDLE,
+            /// Задание со всем деревом движка (anisette.exe и др. помощники):
+            /// TerminateProcess гасит только сам ipatool.exe.
+            job: Option<crate::child_guard::ProcessJob>,
+            pub(super) buffer: Arc<StdMutex<Vec<u8>>>,
+            pub(super) eof: Arc<AtomicBool>,
         }
 
-        if UpdateProcThreadAttribute(
-            attr_list,
-            0,
-            windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
-            &mut hpc as *mut HPCON as *const std::ffi::c_void,
-            std::mem::size_of::<HPCON>(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        ) == 0
-        {
-            let error = std::io::Error::last_os_error();
-            ClosePseudoConsole(hpc);
-            DeleteProcThreadAttributeList(attr_list);
-            return Err(format!("UpdateProcThreadAttribute: {error}"));
-        }
+        // Сессию держит одна задача: хендлы внутри — сырые указатели, но доступ
+        // идёт только из владельца (или через Arc<StdMutex> для буфера чтения).
+        unsafe impl Send for ConPtySession {}
 
-        let program = command.get_program().to_string_lossy().to_string();
-        let args: Vec<String> = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().to_string())
-            .collect();
-        let mut command_line_utf16 = utf16_null(&command_line(&program, &args));
-        let environment = environment_block(command.get_envs());
-        let cwd_utf16 = command
-            .get_current_dir()
-            .map(|dir| utf16_null(&dir.to_string_lossy()));
-
-        let mut startup: STARTUPINFOEXW = std::mem::zeroed();
-        startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-        // Belt and braces with CREATE_NO_WINDOW: hide the window if the console
-        // host decides to create one anyway.
-        const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
-        const SW_HIDE: u16 = 0;
-        startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
-        startup.StartupInfo.wShowWindow = SW_HIDE;
-        startup.lpAttributeList = attr_list;
-        let mut process_info: PROCESS_INFORMATION = std::mem::zeroed();
-
-        // CREATE_NO_WINDOW is essential here: without it conhost behind the
-        // pseudoconsole could surface a real console window, and users saw the
-        // engine's raw «Enter 2FA code:» prompt there instead of the app's own
-        // 6-digit field. The prompt must stay in the hidden ConPTY pipe, where
-        // run_flow() notices it and hands the code entry back to the UI.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let ok = CreateProcessW(
-            std::ptr::null(),
-            command_line_utf16.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-            environment
-                .as_ref()
-                .map(|block| block.as_ptr() as *const std::ffi::c_void)
-                .unwrap_or(std::ptr::null()),
-            cwd_utf16
-                .as_ref()
-                .map(|block| block.as_ptr())
-                .unwrap_or(std::ptr::null()),
-            &startup.StartupInfo,
-            &mut process_info,
-        );
-        DeleteProcThreadAttributeList(attr_list);
-        if ok == 0 {
-            let error = std::io::Error::last_os_error();
-            ClosePseudoConsole(hpc);
-            return Err(format!("CreateProcessW: {error}"));
-        }
-        CloseHandle(process_info.hThread);
-
-        // Читаем вывод движка в фоне: как только conhost отдаст конец трубы
-        // (после закрытия псевдоконсоли), поток выйдет сам.
-        let buffer = Arc::new(StdMutex::new(Vec::new()));
-        let eof = Arc::new(AtomicBool::new(false));
-        // Хендлы — сырые указатели, не Send: поток чтения получает копию как usize.
-        let reader_handle = output_read as usize;
-        {
-            let buffer = buffer.clone();
-            let eof = eof.clone();
-            std::thread::spawn(move || unsafe {
-                let mut chunk = [0u8; 4096];
-                loop {
-                    let mut got: u32 = 0;
-                    let ok = ReadFile(
-                        reader_handle as HANDLE,
-                        chunk.as_mut_ptr(),
-                        chunk.len() as u32,
-                        &mut got,
+        impl ConPtySession {
+            pub(super) async fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
+                // Хендлы — сырые указатели, поэтому в задачи уезжают как usize.
+                let handle = self.input_write as usize;
+                let payload = bytes.to_vec();
+                tokio::task::spawn_blocking(move || unsafe {
+                    let mut written: u32 = 0;
+                    let ok = WriteFile(
+                        handle as HANDLE,
+                        payload.as_ptr(),
+                        payload.len() as u32,
+                        &mut written,
                         std::ptr::null_mut(),
                     );
-                    if ok == 0 || got == 0 {
-                        break;
+                    if ok == 0 {
+                        Err(format!("WriteFile: {}", std::io::Error::last_os_error()))
+                    } else {
+                        Ok(())
                     }
-                    buffer
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .extend_from_slice(&chunk[..got as usize]);
+                })
+                .await
+                .map_err(|join| format!("writer task: {join}"))?
+            }
+
+            pub(super) async fn wait_exit(&mut self) -> Option<u32> {
+                let handle = self.process as usize;
+                tokio::task::spawn_blocking(move || unsafe {
+                    WaitForSingleObject(handle as HANDLE, TERM_WAIT_MS);
+                    let mut code: u32 = 0;
+                    if GetExitCodeProcess(handle as HANDLE, &mut code) != 0 && code != STILL_ACTIVE {
+                        Some(code)
+                    } else {
+                        None
+                    }
+                })
+                .await
+                .unwrap_or(None)
+            }
+
+            /// Вывод дочитан до конца: процесс вышел и conhost отдал конец трубы.
+            pub(super) fn finished(&mut self) -> bool {
+                self.eof.load(Ordering::Relaxed)
+            }
+
+            pub(super) fn kill(&mut self) {
+                crate::child_guard::terminate(&self.job);
+                unsafe {
+                    TerminateProcess(self.process, 1);
                 }
-                eof.store(true, Ordering::Relaxed);
-            });
+            }
         }
 
-        Ok(ConPtySession {
-            hpc,
-            input_write,
-            output_read,
-            process: process_info.hProcess,
-            buffer,
-            eof,
-        })
+        impl Drop for ConPtySession {
+            fn drop(&mut self) {
+                // Если приложение закрывается, пока сессия жива, — добиваем
+                // процесс: задача runtime уже остановлена, кода никто не введёт.
+                self.kill();
+                unsafe {
+                    // Закрытие псевдоконсоли завершает conhost, и чтение на другом
+                    // потоке разблокируется.
+                    ClosePseudoConsole(self.hpc);
+                    let deadline = Instant::now() + Duration::from_secs(1);
+                    while !self.eof.load(Ordering::Relaxed) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    CloseHandle(self.input_write);
+                    CloseHandle(self.output_read);
+                    CloseHandle(self.process);
+                }
+            }
+        }
+
+        pub(super) unsafe fn spawn_conpty(
+            command: &mut std::process::Command,
+        ) -> Result<ConPtySession, String> {
+            // Список атрибутов под один PSEUDOCONSOLE.
+            let mut attr_size: usize = 0;
+            if InitializeProcThreadAttributeList(
+                std::ptr::null_mut(),
+                1,
+                0,
+                &mut attr_size,
+            ) == 0
+                && attr_size == 0
+            {
+                return Err(format!(
+                    "InitializeProcThreadAttributeList: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut attr_buf = vec![0u8; attr_size];
+            let attr_list = attr_buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+            if InitializeProcThreadAttributeList(attr_list, 1, 0, &mut attr_size) == 0 {
+                return Err(format!(
+                    "InitializeProcThreadAttributeList: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+
+            // Две трубы: в псевдоконсоль (наш ввод) и из неё (вывод движка).
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: std::ptr::null_mut(),
+                bInheritHandle: 0,
+            };
+            let mut input_read: HANDLE = std::ptr::null_mut();
+            let mut input_write: HANDLE = std::ptr::null_mut();
+            let mut output_read: HANDLE = std::ptr::null_mut();
+            let mut output_write: HANDLE = std::ptr::null_mut();
+            if CreatePipe(&mut input_read, &mut input_write, &sa, 0) == 0 {
+                return Err(format!(
+                    "CreatePipe(input): {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if CreatePipe(&mut output_read, &mut output_write, &sa, 0) == 0 {
+                CloseHandle(input_read);
+                CloseHandle(input_write);
+                return Err(format!(
+                    "CreatePipe(output): {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+
+            let mut hpc: HPCON = std::mem::zeroed();
+            let size = COORD { X: 120, Y: 40 };
+            let hr = CreatePseudoConsole(size, input_read, output_write, 0, &mut hpc);
+            // Эти концы нужны только псевдоконсоли.
+            CloseHandle(input_read);
+            CloseHandle(output_write);
+            if hr != 0 {
+                DeleteProcThreadAttributeList(attr_list);
+                return Err(format!(
+                    "CreatePseudoConsole: HRESULT {hr:#x} (нужен Windows 10 1809 или новее)"
+                ));
+            }
+
+            if UpdateProcThreadAttribute(
+                attr_list,
+                0,
+                windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+                &mut hpc as *mut HPCON as *const std::ffi::c_void,
+                std::mem::size_of::<HPCON>(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                let error = std::io::Error::last_os_error();
+                ClosePseudoConsole(hpc);
+                DeleteProcThreadAttributeList(attr_list);
+                return Err(format!("UpdateProcThreadAttribute: {error}"));
+            }
+
+            let program = command.get_program().to_string_lossy().to_string();
+            let args: Vec<String> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().to_string())
+                .collect();
+            let mut command_line_utf16 = utf16_null(&command_line(&program, &args));
+            let environment = environment_block(command.get_envs());
+            let cwd_utf16 = command
+                .get_current_dir()
+                .map(|dir| utf16_null(&dir.to_string_lossy()));
+
+            let mut startup: STARTUPINFOEXW = std::mem::zeroed();
+            startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            // Belt and braces with CREATE_NO_WINDOW: hide the window if the console
+            // host decides to create one anyway.
+            const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
+            const SW_HIDE: u16 = 0;
+            startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+            startup.StartupInfo.wShowWindow = SW_HIDE;
+            startup.lpAttributeList = attr_list;
+            let mut process_info: PROCESS_INFORMATION = std::mem::zeroed();
+
+            // CREATE_NO_WINDOW is essential here: without it conhost behind the
+            // pseudoconsole could surface a real console window, and users saw the
+            // engine's raw «Enter 2FA code:» prompt there instead of the app's own
+            // 6-digit field. The prompt must stay in the hidden ConPTY pipe, where
+            // run_flow() notices it and hands the code entry back to the UI.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let ok = CreateProcessW(
+                std::ptr::null(),
+                command_line_utf16.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                // Приостановленным: до первой инструкции движок попадает в
+                // Job Object, и порождённые им помощники умрут вместе с ним.
+                EXTENDED_STARTUPINFO_PRESENT
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | CREATE_NO_WINDOW
+                    | crate::child_guard::CREATE_SUSPENDED,
+                environment
+                    .as_ref()
+                    .map(|block| block.as_ptr() as *const std::ffi::c_void)
+                    .unwrap_or(std::ptr::null()),
+                cwd_utf16
+                    .as_ref()
+                    .map(|block| block.as_ptr())
+                    .unwrap_or(std::ptr::null()),
+                &startup.StartupInfo,
+                &mut process_info,
+            );
+            DeleteProcThreadAttributeList(attr_list);
+            if ok == 0 {
+                let error = std::io::Error::last_os_error();
+                ClosePseudoConsole(hpc);
+                return Err(format!("CreateProcessW: {error}"));
+            }
+            let job = crate::child_guard::ProcessJob::new()
+                .filter(|job| job.assign_handle(process_info.hProcess));
+            if ResumeThread(process_info.hThread) == u32::MAX {
+                let error = std::io::Error::last_os_error();
+                crate::child_guard::terminate(&job);
+                TerminateProcess(process_info.hProcess, 1);
+                CloseHandle(process_info.hThread);
+                CloseHandle(process_info.hProcess);
+                ClosePseudoConsole(hpc);
+                CloseHandle(input_write);
+                CloseHandle(output_read);
+                return Err(format!("ResumeThread: {error}"));
+            }
+            CloseHandle(process_info.hThread);
+
+            // Читаем вывод движка в фоне: как только conhost отдаст конец трубы
+            // (после закрытия псевдоконсоли), поток выйдет сам.
+            let buffer = Arc::new(StdMutex::new(Vec::new()));
+            let eof = Arc::new(AtomicBool::new(false));
+            // Хендлы — сырые указатели, не Send: поток чтения получает копию как usize.
+            let reader_handle = output_read as usize;
+            {
+                let buffer = buffer.clone();
+                let eof = eof.clone();
+                std::thread::spawn(move || unsafe {
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let mut got: u32 = 0;
+                        let ok = ReadFile(
+                            reader_handle as HANDLE,
+                            chunk.as_mut_ptr(),
+                            chunk.len() as u32,
+                            &mut got,
+                            std::ptr::null_mut(),
+                        );
+                        if ok == 0 || got == 0 {
+                            break;
+                        }
+                        buffer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .extend_from_slice(&chunk[..got as usize]);
+                    }
+                    eof.store(true, Ordering::Relaxed);
+                });
+            }
+
+            Ok(ConPtySession {
+                hpc,
+                input_write,
+                output_read,
+                process: process_info.hProcess,
+                job,
+                buffer,
+                eof,
+            })
+        }
+    }
+
+    // ── Псевдотерминал (macOS / Linux) ───────────────────────────────────────
+
+    /// Тот же сценарий, что ConPTY на Windows: движок видит isatty(stdin) и сам
+    /// спрашивает «Enter 2FA code:» в том же процессе — второй парольный вход
+    /// с --auth-code не нужен.
+    #[cfg(unix)]
+    mod unix_pty {
+        use super::*;
+        use std::fs::File;
+        use std::io::{Read, Write};
+        use std::os::unix::io::{AsRawFd, FromRawFd};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Child, Stdio};
+
+        /// Сколько после выхода процесса ждём, пока поток чтения выберет
+        /// остаток вывода (на случай, если конец трубы держит кто-то ещё).
+        const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(400);
+
+        pub(super) struct PtySession {
+            master: File,
+            child: Child,
+            exited_at: Option<Instant>,
+            pub(super) buffer: Arc<StdMutex<Vec<u8>>>,
+            pub(super) eof: Arc<AtomicBool>,
+        }
+
+        impl PtySession {
+            pub(super) async fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
+                self.master
+                    .write_all(bytes)
+                    .and_then(|_| self.master.flush())
+                    .map_err(|error| format!("write pty: {error}"))
+            }
+
+            pub(super) async fn wait_exit(&mut self) -> Option<u32> {
+                let deadline = Instant::now() + Duration::from_millis(TERM_WAIT_MS as u64);
+                loop {
+                    match self.child.try_wait() {
+                        Ok(Some(status)) => return status.code().map(|code| code as u32),
+                        Ok(None) if Instant::now() < deadline => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+
+            /// Вывод дочитан: мастер отдал EOF/EIO, либо процесс вышел и
+            /// остаток вывода уже успели выбрать.
+            pub(super) fn finished(&mut self) -> bool {
+                if self.eof.load(Ordering::Relaxed) {
+                    return true;
+                }
+                if self.exited_at.is_none() {
+                    if let Ok(Some(_)) = self.child.try_wait() {
+                        self.exited_at = Some(Instant::now());
+                    }
+                }
+                self.exited_at
+                    .is_some_and(|at| at.elapsed() >= DRAIN_AFTER_EXIT)
+            }
+
+            pub(super) fn kill(&mut self) {
+                if let Ok(None) = self.child.try_wait() {
+                    // Движок — лидер своей сессии и группы (setsid в pre_exec):
+                    // SIGKILL всей группе, чтобы порождённые им помощники не
+                    // держали slave, иначе поток чтения не увидел бы EOF.
+                    unsafe {
+                        libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+                    }
+                    let _ = self.child.kill();
+                    // После SIGKILL ожидание мгновенное; заодно не остаётся зомби.
+                    let _ = self.child.wait();
+                } else if !self.eof.load(Ordering::Relaxed) {
+                    // Движок вышел, а slave всё ещё держит его помощник из
+                    // той же группы: добиваем группу, иначе поток чтения и
+                    // копия мастера жили бы до конца Signum.
+                    unsafe {
+                        libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+                    }
+                }
+            }
+        }
+
+        impl Drop for PtySession {
+            fn drop(&mut self) {
+                // Приложение закрывается или сессия брошена — процесс не
+                // должен пережить её: кода никто уже не введёт.
+                self.kill();
+            }
+        }
+
+        fn cloexec(fd: libc::c_int) {
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
+            }
+        }
+
+        fn dup_file(fd: libc::c_int, what: &str) -> Result<File, String> {
+            let copy = unsafe { libc::dup(fd) };
+            if copy < 0 {
+                return Err(format!("dup({what}): {}", std::io::Error::last_os_error()));
+            }
+            cloexec(copy);
+            Ok(unsafe { File::from_raw_fd(copy) })
+        }
+
+        pub(super) unsafe fn spawn_pty(
+            command: &mut std::process::Command,
+        ) -> Result<PtySession, String> {
+            let mut master: libc::c_int = -1;
+            let mut slave: libc::c_int = -1;
+            let mut size: libc::winsize = std::mem::zeroed();
+            size.ws_row = 40;
+            size.ws_col = 120;
+            if libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut::<libc::termios>(),
+                &mut size,
+            ) != 0
+            {
+                return Err(format!("openpty: {}", std::io::Error::last_os_error()));
+            }
+            cloexec(master);
+            cloexec(slave);
+            // Владельцы fd: закроются сами на любом выходе из функции.
+            let master = File::from_raw_fd(master);
+            let slave = File::from_raw_fd(slave);
+            let slave_fd = slave.as_raw_fd();
+
+            let stdin = dup_file(slave_fd, "stdin")?;
+            let stdout = dup_file(slave_fd, "stdout")?;
+            let stderr = dup_file(slave_fd, "stderr")?;
+            command
+                .stdin(Stdio::from(stdin))
+                .stdout(Stdio::from(stdout))
+                .stderr(Stdio::from(stderr));
+            // Своя сессия и управляющий терминал — как у программы, запущенной
+            // в настоящем терминале. Ошибки не фатальны: движку важен лишь
+            // isatty(stdin), а он истинен и без управляющего терминала.
+            command.pre_exec(|| {
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+                Ok(())
+            });
+            let spawned = command.spawn();
+            // Command хранит копии slave до своего уничтожения; без этого
+            // мастер не увидел бы EOF после выхода движка.
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            drop(slave);
+            let mut child = spawned.map_err(|error| format!("spawn in pty: {error}"))?;
+
+            let buffer = Arc::new(StdMutex::new(Vec::new()));
+            let eof = Arc::new(AtomicBool::new(false));
+            let mut reader = match master.try_clone() {
+                Ok(reader) => reader,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("pty reader: {error}"));
+                }
+            };
+            {
+                let buffer = buffer.clone();
+                let eof = eof.clone();
+                std::thread::spawn(move || {
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        // Linux отдаёт EIO, когда все концы slave закрыты, —
+                        // это и есть конец вывода.
+                        match reader.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(got) => buffer
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .extend_from_slice(&chunk[..got]),
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                            Err(_) => break,
+                        }
+                    }
+                    eof.store(true, Ordering::Relaxed);
+                });
+            }
+
+            Ok(PtySession {
+                master,
+                child,
+                exited_at: None,
+                buffer,
+                eof,
+            })
+        }
     }
 }
 
 // ── Обёртки для остальных платформ: классический путь остаётся ──────────────
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", unix))]
 pub(crate) async fn catalog_login_pty(
     program: &str,
     args: &[String],
@@ -733,15 +1024,24 @@ pub(crate) async fn catalog_login_pty(
     imp::catalog_login_pty(program, args, password, email, engine, code, resending).await
 }
 
+/// Вход на подсказке 2FA жив: ~/.ipatool принадлежит ему, хотя замок ipatool
+/// между вызовами login_apple свободен. Проверки статуса и фон файлы не трогают.
+pub(crate) fn live_login_session() -> bool {
+    #[cfg(any(target_os = "windows", unix))]
+    return imp::live_session();
+    #[cfg(not(any(target_os = "windows", unix)))]
+    false
+}
+
 /// Живая сессия входа больше не нужна. На других платформах живых сессий нет.
 pub(crate) fn cancel_parked(reason: &str) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", unix))]
     imp::cancel_parked(reason);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", unix)))]
     let _ = reason;
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", unix)))]
 pub(crate) async fn catalog_login_pty(
     _program: &str,
     _args: &[String],
@@ -839,6 +1139,15 @@ mod tests {
         let aaa = text.find("aaa_PTY=").unwrap();
         // Регистронезависимая сортировка: AAA < MMM < ZZZ, а имя остаётся как задали.
         assert!(aaa < mmm && mmm < zzz);
+    }
+
+    #[test]
+    fn prompt_count_sees_a_repeated_code_prompt() {
+        assert_eq!(prompt_count("password ok\nenter 2fa code: "), 1);
+        let again = "enter 2fa code: ******\nlogin error: invalid code\nenter 2fa code: ";
+        assert_eq!(prompt_count(again), 2);
+        assert_eq!(prompt_count("enter verification code: x enter 2fa code:"), 2);
+        assert_eq!(prompt_count("success"), 0);
     }
 
     #[test]

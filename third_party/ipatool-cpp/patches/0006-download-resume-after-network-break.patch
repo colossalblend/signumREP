@@ -1,0 +1,462 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Signum <signum@localhost>
+Date: Sun, 6 Dec 2026 11:20:00 +0000
+Subject: [PATCH] download: resume the IPA after a network break
+
+Single stream: validate the response before writing (error pages are
+never appended, 200 to a Range request restarts the file, 416 at full
+size means complete), retry 408/429/5xx as well as transport errors,
+count the retry budget only over attempts without progress, and keep
+re-reporting progress while backing off.
+Parallel: a failed chunk-queue run leaves its leading md5-verified chunks
+(an equal-split run: its part 0) as the resumable partial instead of
+deleting them, so the single-stream fallback continues from there.
+Across runs: "<dest>.tmp.resume" records the store md5 and CDN path of the
+partial; a partial without a matching marker is discarded, a matching one
+is resumed. Metadata/sinf injection writes "<dest>.pack" and renames it
+onto the final name only when complete.
+---
+diff --git a/appstore.cpp b/appstore.cpp
+--- a/appstore.cpp
++++ b/appstore.cpp
+@@ -935,6 +935,77 @@
+ std::string version_from_pfpkg(const std::string& fileBytes);   // macOS .pkg version
+ } // namespace
+ 
++// ── [Signum] Resume marker for the partial download ─────────────────────────
++// "<partial>.resume" sits next to the partial "<dest>.tmp" and says which file
++// the bytes belong to: the store's md5 of the whole file and the CDN URL path
++// (the query — signature, expiry — changes on every download response, the path
++// does not). A later run keeps and resumes the partial only if the marker
++// matches; a partial with no marker or another file's marker is discarded, so a
++// different build of the app can never be glued onto old bytes.
++static std::string resume_url_path(const std::string& url) {
++    std::string u = url.substr(0, url.find_first_of("?#"));
++    auto scheme = u.find("://");
++    if (scheme != std::string::npos) {
++        auto slash = u.find('/', scheme + 3);
++        u = (slash == std::string::npos) ? "/" : u.substr(slash);
++    }
++    return u;
++}
++
++static std::string resume_marker(const std::string& url, const std::string& md5) {
++    std::string m = md5;
++    for (char& c : m) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
++    return "signum-resume 1\nmd5=" + m + "\npath=" + resume_url_path(url) + "\n";
++}
++
++static void prepare_resume(const std::string& partial, const std::string& url,
++                           const std::string& md5, bool debug) {
++    const std::string side   = partial + ".resume";
++    const std::string marker = resume_marker(url, md5);
++    std::error_code ec;
++    const bool havePartial = fs::exists(ipt::fs_path(partial), ec) &&
++                             fs::file_size(ipt::fs_path(partial), ec) > 0 && !ec;
++    std::string stored;
++    {
++        std::ifstream in(ipt::fs_path(side), std::ios::binary);
++        if (in) stored.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++    }
++    if (havePartial) {
++        // Same md5 is the same file even if the CDN path moved; without an md5
++        // (never seen for IPAs) the path has to match.
++        auto field = [](const std::string& txt, const char* key) {
++            std::string k = std::string(key) + "=";
++            auto at = txt.find("\n" + k);
++            if (at == std::string::npos) return std::string();
++            at += 1 + k.size();
++            return txt.substr(at, txt.find('\n', at) - at);
++        };
++        const std::string m0 = field(stored, "md5"), m1 = field(marker, "md5");
++        const bool same = !stored.empty() &&
++            ((!m0.empty() && !m1.empty()) ? m0 == m1
++                                          : field(stored, "path") == field(marker, "path"));
++        if (same) {
++            if (debug)
++                fprintf(stderr, "[DEBUG] resuming partial download (%lld bytes on disk)\n",
++                        (long long)fs::file_size(ipt::fs_path(partial), ec));
++        } else {
++            if (debug)
++                fprintf(stderr, "[DEBUG] partial download belongs to %s - discarding it\n",
++                        stored.empty() ? "an unknown file (no resume marker)" : "another file");
++            fs::remove(ipt::fs_path(partial), ec);
++        }
++    }
++    if (stored != marker) {
++        std::ofstream out(ipt::fs_path(side), std::ios::binary | std::ios::trunc);
++        out << marker;
++    }
++}
++
++static void finish_resume(const std::string& partial) {
++    std::error_code ec;
++    fs::remove(ipt::fs_path(partial + ".resume"), ec);
++}
++
+ AppStore::DownloadOutput AppStore::download(const Account& acc,
+                         const App& app,
+                         const std::string& outputPath,
+@@ -1150,6 +1221,7 @@
+         std::string pkgDest = resolve_destination(app, version, outputPath, displayName, ".pkg");
+ 
+         std::string tmpPkg = pkgDest + ".tmp";
++        prepare_resume(tmpPkg, downloadURL, md5Expected, m_debug);   // [Signum]
+         // Large files download over several connections; falls back to the
+         // single-connection resumable path when that isn't possible.
+         if (m_http.download_parallel(downloadURL, tmpPkg, progress,
+@@ -1209,6 +1281,7 @@
+             fs::rename(ipt::fs_path(decTmp), ipt::fs_path(pkgDest), ec);
+             if (ec) { fs::copy_file(ipt::fs_path(decTmp), ipt::fs_path(pkgDest), fs::copy_options::overwrite_existing); fs::remove(ipt::fs_path(decTmp)); }
+         }
++        finish_resume(tmpPkg);   // [Signum]
+         return { pkgDest, sinfs };
+     }
+ 
+@@ -1232,6 +1305,7 @@
+ 
+     std::string dest    = resolve_destination(app, version, outputPath, displayName);
+     std::string tmpDest = dest + ".tmp";
++    prepare_resume(tmpDest, downloadURL, md5Expected, m_debug);   // [Signum]
+ 
+     // Large files download over several connections; falls back to the
+     // single-connection resumable path when that isn't possible.
+@@ -1245,8 +1319,34 @@
+ 
+     verify_and_report(tmpDest);
+ 
+-    apply_patches(item, acc, tmpDest, dest, sinfs, version);
++    // [Signum] Inject metadata/sinf into "<dest>.pack" and move it onto dest only
++    // when complete: a run killed mid-injection no longer leaves a truncated IPA
++    // under the final name. The verified raw file stays at tmpDest (with its
++    // resume marker) until then, so a rerun resumes it as already complete.
++    const std::string packDest = dest + ".pack";
++    try {
++        apply_patches(item, acc, tmpDest, packDest, sinfs, version);
++    } catch (...) {
++        std::error_code rec;
++        fs::remove(ipt::fs_path(packDest), rec);
++        throw;
++    }
++    {
++        std::error_code rec;
++        fs::rename(ipt::fs_path(packDest), ipt::fs_path(dest), rec);
++        if (rec) {   // some platforms refuse to replace an existing file
++            rec.clear();
++            fs::remove(ipt::fs_path(dest), rec);
++            rec.clear();
++            fs::rename(ipt::fs_path(packDest), ipt::fs_path(dest), rec);
++        }
++        if (rec) {
++            fs::remove(ipt::fs_path(packDest), rec);
++            throw IpaError("failed to save IPA: " + rec.message());
++        }
++    }
+     fs::remove(ipt::fs_path(tmpDest));
++    finish_resume(tmpDest);
+ 
+     return {dest, sinfs};
+ }
+diff --git a/http_client.cpp b/http_client.cpp
+--- a/http_client.cpp
++++ b/http_client.cpp
+@@ -156,10 +156,51 @@
+     int64_t  received  = 0;
+     int64_t  rangeStart = 0;  // bytes already on disk before this session
+     std::function<void(int64_t, int64_t)> progress;
++    // [Signum] Response validation on the first body byte (see file_write_cb).
++    CURL*        curl      = nullptr;
++    const std::string* path = nullptr;   // reopened "wb" if the server ignores Range
++    const std::map<std::string, std::string>* headers = nullptr;
++    bool         checked   = false;
++    long         httpCode  = 0;      // >= 400: body discarded, transfer aborted
++    bool         badRange  = false;  // 206 for a different offset: aborted
++    bool         restarted = false;  // 200 to a Range request: file truncated, from 0
+ };
+ 
++// [Signum] Start byte out of a "bytes A-B/TOTAL" Content-Range header, -1 if absent.
++static int64_t content_range_start(const std::map<std::string, std::string>& h) {
++    auto it = h.find("content-range");
++    if (it == h.end()) return -1;
++    const std::string& v = it->second;
++    size_t i = v.find_first_of("0123456789*");
++    if (i == std::string::npos || v[i] == '*') return -1;
++    try { return std::stoll(v.substr(i)); } catch (...) { return -1; }
++}
++
+ static size_t file_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+     auto*  ds      = reinterpret_cast<DownloadState*>(userdata);
++    // [Signum] Look at the status before the first byte reaches the file. Without
++    // this an error page (403 for an expired signed URL, 503 from the CDN) was
++    // appended to the partial IPA, and a server that answered a Range request with
++    // the whole file (200) had it appended after the bytes already on disk.
++    if (!ds->checked && ds->curl) {
++        ds->checked = true;
++        long code = 0;
++        curl_easy_getinfo(ds->curl, CURLINFO_RESPONSE_CODE, &code);
++        ds->httpCode = code;
++        if (code >= 400) return 0;                       // abort: not file bytes
++        if (ds->rangeStart > 0 && code == 200) {
++            // Range ignored: the body starts at byte 0. Restart the file.
++            fclose(ds->fp);
++            ds->fp = ds->path ? ipt::fopen_utf8(*ds->path, "wb") : nullptr;
++            if (!ds->fp) return 0;
++            ds->rangeStart = 0;
++            ds->restarted  = true;
++        } else if (ds->rangeStart > 0 && code == 206 && ds->headers &&
++                   content_range_start(*ds->headers) != ds->rangeStart) {
++            ds->badRange = true;                         // wrong slice: don't append
++            return 0;
++        }
++    }
+     size_t written = fwrite(ptr, size, nmemb, ds->fp);
+     ds->received  += static_cast<int64_t>(written * size);
+     if (ds->progress) ds->progress(ds->rangeStart + ds->received, ds->total);
+@@ -355,24 +396,39 @@
+               int64_t            rangeStart,
+               std::function<void(int64_t, int64_t)> progress) const
+ {
+-    int64_t  currentStart = rangeStart;
+-    CURLcode rc           = CURLE_OK;
+-    int64_t  knownTotal   = 0;  // carry total across retries for progress continuity
++    // [Signum] Resumable single-stream download.
++    //  - Transport failures (is_retryable_curl) and 408/429/5xx retry with backoff,
++    //    each time with "Range: bytes=<on disk>-" so nothing is fetched twice.
++    //    The retry budget counts attempts in a row that made NO progress: a link
++    //    that keeps dropping but keeps delivering is not given up on.
++    //  - 206 for the asked offset -> append; 200 (Range ignored) -> truncate and
++    //    take the body from byte 0; 416 at the full size -> already complete.
++    //  - Any other HTTP error (403 expired URL, 404) fails without writing the
++    //    error page into the file; the partial stays for the next run to resume.
++    //  - While waiting between attempts the last progress is re-reported once a
++    //    second, so a GUI watching PROGRESS lines doesn't take the pause for a hang.
++    int64_t     currentStart = rangeStart;
++    CURLcode    rc           = CURLE_OK;
++    int64_t     knownTotal   = 0;  // carry total across retries for progress continuity
++    int         failures     = 0;  // consecutive attempts without new bytes
++    std::string lastError;
+ 
+-    for (int attempt = 0; ; ++attempt) {
++    for (;;) {
+         // ── Back-off before retry ────────────────────────────────────────
+-        if (attempt > 0) {
+-            if (!is_retryable_curl(rc) || attempt > DL_MAX_RETRIES) break;
+-
+-            int delay = DL_BACKOFF_S[attempt - 1];
++        if (failures > DL_MAX_RETRIES) break;
++        if (failures > 0) {
++            int delay = DL_BACKOFF_S[failures - 1];
+             if (m_debug)
+                 fprintf(stderr,
+                     "\n[WARN] Download interrupted (%s), resuming from byte %lld "
+                     "in %ds... (attempt %d/%d)\n",
+-                    curl_easy_strerror(rc),
++                    lastError.c_str(),
+                     static_cast<long long>(currentStart),
+-                    delay, attempt, DL_MAX_RETRIES);
+-            std::this_thread::sleep_for(std::chrono::seconds(delay));
++                    delay, failures, DL_MAX_RETRIES);
++            for (int i = 0; i < delay; ++i) {
++                if (progress && knownTotal > 0) progress(currentStart, knownTotal);
++                std::this_thread::sleep_for(std::chrono::seconds(1));
++            }
+         }
+ 
+         // ── Open file ────────────────────────────────────────────────────
+@@ -384,14 +440,17 @@
+         CURL* curl = curl_easy_init();
+         if (!curl) { fclose(fp); throw std::runtime_error("curl_easy_init failed"); }
+ 
++        std::map<std::string, std::string> respHeaders;
++
+         DownloadState ds;
+         ds.fp         = fp;
+         ds.progress   = progress;
+         ds.rangeStart = currentStart;
+         ds.received   = 0;
+         ds.total      = knownTotal;  // preserve total so progress bar is smooth on retry
+-
+-        std::map<std::string, std::string> respHeaders;
++        ds.curl       = curl;
++        ds.path       = &destPath;
++        ds.headers    = &respHeaders;
+ 
+         curl_easy_setopt(curl, CURLOPT_URL,             url.c_str());
+         apply_system_proxy(curl, url);
+@@ -418,14 +477,75 @@
+         // ── Perform ──────────────────────────────────────────────────────
+         rc = perform_with_proxy_fallback(curl);
+ 
+-        knownTotal     = ds.total;       // save for next attempt
+-        currentStart  += ds.received;    // advance offset by bytes actually written
+-
+-        fclose(fp);
++        long code = 0;
++        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
++        if (ds.checked) code = ds.httpCode;   // status of the response we wrote from
++
++        if (ds.fp) fclose(ds.fp);
++        if (ds.restarted && m_debug)
++            fprintf(stderr, "[DEBUG] server ignored Range (HTTP 200) - partial discarded, "
++                            "downloading from byte 0\n");
+         save_cookies(curl, m_cookieFile);
+         curl_easy_cleanup(curl);
+ 
+-        if (rc == CURLE_OK) return;      // success — done
++        if (ds.total > 0) knownTotal = ds.total;            // save for next attempt
++        currentStart = ds.rangeStart + ds.received;         // bytes now on disk
++        if (ds.received > 0) failures = 0;                  // progress resets the budget
++
++        // ── HTTP-level outcome ───────────────────────────────────────────
++        if (code == 416 && currentStart > 0) {
++            // Nothing past our offset. Complete if the server's size equals what we
++            // hold (e.g. the previous run died after the last byte); otherwise the
++            // partial is longer than the file — start over.
++            int64_t srvTotal = -1;
++            auto it = respHeaders.find("content-range");
++            if (it != respHeaders.end()) {
++                auto slash = it->second.rfind('/');
++                if (slash != std::string::npos) {
++                    try { srvTotal = std::stoll(it->second.substr(slash + 1)); } catch (...) {}
++                }
++            }
++            if (srvTotal > 0 && srvTotal == currentStart) {
++                if (progress) progress(currentStart, srvTotal);
++                return;
++            }
++            if (m_debug)
++                fprintf(stderr, "[DEBUG] HTTP 416 at byte %lld (server size %lld) - restarting from 0\n",
++                        static_cast<long long>(currentStart), static_cast<long long>(srvTotal));
++            currentStart = 0; knownTotal = 0;
++            ++failures; lastError = "HTTP 416";
++            continue;
++        }
++        if (code >= 400) {
++            if (code == 408 || code == 429 || code >= 500) {
++                ++failures; lastError = "HTTP " + std::to_string(code);
++                rc = CURLE_HTTP_RETURNED_ERROR;
++                continue;
++            }
++            // Definite refusal (expired/invalid signed URL, gone): retrying the same
++            // URL won't help. The partial on disk stays for a fresh run to resume.
++            throw std::runtime_error("Download failed: HTTP " + std::to_string(code));
++        }
++        if (ds.badRange) {
++            if (m_debug)
++                fprintf(stderr, "[DEBUG] server answered a different range - restarting from 0\n");
++            currentStart = 0; knownTotal = 0;
++            ++failures; lastError = "unexpected Content-Range";
++            rc = CURLE_RANGE_ERROR;
++            continue;
++        }
++
++        if (rc == CURLE_OK) {
++            // A clean end short of the known size is a dropped connection too.
++            if (knownTotal > 0 && currentStart < knownTotal) {
++                rc = CURLE_PARTIAL_FILE;
++                ++failures; lastError = curl_easy_strerror(rc);
++                continue;
++            }
++            return;                                         // success — done
++        }
++        if (!is_retryable_curl(rc)) break;
++        ++failures; lastError = curl_easy_strerror(rc);
+     }
+ 
+     throw std::runtime_error(
+@@ -605,6 +725,10 @@
+         std::vector<std::string> workerErr(kParallelConns);
+         std::unique_ptr<std::atomic<int64_t>[]> inflight(new std::atomic<int64_t>[kParallelConns]);
+         for (int i = 0; i < kParallelConns; ++i) inflight[i].store(0);
++        // [Signum] Which chunks are verified and written, so a failed run can hand
++        // its leading verified chunks to the single-stream resume (see below).
++        std::unique_ptr<std::atomic<bool>[]> chunkDone(new std::atomic<bool>[chunkCount]);
++        for (int i = 0; i < chunkCount; ++i) chunkDone[i].store(false);
+ 
+         auto worker = [&](int wk) {
+             struct FinishGuard { std::atomic<int>& c; ~FinishGuard() { c.fetch_add(1); } } fg{ finished };
+@@ -710,6 +834,7 @@
+                 { workerErr[wk] = "write failed"; cancelled.store(true); break; }
+ 
+                 committed.fetch_add(len);
++                chunkDone[idx].store(true);
+                 inflight[wk].store(0);
+ 
+                 if (m_debug)
+@@ -740,10 +865,32 @@
+ 
+         for (const auto& e : workerErr) {
+             if (!e.empty()) {
+-                if (m_debug)
+-                    fprintf(stderr, "[DEBUG] parallel download failed (%s) - falling back to single stream\n",
+-                            e.c_str());
+-                return false;   // fileGuard removes tmp
++                // [Signum] Keep the leading run of md5-verified chunks as the
++                // resumable partial at destPath: the caller's single-stream
++                // download() then continues from there instead of from byte 0
++                // (workers take chunks in order, so that is nearly all of them).
++                int k = 0;
++                while (k < chunkCount && chunkDone[k].load()) ++k;
++                const int64_t keep = std::min<int64_t>((int64_t)k * chunkSize, total);
++                bool kept = false;
++                if (keep > 0) {
++                    std::error_code rec;
++                    fs::resize_file(ipt::fs_path(tmp), (uintmax_t)keep, rec);
++                    if (!rec) { fs::remove(ipt::fs_path(destPath), rec); rec.clear(); }
++                    if (!rec) fs::rename(ipt::fs_path(tmp), ipt::fs_path(destPath), rec);
++                    kept = !rec;
++                    if (kept) fileGuard.commit = true;
++                }
++                if (m_debug) {
++                    if (kept)
++                        fprintf(stderr, "[DEBUG] parallel download failed (%s) - keeping %d verified "
++                                        "chunks (%lld bytes), resuming single stream\n",
++                                e.c_str(), k, (long long)keep);
++                    else
++                        fprintf(stderr, "[DEBUG] parallel download failed (%s) - falling back to single stream\n",
++                                e.c_str());
++                }
++                return false;   // fileGuard removes tmp unless it became the partial
+             }
+         }
+ 
+@@ -923,9 +1070,33 @@
+ 
+     for (const auto& e : partErr) {
+         if (!e.empty()) {
+-            if (m_debug)
+-                fprintf(stderr, "[DEBUG] parallel download failed (%s) - falling back to single stream\n",
+-                        e.c_str());
++            // [Signum] Part 0 is written sequentially from byte 0 of the file, so
++            // whatever it holds is a prefix the single-stream resume can continue
++            // from — unless the file changed underneath (ETag/size) or part 0 got
++            // something other than its 206 range (e.g. an error page).
++            bool keepPart0 = partErr[0].empty() ||
++                             partErr[0].rfind("range transfer failed", 0) == 0;
++            for (const auto& pe : partErr)
++                if (pe == "file changed mid-download" || pe == "range total mismatch")
++                    keepPart0 = false;
++            std::error_code rec;
++            int64_t keep = keepPart0 && !partPath[0].empty()
++                ? (int64_t)fs::file_size(ipt::fs_path(partPath[0]), rec) : 0;
++            if (rec) keep = 0;
++            bool kept = false;
++            if (keep > 0) {
++                fs::remove(ipt::fs_path(destPath), rec); rec.clear();
++                fs::rename(ipt::fs_path(partPath[0]), ipt::fs_path(destPath), rec);
++                kept = !rec;
++            }
++            if (m_debug) {
++                if (kept)
++                    fprintf(stderr, "[DEBUG] parallel download failed (%s) - keeping %lld leading "
++                                    "bytes, resuming single stream\n", e.c_str(), (long long)keep);
++                else
++                    fprintf(stderr, "[DEBUG] parallel download failed (%s) - falling back to single stream\n",
++                            e.c_str());
++            }
+             return false;   // caller falls back
+         }
+     }
+-- 
+2.43.0
+

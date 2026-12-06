@@ -7,23 +7,38 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import pw.appbank.signum.data.api.Http
 
 class GrandSlamClient {
-    private var urls: NSDictionary? = null
+    /**
+     * Кэш URL-сумки. @Volatile гарантирует видимость записи между потоками:
+     * без него второй поток мог прочитать null или частично записанный объект
+     * (JVM-модель памяти не обязана синхронизировать запись обычного поля).
+     */
+    @Volatile private var urls: NSDictionary? = null
 
+    /**
+     * Загружает URL-сумку при первом обращении, потокобезопасно.
+     *
+     * Двойная проверка (double-checked locking): первая — без блокировки,
+     * быстрая для прогретого кэша; вторая — под synchronized, чтобы два
+     * одновременно запущенных потока не делали два лишних запроса к Apple.
+     */
     fun ensureBag() {
         if (urls != null) return
-        val req = Request.Builder()
-            .url(URL_BAG)
-            .headers(baseHeaders())
-            .get()
-            .build()
-        Http.apple.newCall(req).execute().use { resp ->
-            val body = resp.body?.bytes() ?: error("URL bag пуст")
-            pw.appbank.signum.data.api.DebugDump.write("gsa-urlbag.bin", body)
-            if (!resp.isSuccessful) {
-                error("Не удалось связаться с Apple (${resp.code})")
+        synchronized(this) {
+            if (urls != null) return
+            val req = Request.Builder()
+                .url(URL_BAG)
+                .headers(baseHeaders())
+                .get()
+                .build()
+            Http.apple.newCall(req).execute().use { resp ->
+                val body = resp.body?.bytes() ?: error("URL bag пуст")
+                pw.appbank.signum.data.api.DebugDump.write("gsa-urlbag.bin", body)
+                if (!resp.isSuccessful) {
+                    error("Не удалось связаться с Apple (${resp.code})")
+                }
+                val dict = Plist.parse(body)
+                urls = dict.dict("urls") ?: dict
             }
-            val dict = Plist.parse(body)
-            urls = dict.dict("urls") ?: dict
         }
     }
 

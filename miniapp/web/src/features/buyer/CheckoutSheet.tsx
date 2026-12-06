@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { ChevronRight, ShieldCheck } from "lucide-react";
 import { api, errorMessage, isApiError, newIdempotencyKey } from "../../api";
 import type { AppDetail, BuyerDevice, Offer, Order } from "../../api/types";

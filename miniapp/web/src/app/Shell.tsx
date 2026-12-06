@@ -3,12 +3,11 @@
 
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate, useRoutes } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { ClipboardList, ShieldCheck, Store, Briefcase, UserRound } from "lucide-react";
 import { isMockMode, outsideTelegram } from "../api";
 import { CurrencyProvider, supportsRefraction, TabBar, Toaster, type TabItem } from "../components/ui";
 import { startRoute, useBackButton } from "../lib/telegram";
-import { springs } from "../lib/motion";
 import { useMe } from "./MeProvider";
 import { depthOf, isRootPath, useGoBack } from "./navigation";
 import { pageVariants, type NavDirection } from "./Page";
@@ -55,6 +54,9 @@ function endTransitionLite(): void {
   }
 }
 
+// Позиция прокрутки каждого экрана — для возврата «Назад».
+const scrollMemory = new Map<string, number>();
+
 function Routes() {
   const { me } = useMe();
   const location = useLocation();
@@ -62,8 +64,15 @@ function Routes() {
   const element = useRoutes(routes, location);
   const direction = useDirection(location.pathname);
 
+  // Вглубь и между вкладками — к началу экрана; «Назад» — туда, где человек был (каталог
+  // из кэша рисуется сразу, так что место в длинном списке не теряется).
   useLayoutEffect(() => {
-    window.scrollTo(0, 0);
+    const path = location.pathname;
+    window.scrollTo(0, direction === "pop" ? (scrollMemory.get(path) ?? 0) : 0);
+    return () => {
+      scrollMemory.set(path, window.scrollY);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.pathname]);
 
   return (
@@ -71,7 +80,7 @@ function Routes() {
       <AnimatePresence mode="popLayout" initial={false} custom={direction}>
         <motion.div
           key={location.pathname}
-          className="app-page"
+          className="app-route"
           custom={direction}
           variants={pageVariants}
           initial="initial"
@@ -134,11 +143,7 @@ export function Shell() {
       <>
         <Routes />
         <AnimatePresence>
-          {root && (
-            <motion.div key="tabbar" initial={{ y: 96, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 96, opacity: 0 }} transition={springs.sheet} style={{ position: "relative", zIndex: 50 }}>
-              <TabBar items={tabs} />
-            </motion.div>
-          )}
+          {root && <TabBar key="tabbar" items={tabs} />}
         </AnimatePresence>
       </>
     );

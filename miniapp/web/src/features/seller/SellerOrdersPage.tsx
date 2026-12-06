@@ -1,7 +1,7 @@
 // Продажи (/seller/orders): активные, завершённые и споры.
 
 import { useMemo, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { api, type OrderStatus, type SellerOrder } from "../../api";
 import { AppIcon, EmptyState, Glass, PageHeader, Price, SegmentedControl, SkeletonRow, StatusPill } from "../../components/ui";
 import { useAsync, useInterval } from "../../lib/useAsync";

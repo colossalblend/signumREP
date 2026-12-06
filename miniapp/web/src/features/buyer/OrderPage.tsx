@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { CircleAlert, Clock3, Download, RefreshCw, RotateCcw, Search, Undo2 } from "lucide-react";
 import { api, errorMessage } from "../../api";
 import type { Credentials, Order } from "../../api/types";

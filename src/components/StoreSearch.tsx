@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Download, LoaderCircle, RotateCcw, Search, ShoppingBag, Smartphone, Store, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Download, LoaderCircle, RotateCcw, Search, ShoppingBag, Smartphone, Store, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppCard from "./AppCard";
@@ -7,8 +7,9 @@ import { isTwoFactorError } from "../lib/auth";
 import { formatMinIos, formatVersionWithIos } from "../lib/format";
 import {
   command, developerApps, errorMessage, fetchAppStoreVersions, logUi,
-  searchStoreApps, searchStoreDevelopers, resolveAppStoreVersionsIos, namedAppStoreVersions,
+  searchStoreApps, searchStoreDevelopers, resolveAppStoreVersionsIos, namedAppStoreVersions, prefetchAppLicense,
 } from "../lib/tauri";
+import type { LicensePrefetchStatus } from "../lib/tauri";
 import type {
   AppStoreVersion,
   CatalogApp,
@@ -97,6 +98,8 @@ function ResultIcon({ url, name, large = false, small = false }: {
       className={`${size} shrink-0 object-cover`}
       referrerPolicy="no-referrer"
       draggable={false}
+      loading="lazy"
+      decoding="async"
       onError={() => setBroken(true)}
     />
   );
@@ -119,7 +122,7 @@ function StoreHitCard({ hit, onClick, dataTour }: {
       type="button"
       data-tour={dataTour}
       onClick={onClick}
-      className="panel app-card group"
+      className="panel app-card cv-card group"
     >
       <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-brand-500 opacity-20 blur-3xl transition group-hover:opacity-35" />
       <div className="flex items-start justify-between gap-3">
@@ -132,6 +135,8 @@ function StoreHitCard({ hit, onClick, dataTour }: {
               alt=""
               draggable={false}
               referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
               onError={() => setBroken(true)}
               className="relative h-[78px] w-[78px] rounded-[20px] object-cover drop-shadow-icon-lg ring-1 ring-white/20"
             />
@@ -225,9 +230,18 @@ export default function StoreSearch({
   const [busy, setBusy] = useState(false);
   const [purchasing, setPurchasing] = useState(false);
   const [purchaseNote, setPurchaseNote] = useState("");
+  const [purchaseOk, setPurchaseOk] = useState(false);
+  // Ответ prefetch_app_license по открытому приложению: по нему «Купить на
+  // Apple ID» знает, бесплатное ли оно, и спрашивает подтверждение у платных.
+  const [licenseStatus, setLicenseStatus] = useState<LicensePrefetchStatus | null>(null);
   const [actionError, setActionError] = useState("");
   const [regionPlan, setRegionPlan] = useState<StoreRegionPlan | null>(null);
   const [regionPlanBusy, setRegionPlanBusy] = useState(false);
+
+  // Итог покупки относится к одному окну приложения: закрыли окно — забыли.
+  useEffect(() => {
+    if (!offer) setPurchaseNote("");
+  }, [offer]);
 
   // Поиск по разработчику. Отдельный режим, а не примесь к обычному поиску:
   // искать студию и искать приложение — разные задачи, и смешанный список
@@ -257,6 +271,8 @@ export default function StoreSearch({
   const devAppsRequestRef = useRef(0);
   const versionsRequestRef = useRef(0);
   const versionsOffsetRef = useRef(0);
+  /** Сколько версий пришло в последнем списке; -1 — список ещё грузится. */
+  const versionsCountRef = useRef(-1);
 
   useEffect(() => {
     const text = query.trim();
@@ -314,9 +330,30 @@ export default function StoreSearch({
     [appStoreVersions, versionsSearch],
   );
 
+  // Лицензию бесплатного приложения берём сразу, пока грузится список версий:
+  // установка потом не ждёт шаг «Привязка к Apple ID», а история версий
+  // появляется даже у ещё не купленного приложения. Ошибка здесь ничего не
+  // ломает — задача установки сама попробует ещё раз.
+  function prefetchLicense(selected: CatalogInstallOffer, request: number) {
+    const adamId = selected.app_store_id?.trim();
+    if (!adamId || selected.source !== "app_store" || !selected.in_store) return;
+    setLicenseStatus(null);
+    void prefetchAppLicense(adamId)
+      .then(status => {
+        if (request !== versionsRequestRef.current) return;
+        setLicenseStatus(status);
+        if (status !== "acquired") return;
+        // Список был пуст, потому что приложения не было в покупках, —
+        // теперь оно есть, перечитываем.
+        if (versionsCountRef.current === 0) void loadVersions(selected, true);
+      })
+      .catch(() => {});
+  }
+
   async function loadVersions(selected: CatalogInstallOffer, refresh = false) {
     const request = ++versionsRequestRef.current;
     if (!selected.app_store_id?.trim()) return;
+    versionsCountRef.current = -1;
     setVersionsLoading(true);
     setVersionsLoadingMore(false);
     setIosLoadingIds(new Set());
@@ -329,14 +366,19 @@ export default function StoreSearch({
     setVersionsTotal(0);
     setVersionsVisibleCount(VERSIONS_PAGE);
     setVersionsSearch("");
+    // Сначала запрос списка версий, потом prefetch: оба ходят через ipatool,
+    // и список не должен стоять в очереди за покупкой лицензии.
+    const pageRequest = fetchAppStoreVersions(selected.app_store_id, { refresh });
+    if (!refresh) prefetchLicense(selected, request);
     try {
-      const page = await fetchAppStoreVersions(selected.app_store_id, { refresh });
+      const page = await pageRequest;
       if (request !== versionsRequestRef.current) return;
       setVersionsRegionBlocked(!!page.regionBlocked);
       const versions = await namedAppStoreVersions(selected.app_store_id, page.versions || []);
       if (request !== versionsRequestRef.current) return;
       versionsOffsetRef.current = page.offset + (page.versions || []).length;
       setAppStoreVersions(versions);
+      versionsCountRef.current = versions.length;
       setVersionsHasMore(!!page.hasMore);
       setVersionsTotal(page.total || versions.length);
       setChosenVersion(versions.find(item => item.isLatest) ?? versions[0] ?? null);
@@ -426,6 +468,7 @@ export default function StoreSearch({
         : "Версия доступна в App Store и будет привязана к Apple ID перед установкой.",
       show_account_versions: false,
     };
+    setPurchaseNote("");
     setOffer(next);
     void loadVersions(next);
   }
@@ -466,18 +509,33 @@ export default function StoreSearch({
     }
   }
 
-  /** Закрепить приложение за Apple ID, ничего не скачивая. */
+  /** Закрепить приложение за Apple ID, ничего не скачивая.
+   *  iPhone для покупки не нужен, страну Apple ID команда не меняет,
+   *  поэтому и подтверждение смены региона здесь не спрашиваем. */
   async function purchaseOnly(selected: CatalogInstallOffer) {
+    // Бесплатность подтверждают только ответы prefetch; «paid» — платное,
+    // остальное (страна, сбой) — цена не известна: тогда спрашиваем.
+    const knownFree = licenseStatus === "soft" || licenseStatus === "acquired" || licenseStatus === "cached";
+    if (!knownFree && !window.confirm(
+      licenseStatus === "paid"
+        ? `«${selected.title}» — платное приложение. Покупка спишет деньги с Apple ID. Продолжить?`
+        : `Не удалось проверить цену «${selected.title}». Если приложение платное, покупка спишет деньги с Apple ID. Продолжить?`,
+    )) return;
     setPurchasing(true);
     setPurchaseNote("");
+    setPurchaseOk(false);
     try {
       const message = await command<string>("purchase_app_only", {
         appStoreId: selected.app_store_id ?? null,
         bundleId: selected.bundle_id ?? null,
         title: selected.title,
       });
+      setPurchaseOk(true);
       setPurchaseNote(message);
+      // Теперь приложение в покупках — перечитываем версии.
+      void loadVersions(selected, true);
     } catch (e) {
+      setPurchaseOk(false);
       setPurchaseNote(errorMessage(e));
     } finally {
       setPurchasing(false);
@@ -843,7 +901,7 @@ export default function StoreSearch({
               return (
                 <div
                   key={hit.appStoreId}
-                  className={`panel flex items-center gap-3 p-3 transition ${
+                  className={`cv-row panel flex items-center gap-3 p-3 transition ${
                     on ? "border-brand-400/35 bg-brand-500/[0.07]" : "hover:border-white/[0.12] hover:bg-white/[0.04]"
                   }`}
                 >
@@ -1033,20 +1091,40 @@ export default function StoreSearch({
                   Загружаем список версий…
                 </div>
               ) : versionsError ? (
-                <div className="mt-2 space-y-2">
-                  <p className="text-xs leading-5 text-rose-300 whitespace-pre-line">{versionsError}</p>
-                  <p className="text-[11px] leading-4 text-slate-500">
-                    {versionsNeedsAuth
-                      ? "Apple запросила вход или код подтверждения. Поле кода находится на странице аккаунта."
-                      : "Проверьте вход в Apple ID и повторите запрос."}
-                  </p>
-                  <button
-                    type="button"
-                    className="text-[11px] font-medium text-brand-300 hover:text-white"
-                    onClick={() => navigate("/account")}
-                  >
-                    {versionsNeedsAuth ? "Ввести код в «Аккаунте»" : "Открыть «Аккаунт»"}
-                  </button>
+                <div
+                  role="alert"
+                  className="mt-3 flex gap-2.5 rounded-lg border border-rose-400/25 bg-rose-500/[0.08] p-3"
+                >
+                  <TriangleAlert size={16} className="mt-0.5 shrink-0 text-rose-300" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-rose-100">Не удалось загрузить список версий</p>
+                    <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-line break-words text-xs leading-5 text-rose-200/90">
+                      {versionsError}
+                    </p>
+                    <p className="mt-1.5 text-[11px] leading-4 text-slate-400">
+                      {versionsNeedsAuth
+                        ? "Apple запросила вход или код подтверждения. Поле кода находится на странице аккаунта."
+                        : "Проверьте вход в Apple ID и повторите запрос."}
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="btn-secondary px-3 py-1.5 text-xs"
+                        onClick={() => navigate("/account")}
+                      >
+                        {versionsNeedsAuth ? "Ввести код в «Аккаунте»" : "Открыть «Аккаунт»"}
+                      </button>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-brand-200 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400/60 disabled:opacity-50"
+                        disabled={!offer.app_store_id}
+                        onClick={() => void loadVersions(offer, true)}
+                      >
+                        <RotateCcw size={12} aria-hidden="true" />
+                        Повторить
+                      </button>
+                    </div>
+                  </div>
                 </div>
               ) : appStoreVersions.length === 0 ? (
                 // An empty list has two very different causes, and "пусто"
@@ -1177,9 +1255,24 @@ export default function StoreSearch({
                 <Download size={15} />
                 Скачать файл
               </button>
+              {/* Уже купленное (source «restore») покупать незачем — кнопку прячем. */}
+              {offer.source === "app_store" && regionPlan?.action !== "owned" && (
+                <button className="btn-secondary w-full" disabled={busy || purchasing} onClick={() => void purchaseOnly(offer)}>
+                  {purchasing ? <LoaderCircle size={15} className="animate-spin" /> : <ShoppingBag size={15} />}
+                  Купить на Apple ID
+                </button>
+              )}
               <button className="btn-secondary w-full" disabled={busy} onClick={() => setOffer(null)}>
                 Отмена
               </button>
+              {purchaseNote && (
+                <p
+                  role={purchaseOk ? "status" : "alert"}
+                  className={`px-1 text-xs leading-5 whitespace-pre-line ${purchaseOk ? "text-emerald-300" : "text-rose-300"}`}
+                >
+                  {purchaseNote}
+                </p>
+              )}
             </div>
           </div>
         </div>

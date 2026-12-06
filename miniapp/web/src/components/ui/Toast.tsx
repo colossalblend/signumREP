@@ -4,7 +4,7 @@
 // toast.success("Код скопирован");  toast.error(errorMessage(e));  toast("Готово", { description: "…" });
 
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { AlertTriangle, Check, Info } from "lucide-react";
 import { haptic } from "../../lib/telegram";
 import { springs } from "../../lib/motion";
@@ -83,7 +83,7 @@ export function Toaster() {
             <motion.div
               key={t.id}
               layout
-              className={`toast glass glass--strong toast--${t.kind}`}
+              className={`toast glass glass--strong glass--float toast--${t.kind}`}
               data-refract="true"
               role={t.kind === "error" ? "alert" : "status"}
               style={{ zIndex: 10 - i, "--glass-radius": "var(--r-lg)" } as CSSProperties}

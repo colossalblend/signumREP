@@ -1,7 +1,7 @@
 // Компактная цена в строке: «−  159 ₽  +». Только цифры, пределы min..max.
 
 import { Minus, Plus } from "lucide-react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { StarGlyph } from "../../../components/ui";
 import type { Currency } from "../../../api";
 import { haptic } from "../../../lib/telegram";

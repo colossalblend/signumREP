@@ -5,7 +5,7 @@
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, useDragControls } from "motion/react";
+import { AnimatePresence, m as motion, useDragControls } from "motion/react";
 import { X } from "lucide-react";
 import { haptic, useBackButton } from "../../lib/telegram";
 import { springs } from "../../lib/motion";
@@ -76,7 +76,7 @@ export function Sheet({ open, onClose, title, subtitle, children, footer, dismis
             aria-modal="true"
             aria-labelledby={title ? titleId : undefined}
             tabIndex={-1}
-            className="sheet glass glass--strong"
+            className="sheet glass glass--strong glass--float"
             data-refract="true"
             style={{ maxHeight: maxHeight ?? "calc(var(--vh-stable) * 0.88)" }}
             initial={{ y: "100%" }}

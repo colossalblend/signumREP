@@ -1,0 +1,898 @@
+/* =====================================================================
+   Дизайн «Windows 11» (Fluent 2)
+   ---------------------------------------------------------------------
+   Включается атрибутом <html data-design="win11">. Всё в этом файле
+   ограничено этим селектором: основной дизайн он не затрагивает.
+
+   Значения — официальные токены WinUI 3 / Fluent 2 (тёмная и светлая
+   темы): Text/Control/Card/Subtle/Layer fills, Control/Card/Surface
+   strokes, Focus strokes, Accent fills. Радиусы ControlCornerRadius 4px и
+   OverlayCornerRadius 8px. Шрифт Segoe UI Variable. Движение:
+   83 мс линейно для цветов, 167/250 мс с FastOutSlowIn (0,0,0,1) для
+   положения, 333 мс с (0.1,0.9,0.2,1) для появления страниц.
+
+   Фон окна: Mica (data-backdrop="mica", src/lib/appearance.ts) — тогда
+   страница прозрачна и под ней системный материал; иначе сплошной
+   Solid Background Base (#202020 / #f3f3f3).
+
+   Акцент приходит из appearance.ts: в тёмной теме --accent-fill —
+   AccentLight2 с чёрным текстом, в светлой — AccentDark1 с белым.
+   ===================================================================== */
+
+/* ------------------------------------------------------------ токены --- */
+
+html[data-design="win11"] {
+  --font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-small: "Segoe UI Variable Small", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --radius-control: 4px;
+  --radius-card: 8px;
+  --radius-overlay: 8px;
+
+  --ease-standard: cubic-bezier(0, 0, 0, 1);
+  --ease-out: cubic-bezier(0.1, 0.9, 0.2, 1);
+  --ease-in: cubic-bezier(0.7, 0, 1, 0.5);
+  --dur-fast: 83ms;
+  --dur-normal: 167ms;
+  --dur-slow: 250ms;
+
+  --accent: var(--accent-fill);
+  --focus-ring: var(--focus-outer);
+  --selection: rgb(var(--accent-fill));
+}
+
+html[data-design="win11"].dark {
+  color-scheme: dark;
+  --app-bg: #202020;
+  --app-text: #ffffff;
+  --app-muted: rgba(255, 255, 255, 0.786);
+  --app-border: rgba(255, 255, 255, 0.0698);
+  --app-surface: rgba(255, 255, 255, 0.0512);
+  --app-surface-strong: transparent;
+  --app-header: transparent;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.544);
+
+  --accent-text: var(--win-accent-text-dark);
+
+  --surface-card: rgba(255, 255, 255, 0.0512);
+  --surface-card-secondary: rgba(255, 255, 255, 0.0326);
+  --surface-layer: rgba(58, 58, 58, 0.3);
+  --surface-page: #282828; /* слой поверх Solid Base — для липких панелей */
+  --surface-flyout: rgba(44, 44, 44, 0.96);
+  --surface-flyout-acrylic: rgba(44, 44, 44, 0.82);
+  --surface-dialog: #2b2b2b;
+  --surface-dialog-footer: #202020;
+  --surface-solid: #202020;
+
+  --stroke-card: rgba(0, 0, 0, 0.1);
+  --stroke-control: rgba(255, 255, 255, 0.0698);
+  --stroke-control-secondary: rgba(255, 255, 255, 0.093);
+  --stroke-control-strong: rgba(255, 255, 255, 0.544);
+  --stroke-surface: rgba(117, 117, 117, 0.4);
+  --stroke-flyout: rgba(0, 0, 0, 0.2);
+  --stroke-divider: rgba(255, 255, 255, 0.0837);
+  --stroke-on-accent: rgba(255, 255, 255, 0.08);
+  --stroke-on-accent-secondary: rgba(0, 0, 0, 0.14);
+
+  --fill-control: rgba(255, 255, 255, 0.0605);
+  --fill-control-hover: rgba(255, 255, 255, 0.0837);
+  --fill-control-pressed: rgba(255, 255, 255, 0.0326);
+  --fill-control-disabled: rgba(255, 255, 255, 0.0419);
+  --fill-input-active: rgba(30, 30, 30, 0.7);
+  --fill-subtle-hover: rgba(255, 255, 255, 0.0605);
+  --fill-subtle-pressed: rgba(255, 255, 255, 0.0419);
+  --fill-alt: rgba(0, 0, 0, 0.1);
+  --fill-alt-hover: rgba(255, 255, 255, 0.0419);
+  --fill-alt-pressed: rgba(255, 255, 255, 0.0698);
+  --fill-strong: rgba(255, 255, 255, 0.544);
+  --fill-accent-disabled: rgba(255, 255, 255, 0.1581);
+
+  --text-primary: #ffffff;
+  --text-secondary: rgba(255, 255, 255, 0.786);
+  --text-tertiary: rgba(255, 255, 255, 0.544);
+  --text-disabled: rgba(255, 255, 255, 0.3628);
+  --text-on-accent-secondary: rgba(0, 0, 0, 0.5);
+  --text-on-accent-disabled: rgba(255, 255, 255, 0.5302);
+
+  --focus-outer: #ffffff;
+  --focus-inner: rgba(0, 0, 0, 0.7);
+  --smoke: rgba(0, 0, 0, 0.3);
+
+  --status-success: #6ccb5f;
+  --status-caution: #fce100;
+  --status-critical: #ff99a4;
+  --status-success-bg: #393d1b;
+  --status-caution-bg: #433519;
+  --status-critical-bg: #442726;
+  --status-info-bg: rgba(255, 255, 255, 0.0326);
+
+  --shadow-flyout: 0 8px 16px rgba(0, 0, 0, 0.26);
+  --shadow-dialog: 0 32px 64px rgba(0, 0, 0, 0.37), 0 2px 21px rgba(0, 0, 0, 0.37);
+  --shadow-tooltip: 0 4px 8px rgba(0, 0, 0, 0.26);
+}
+
+html[data-design="win11"].light {
+  color-scheme: light;
+  --app-bg: #f3f3f3;
+  --app-text: rgba(0, 0, 0, 0.896);
+  --app-muted: rgba(0, 0, 0, 0.606);
+  --app-border: rgba(0, 0, 0, 0.0578);
+  --app-surface: rgba(255, 255, 255, 0.7);
+  --app-surface-strong: transparent;
+  --app-header: transparent;
+  --scrollbar-thumb: rgba(0, 0, 0, 0.4458);
+
+  --accent-text: var(--win-accent-text-light);
+
+  --surface-card: rgba(255, 255, 255, 0.7);
+  --surface-card-secondary: rgba(246, 246, 246, 0.5);
+  --surface-layer: rgba(255, 255, 255, 0.5);
+  --surface-page: #f9f9f9;
+  --surface-flyout: rgba(252, 252, 252, 0.98);
+  --surface-flyout-acrylic: rgba(252, 252, 252, 0.85);
+  --surface-dialog: #ffffff;
+  --surface-dialog-footer: #f3f3f3;
+  --surface-solid: #f3f3f3;
+
+  --stroke-card: rgba(0, 0, 0, 0.0578);
+  --stroke-control: rgba(0, 0, 0, 0.0578);
+  --stroke-control-secondary: rgba(0, 0, 0, 0.1622);
+  --stroke-control-strong: rgba(0, 0, 0, 0.4458);
+  --stroke-surface: rgba(117, 117, 117, 0.4);
+  --stroke-flyout: rgba(0, 0, 0, 0.0578);
+  --stroke-divider: rgba(0, 0, 0, 0.0803);
+  --stroke-on-accent: rgba(255, 255, 255, 0.08);
+  --stroke-on-accent-secondary: rgba(0, 0, 0, 0.4);
+
+  --fill-control: rgba(255, 255, 255, 0.7);
+  --fill-control-hover: rgba(249, 249, 249, 0.5);
+  --fill-control-pressed: rgba(249, 249, 249, 0.3);
+  --fill-control-disabled: rgba(249, 249, 249, 0.3);
+  --fill-input-active: #ffffff;
+  --fill-subtle-hover: rgba(0, 0, 0, 0.0373);
+  --fill-subtle-pressed: rgba(0, 0, 0, 0.0241);
+  --fill-alt: rgba(0, 0, 0, 0.0241);
+  --fill-alt-hover: rgba(0, 0, 0, 0.0578);
+  --fill-alt-pressed: rgba(0, 0, 0, 0.0924);
+  --fill-strong: rgba(0, 0, 0, 0.4458);
+  --fill-accent-disabled: rgba(0, 0, 0, 0.2169);
+
+  --text-primary: rgba(0, 0, 0, 0.896);
+  --text-secondary: rgba(0, 0, 0, 0.606);
+  --text-tertiary: rgba(0, 0, 0, 0.4458);
+  --text-disabled: rgba(0, 0, 0, 0.3614);
+  --text-on-accent-secondary: rgba(255, 255, 255, 0.7);
+  --text-on-accent-disabled: #ffffff;
+
+  --focus-outer: rgba(0, 0, 0, 0.896);
+  --focus-inner: #ffffff;
+  --smoke: rgba(0, 0, 0, 0.3);
+
+  --status-success: #0f7b0f;
+  --status-caution: #9d5d00;
+  --status-critical: #c42b1c;
+  --status-success-bg: #dff6dd;
+  --status-caution-bg: #fff4ce;
+  --status-critical-bg: #fde7e9;
+  --status-info-bg: rgba(246, 246, 246, 0.5);
+
+  --shadow-flyout: 0 8px 16px rgba(0, 0, 0, 0.14);
+  --shadow-dialog: 0 32px 64px rgba(0, 0, 0, 0.1876), 0 2px 21px rgba(0, 0, 0, 0.1474);
+  --shadow-tooltip: 0 4px 8px rgba(0, 0, 0, 0.14);
+}
+
+/* ----------------------------------------------------- основа и фон --- */
+
+html[data-design="win11"] body {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 20px;
+  background: var(--app-bg);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Mica: системный материал под прозрачной страницей. */
+html[data-design="win11"][data-backdrop="mica"],
+html[data-design="win11"][data-backdrop="mica"] body {
+  background: transparent;
+}
+
+html[data-design="win11"] ::selection {
+  background: rgb(var(--accent-fill));
+  color: rgb(var(--on-accent));
+}
+
+html[data-design="win11"] input[type="range"],
+html[data-design="win11"] input[type="checkbox"],
+html[data-design="win11"] input[type="radio"] {
+  accent-color: rgb(var(--accent-fill));
+}
+
+/* Прокрутка Fluent: тонкая линия 2 px, при наведении — 6 px. */
+html[data-design="win11"] ::-webkit-scrollbar { width: 12px; height: 12px; }
+html[data-design="win11"] ::-webkit-scrollbar-track { background: transparent; }
+html[data-design="win11"] ::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  background-clip: padding-box;
+  border: 5px solid transparent;
+  border-radius: 99px;
+  min-height: 32px;
+}
+html[data-design="win11"] ::-webkit-scrollbar-thumb:hover,
+html[data-design="win11"] ::-webkit-scrollbar-thumb:active {
+  border-width: 3px;
+  background-color: var(--text-secondary);
+}
+html[data-design="win11"] ::-webkit-scrollbar-corner { background: transparent; }
+
+/* ------------------------------------------------- фокус с клавиатуры --- */
+/* Двойная рамка Fluent: 1 px внутренняя + 2 px внешняя (FocusStroke). */
+
+html[data-design="win11"] :is(button, a, [role="button"], [role="switch"], [role="tab"], [role="option"], summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-outer);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--focus-inner);
+}
+html[data-design="win11"] :is(select, input[type="checkbox"], input[type="radio"], input[type="range"]):focus-visible {
+  outline: 2px solid var(--focus-outer);
+  outline-offset: 1px;
+}
+html[data-design="win11"] .app-card:focus-visible {
+  outline: 2px solid var(--focus-outer);
+  outline-offset: 1px;
+  border-color: var(--stroke-card);
+  box-shadow: 0 0 0 1px var(--focus-inner);
+}
+html[data-design="win11"] .scope-switch button:focus-visible {
+  outline: 2px solid var(--focus-outer);
+  outline-offset: 1px;
+}
+
+/* ------------------------------------------------------- типографика --- */
+
+html[data-design="win11"] :is(.font-bold, .font-extrabold, .font-black) { font-weight: 600; }
+html[data-design="win11"] :is(.tracking-tight, .tracking-tighter, [class*="tracking-[-"]) { letter-spacing: 0; }
+
+/* Title: 28/36 Semibold. */
+html[data-design="win11"] .page-title {
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--text-primary);
+}
+/* Subtitle: 20/28 Semibold (секции — Body Strong 14/20 крупнее не нужны). */
+html[data-design="win11"] .section-title {
+  font-family: var(--font-display);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+html[data-design="win11"] :is(.text-xs, .text-\[11px\], .text-\[10px\], .text-\[10\.5px\], .text-\[12px\]) {
+  font-family: var(--font-small);
+}
+
+/* Цвета текста: нейтральные Text Fill вместо холодных slate. :where() не
+   добавляет специфичности — hover:/focus:-варианты Tailwind по-прежнему
+   перекрывают эти цвета. */
+:where(html[data-design="win11"].dark) :is(.text-slate-50, .text-slate-100, .text-slate-200) { color: var(--text-primary); }
+:where(html[data-design="win11"].dark) :is(.text-slate-300, .text-slate-400) { color: var(--text-secondary); }
+:where(html[data-design="win11"].dark) :is(.text-slate-500, .text-slate-600, .text-slate-700) { color: var(--text-tertiary); }
+html:where([data-design="win11"]).light .text-white { color: var(--text-primary); }
+html:where([data-design="win11"]).light :is([class*="text-slate-50"], .text-slate-100, .text-slate-200, [class*="text-slate-700"], [class*="text-slate-800"], [class*="text-slate-900"]) { color: var(--text-primary); }
+html:where([data-design="win11"]).light :is([class*="text-slate-300"], [class*="text-slate-400"], [class*="text-slate-500"], [class*="text-slate-600"]) { color: var(--text-secondary); }
+
+/* Статусные цвета — System Fill Success/Caution/Critical. */
+:where(html[data-design="win11"].dark) :is([class*="text-emerald-"], [class*="text-green-"]) { color: var(--status-success); }
+:where(html[data-design="win11"].dark) :is([class*="text-amber-"], [class*="text-yellow-"]) { color: var(--status-caution); }
+:where(html[data-design="win11"].dark) :is([class*="text-rose-"], [class*="text-red-"]) { color: var(--status-critical); }
+html:where([data-design="win11"]).light :is([class*="text-emerald-"], [class*="text-green-"]) { color: var(--status-success); }
+html:where([data-design="win11"]).light :is([class*="text-amber-"], [class*="text-yellow-"]) { color: var(--status-caution); }
+html:where([data-design="win11"]).light :is([class*="text-rose-"], [class*="text-red-"]) { color: var(--status-critical); }
+
+/* Текст на заливке акцентом (кнопки-кружки, шаги, бейджи). */
+html[data-design="win11"] :is([class~="bg-brand-400"], [class~="bg-brand-500"], [class~="bg-brand-600"], .bg-brand-gradient) {
+  color: rgb(var(--on-accent));
+}
+html[data-design="win11"] :is([class~="bg-brand-400"], [class~="bg-brand-500"], [class~="bg-brand-600"], .bg-brand-gradient) :is(.text-white, svg) {
+  color: rgb(var(--on-accent));
+}
+html[data-design="win11"] .bg-brand-gradient { background-image: none; background-color: rgb(var(--accent-fill)); }
+
+/* ----------------------------------------------------------- иконки --- */
+/* Fluent System Icons тоньше: штрих 1.5 вместо 2. */
+html[data-design="win11"] svg.lucide { stroke-width: 1.5; }
+
+/* ---------------------------------------------------------- радиусы --- */
+/* Элементы управления — 4 px, карточки и всплывающие — 8 px. Значки
+   приложений (картинки и их обёртки) сохраняют свою форму. */
+html[data-design="win11"] :is(.rounded, .rounded-md, .rounded-lg, .rounded-xl):not(img):not(:has(> img)) { border-radius: 4px; }
+html[data-design="win11"] :is(.rounded-2xl, .rounded-3xl):not(img):not(:has(> img)) { border-radius: 8px; }
+
+/* ------------------------------------------------------ поверхности --- */
+
+html[data-design="win11"] .bg-space-radial { background: none; }
+
+html[data-design="win11"] :is(.shadow, .shadow-sm, .shadow-md, .shadow-lg, .shadow-xl, .shadow-2xl, .shadow-panel, .shadow-glow) {
+  box-shadow: none;
+}
+html[data-design="win11"] :is(.backdrop-blur, .backdrop-blur-sm, .backdrop-blur-md, .backdrop-blur-lg, .backdrop-blur-xl, .backdrop-blur-2xl) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Card: CardBackgroundFillColorDefault + CardStrokeColorDefault. */
+html[data-design="win11"] .panel {
+  border-radius: 8px;
+  border: 1px solid var(--stroke-card);
+  background: var(--surface-card);
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-design="win11"].light .panel { background: var(--surface-card); box-shadow: none; }
+
+/* Вложенные блоки — CardBackgroundFillColorSecondary, поля и плашки —
+   ControlFillColorDefault. */
+html[data-design="win11"] :is(.bg-black\/5, .bg-black\/10, .bg-black\/15, .bg-black\/20, .bg-black\/25) {
+  background-color: var(--surface-card-secondary);
+}
+html[data-design="win11"] :is(.bg-white\/5, .bg-white\/10, .bg-white\/\[0\.02\], .bg-white\/\[0\.03\], .bg-white\/\[0\.035\], .bg-white\/\[0\.04\], .bg-white\/\[0\.05\], .bg-white\/\[0\.055\], .bg-white\/\[0\.06\], .bg-white\/\[0\.07\]) {
+  background-color: var(--fill-control);
+}
+html[data-design="win11"] :is(.border-subtle, .border-white\/5, .border-white\/10, .border-white\/15, .border-white\/20, .border-white\/\[0\.05\], .border-white\/\[0\.055\], .border-white\/\[0\.06\], .border-white\/\[0\.07\], .border-white\/\[0\.08\], .border-white\/\[0\.12\]) {
+  border-color: var(--stroke-control);
+}
+html[data-design="win11"] :is(.divide-white\/5, .divide-white\/10, .divide-white\/\[0\.06\], .divide-white\/\[0\.08\]) > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--stroke-divider);
+}
+
+/* Наведение на «тихие» элементы — SubtleFillColorSecondary. */
+html[data-design="win11"] :is([class*="hover:bg-white/"], [class*="hover:bg-black/"]):hover:not(:disabled) {
+  background-color: var(--fill-subtle-hover);
+}
+html[data-design="win11"] :is([class*="hover:bg-white/"], [class*="hover:bg-black/"]):active:not(:disabled) {
+  background-color: var(--fill-subtle-pressed);
+}
+
+/* Статусные плашки — InfoBar Success / Caution / Critical. */
+html[data-design="win11"] :is([class*="bg-emerald-400/"], [class*="bg-emerald-500/"], [class*="bg-green-500/"]):not([class*="hover:bg-"]) {
+  background-color: var(--status-success-bg);
+}
+html[data-design="win11"] :is([class*="bg-amber-400/"], [class*="bg-amber-500/"], [class*="bg-yellow-400/"]):not([class*="hover:bg-"]) {
+  background-color: var(--status-caution-bg);
+}
+html[data-design="win11"] :is([class*="bg-rose-400/"], [class*="bg-rose-500/"], [class*="bg-red-400/"], [class*="bg-red-500/"]):not([class*="hover:bg-"]) {
+  background-color: var(--status-critical-bg);
+}
+html[data-design="win11"] :is([class*="border-emerald-"], [class*="border-amber-"], [class*="border-rose-"], [class*="border-red-"], [class*="border-blue-"], [class*="border-violet-"]) {
+  border-color: var(--stroke-card);
+}
+
+/* Затемнение под диалогами — SmokeFillColorDefault, без размытия. */
+html[data-design="win11"] .fixed.inset-0:is([class*="bg-black/"], [class*="bg-[#070912]"]) {
+  background-color: var(--smoke);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* Окно диалога — ContentDialog: сплошной фон, SurfaceStroke, тень Dialog. */
+html[data-design="win11"] .fixed.inset-0 > :is(.panel, [role="dialog"], [aria-modal="true"]),
+html[data-design="win11"] .fixed.inset-0 > div > .panel:only-child,
+html[data-design="win11"] [role="dialog"].panel,
+html[data-design="win11"] [aria-modal="true"] > .panel {
+  background: var(--surface-dialog);
+  border: 1px solid var(--stroke-surface);
+  border-radius: 8px;
+  box-shadow: var(--shadow-dialog);
+}
+
+/* ---------------------------------------------------- каркас окна --- */
+
+html[data-design="win11"] .app-shell { background: transparent; color: var(--text-primary); }
+html[data-design="win11"] .app-sidebar {
+  background: transparent;
+  border-right-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-design="win11"] .app-header {
+  background: transparent;
+  border-bottom-color: transparent;
+}
+
+/* Область содержимого — Layer (как Frame в NavigationView): заливка слоя,
+   обводка карточки и скругление верхнего левого угла. */
+html[data-design="win11"] .app-content {
+  background: var(--surface-layer);
+  border-top: 1px solid var(--stroke-card);
+  border-left: 1px solid var(--stroke-card);
+  border-top-left-radius: 8px;
+}
+
+/* Логотип в заголовке панели навигации. */
+html[data-design="win11"] .app-brand { height: 64px; gap: 12px; padding-left: 8px; }
+html[data-design="win11"] .app-brand img { width: 32px; height: 32px; border-radius: 8px; box-shadow: none; }
+html[data-design="win11"] .app-brand .font-bold { font-family: var(--font-display); font-size: 14px; line-height: 20px; font-weight: 600; }
+html[data-design="win11"] .app-brand .text-\[10px\] { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--text-secondary); }
+
+/* NavigationView: пункты 36 px, скругление 4 px, выбор — SubtleFill и
+   «пилюля» акцентом слева (её двигает Layout.tsx). */
+html[data-design="win11"] .app-nav { margin-top: 4px; }
+html[data-design="win11"] .app-nav > * + * { margin-top: 4px; }
+html[data-design="win11"] .nav-item {
+  position: relative;
+  height: 36px;
+  padding: 0 12px 0 14px;
+  gap: 14px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--text-primary);
+  background: transparent;
+  box-shadow: none;
+  transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear;
+}
+html[data-design="win11"] .nav-item:hover { background-color: var(--fill-subtle-hover); color: var(--text-primary); }
+html[data-design="win11"] .nav-item:active { background-color: var(--fill-subtle-pressed); color: var(--text-secondary); }
+html[data-design="win11"] .nav-item.nav-link-active {
+  background-color: var(--fill-subtle-hover);
+  color: var(--text-primary);
+  --tw-ring-shadow: 0 0 #0000;
+  box-shadow: none;
+}
+html[data-design="win11"] .nav-item.nav-link-active:hover { background-color: var(--fill-subtle-pressed); }
+html[data-design="win11"] .nav-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+.nav-indicator { display: none; }
+html[data-design="win11"] .nav-indicator {
+  position: absolute;
+  top: 0;
+  left: 16px;
+  z-index: 1;
+  display: block;
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: rgb(var(--accent-fill));
+  pointer-events: none;
+  opacity: 0;
+  transition: transform var(--dur-slow) var(--ease-standard), opacity var(--dur-fast) linear;
+}
+html[data-design="win11"] .nav-indicator.is-visible { opacity: 1; }
+
+/* Кнопки заголовка окна: 46 px, глифы 10 px, «Закрыть» — #C42B1C. */
+.design-default-only { display: contents; }
+.design-win11-only { display: none; }
+html[data-design="win11"] .design-win11-only { display: contents; }
+html[data-design="win11"] .design-default-only { display: none; }
+html[data-design="win11"] .caption-btn {
+  width: 46px;
+  color: var(--text-primary);
+  background: transparent;
+  transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear;
+}
+html[data-design="win11"] .caption-btn:hover { background-color: var(--fill-subtle-hover); }
+html[data-design="win11"] .caption-btn:active { background-color: var(--fill-subtle-pressed); color: var(--text-secondary); }
+html[data-design="win11"] .caption-btn.is-close:hover { background-color: #c42b1c; color: #ffffff; }
+html[data-design="win11"] .caption-btn.is-close:active { background-color: rgba(196, 43, 28, 0.9); color: rgba(255, 255, 255, 0.7); }
+
+/* ---------------------------------------------------------- кнопки --- */
+
+/* Accent button. */
+html[data-design="win11"] .btn-primary {
+  min-height: 32px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  gap: 8px;
+  border-radius: 4px;
+  border: 1px solid var(--stroke-on-accent);
+  border-bottom-color: var(--stroke-on-accent-secondary);
+  background: rgb(var(--accent-fill));
+  color: rgb(var(--on-accent));
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  box-shadow: none;
+  filter: none;
+  transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+}
+html[data-design="win11"] .btn-primary:hover:not(:disabled) { background: rgb(var(--accent-fill) / 0.9); filter: none; }
+html[data-design="win11"] .btn-primary:active:not(:disabled) {
+  background: rgb(var(--accent-fill) / 0.8);
+  color: var(--text-on-accent-secondary);
+  border-color: transparent;
+}
+html[data-design="win11"] .btn-primary:disabled {
+  opacity: 1;
+  background: var(--fill-accent-disabled);
+  color: var(--text-on-accent-disabled);
+  border-color: transparent;
+}
+html[data-design="win11"].light .btn-primary { color: rgb(var(--on-accent)); }
+html[data-design="win11"].light .btn-primary:disabled { color: var(--text-on-accent-disabled); }
+
+/* Standard button: ControlFill + ControlElevationBorder. */
+html[data-design="win11"] .btn-secondary {
+  min-height: 32px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  gap: 8px;
+  border-radius: 4px;
+  border: 1px solid var(--stroke-control);
+  background: var(--fill-control);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  box-shadow: none;
+  transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+}
+html[data-design="win11"].dark .btn-secondary { border-top-color: var(--stroke-control-secondary); }
+html[data-design="win11"].light .btn-secondary { border-bottom-color: var(--stroke-control-secondary); }
+html[data-design="win11"] .btn-secondary:hover:not(:disabled) { background: var(--fill-control-hover); color: var(--text-primary); }
+html[data-design="win11"] .btn-secondary:active:not(:disabled) {
+  background: var(--fill-control-pressed);
+  color: var(--text-secondary);
+  border-color: var(--stroke-control);
+}
+html[data-design="win11"] .btn-secondary:disabled {
+  opacity: 1;
+  background: var(--fill-control-disabled);
+  color: var(--text-disabled);
+  border-color: var(--stroke-control);
+}
+
+/* Плавающая «Сохранить» — акцентная кнопка Fluent с тенью Flyout. */
+html[data-design="win11"] .signum-fab-save {
+  border-radius: 4px;
+  padding: 6px 16px;
+  min-height: 36px;
+  font-weight: 400;
+  color: rgb(var(--on-accent));
+  background: rgb(var(--accent-fill));
+  border: 1px solid var(--stroke-on-accent);
+  border-bottom-color: var(--stroke-on-accent-secondary);
+  box-shadow: var(--shadow-flyout);
+  animation: none;
+  transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear;
+}
+html[data-design="win11"] .signum-fab-save:hover:not(:disabled) { filter: none; transform: none; background: rgb(var(--accent-fill) / 0.9); box-shadow: var(--shadow-flyout); }
+html[data-design="win11"] .signum-fab-save:active:not(:disabled) { transform: none; background: rgb(var(--accent-fill) / 0.8); color: var(--text-on-accent-secondary); }
+html[data-design="win11"] .signum-fab-save:disabled {
+  opacity: 1;
+  filter: none;
+  color: var(--text-disabled);
+  background: var(--surface-flyout);
+  border-color: var(--stroke-flyout);
+  box-shadow: var(--shadow-flyout);
+}
+
+/* ------------------------------------------------------------ поля --- */
+/* TextBox: ControlFill, нижняя граница ControlStrongStroke, в фокусе —
+   InputActive и 2 px акцента снизу. */
+
+html[data-design="win11"] .field {
+  min-height: 32px;
+  padding-top: 5px;
+  padding-bottom: 6px;
+  border-radius: 4px;
+  border: 1px solid var(--stroke-control);
+  border-bottom-color: var(--stroke-control-strong);
+  background: var(--fill-control);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 20px;
+  box-shadow: none;
+  transition: background-color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+}
+html[data-design="win11"].light .field { background: var(--fill-control); }
+html[data-design="win11"] .field::placeholder { color: var(--text-secondary); }
+html[data-design="win11"] .field:hover:not(:focus):not(:disabled) { background: var(--fill-control-hover); }
+html[data-design="win11"] .field:focus,
+html[data-design="win11"] .field:focus-within {
+  background: var(--fill-input-active);
+  border-color: var(--stroke-control);
+  border-bottom-color: rgb(var(--accent-fill));
+  box-shadow: inset 0 -1px 0 rgb(var(--accent-fill));
+  outline: none;
+}
+html[data-design="win11"] .field:disabled {
+  background: var(--fill-control-disabled);
+  color: var(--text-disabled);
+  border-bottom-color: var(--stroke-control);
+}
+html[data-design="win11"] :is(input, textarea):not(.field):is([class*="focus:border-brand"]):focus {
+  border-color: rgb(var(--accent-fill));
+}
+html[data-design="win11"] .select-menu-icon {
+  border-radius: 4px;
+  background: transparent;
+  color: rgb(var(--accent-text));
+}
+
+/* ------------------------------------------------------- переключатель --- */
+/* ToggleSwitch 40×20: выключен — ControlAltFill + StrongStroke, бегунок
+   12 px (14 при наведении, 17×14 при нажатии); включён — заливка акцентом. */
+
+html[data-design="win11"] .signum-switch-track {
+  width: 40px;
+  height: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--stroke-control-strong);
+  background: var(--fill-alt);
+  box-shadow: none;
+  transition: background-color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+}
+html[data-design="win11"] .signum-switch:hover:not(.is-disabled) .signum-switch-track { background: var(--fill-alt-hover); }
+html[data-design="win11"] .signum-switch:active:not(.is-disabled) .signum-switch-track { background: var(--fill-alt-pressed); }
+html[data-design="win11"] .signum-switch-thumb {
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 7px;
+  background: var(--text-secondary);
+  box-shadow: none;
+  transition:
+    transform var(--dur-normal) var(--ease-standard),
+    width var(--dur-fast) var(--ease-standard),
+    height var(--dur-fast) var(--ease-standard),
+    top var(--dur-fast) var(--ease-standard),
+    left var(--dur-fast) var(--ease-standard);
+}
+html[data-design="win11"] .signum-switch:hover:not(.is-disabled) .signum-switch-thumb { top: 2px; left: 2px; width: 14px; height: 14px; }
+html[data-design="win11"] .signum-switch:not(.is-disabled):active .signum-switch-thumb { top: 2px; left: 2px; width: 17px; height: 14px; }
+
+html[data-design="win11"] .signum-switch.is-on .signum-switch-track {
+  background: rgb(var(--accent-fill));
+  border-color: rgb(var(--accent-fill));
+  box-shadow: none;
+}
+html[data-design="win11"] .signum-switch.is-on:hover:not(.is-disabled) .signum-switch-track { background: rgb(var(--accent-fill) / 0.9); border-color: transparent; }
+html[data-design="win11"] .signum-switch.is-on:active:not(.is-disabled) .signum-switch-track { background: rgb(var(--accent-fill) / 0.8); border-color: transparent; }
+html[data-design="win11"] .signum-switch.is-on .signum-switch-thumb {
+  transform: translateX(20px);
+  background: rgb(var(--on-accent));
+  box-shadow: none;
+}
+html[data-design="win11"] .signum-switch.is-on:hover:not(.is-disabled) .signum-switch-thumb { transform: translateX(20px); }
+html[data-design="win11"] .signum-switch.is-on:not(.is-disabled):active .signum-switch-thumb { transform: translateX(17px); }
+html[data-design="win11"] .signum-switch.is-disabled { opacity: 1; }
+html[data-design="win11"] .signum-switch.is-disabled .signum-switch-track { border-color: var(--text-disabled); background: transparent; }
+html[data-design="win11"] .signum-switch.is-disabled .signum-switch-thumb { background: var(--text-disabled); }
+html[data-design="win11"] .signum-switch.is-disabled.is-on .signum-switch-track { background: var(--fill-accent-disabled); border-color: transparent; }
+html[data-design="win11"] .signum-switch.is-disabled.is-on .signum-switch-thumb { background: var(--text-on-accent-disabled); }
+html[data-design="win11"] .signum-switch:focus-visible { outline: none; box-shadow: none; }
+html[data-design="win11"] .signum-switch:focus-visible .signum-switch-track {
+  box-shadow: 0 0 0 2px var(--focus-inner), 0 0 0 4px var(--focus-outer);
+}
+
+/* ---------------------------------------------------------- флажок --- */
+/* CheckBox 20×20, 4 px: ControlAltFill + StrongStroke / заливка акцентом. */
+
+html[data-design="win11"] .signum-check-box {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid var(--stroke-control-strong);
+  background: var(--fill-alt);
+  box-shadow: none;
+  transition: background-color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+}
+html[data-design="win11"] .signum-check:hover:not(.is-disabled) .signum-check-box,
+html[data-design="win11"] .signum-check-row:hover:not(.is-disabled) .signum-check-box { background: var(--fill-alt-hover); }
+html[data-design="win11"] .signum-check.is-on .signum-check-box {
+  background: rgb(var(--accent-fill));
+  border-color: rgb(var(--accent-fill));
+  box-shadow: none;
+}
+html[data-design="win11"] .signum-check.is-on:hover:not(.is-disabled) .signum-check-box,
+html[data-design="win11"] .signum-check-row:hover:not(.is-disabled) .signum-check.is-on .signum-check-box { background: rgb(var(--accent-fill) / 0.9); }
+html[data-design="win11"] .signum-check:not(.is-disabled):active .signum-check-box { transform: none; }
+html[data-design="win11"] .signum-check-mark { width: 12px; height: 12px; color: rgb(var(--on-accent)); }
+html[data-design="win11"] .signum-check.is-disabled { opacity: 1; }
+html[data-design="win11"] .signum-check.is-disabled .signum-check-box { border-color: var(--text-disabled); background: transparent; }
+html[data-design="win11"] .signum-check.is-disabled.is-on .signum-check-box { background: var(--fill-accent-disabled); border-color: transparent; }
+html[data-design="win11"] .signum-check:focus-visible .signum-check-box {
+  box-shadow: 0 0 0 2px var(--focus-inner), 0 0 0 4px var(--focus-outer);
+}
+/* Строка с флажком — SettingsCard: карточка 4 px, наведение ControlFill. */
+html[data-design="win11"] .signum-check-row {
+  border-radius: 4px;
+  border: 1px solid var(--stroke-card);
+  background: var(--surface-card);
+  transition: background-color var(--dur-fast) linear;
+}
+html[data-design="win11"] .signum-check-row:hover:not(.is-disabled) {
+  border-color: var(--stroke-card);
+  background: var(--fill-control-hover);
+}
+html[data-design="win11"] .signum-check-row:has(.signum-check.is-on) {
+  border-color: var(--stroke-card);
+  background: var(--surface-card);
+}
+
+/* -------------------------------------------------- всплывающие списки --- */
+/* MenuFlyout / ComboBox popup: Acrylic, 8 px, SurfaceStroke Flyout,
+   тень Flyout; пункты 4 px, выбранный — SubtleFill и пилюля акцентом. */
+
+html[data-design="win11"] :is(.select-menu-popup, .catalog-sort-menu) {
+  border-radius: 8px;
+  border: 1px solid var(--stroke-flyout);
+  background: var(--surface-flyout-acrylic);
+  -webkit-backdrop-filter: blur(30px) saturate(125%);
+  backdrop-filter: blur(30px) saturate(125%);
+  box-shadow: var(--shadow-flyout);
+  padding: 4px;
+}
+html[data-design="win11"].lite-disable-blur :is(.select-menu-popup, .catalog-sort-menu) {
+  background: var(--surface-flyout);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-design="win11"] .select-menu-popup [role="option"],
+html[data-design="win11"] .catalog-sort-menu button {
+  position: relative;
+  min-height: 32px;
+  border-radius: 4px;
+  color: var(--text-primary);
+  background: transparent;
+  transition: background-color var(--dur-fast) linear;
+}
+html[data-design="win11"] .select-menu-popup [role="option"]:hover,
+html[data-design="win11"] .select-menu-popup [role="option"].bg-brand-500\/15,
+html[data-design="win11"] .catalog-sort-menu button:hover {
+  background: var(--fill-subtle-hover);
+}
+html[data-design="win11"] .select-menu-popup [role="option"][aria-selected="true"],
+html[data-design="win11"] .catalog-sort-menu button.is-selected {
+  background: var(--fill-subtle-hover);
+  color: var(--text-primary);
+}
+html[data-design="win11"] .select-menu-popup [role="option"][aria-selected="true"]::before,
+html[data-design="win11"] .catalog-sort-menu button.is-selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 3px;
+  height: 16px;
+  margin-top: -8px;
+  border-radius: 2px;
+  background: rgb(var(--accent-fill));
+}
+html[data-design="win11"] .catalog-sort-picker > summary {
+  border-radius: 4px;
+  border-color: var(--stroke-control);
+  background: var(--fill-control);
+  box-shadow: none;
+}
+html[data-design="win11"] .catalog-sort-picker > summary:hover { background: var(--fill-control-hover); border-color: var(--stroke-control); }
+html[data-design="win11"] .catalog-sort-picker[open] > summary { background: var(--fill-control-pressed); border-color: var(--stroke-control); box-shadow: none; }
+
+/* Переключатель областей (Каталог / App Store) — SelectorBar: выбранный
+   пункт подчёркнут пилюлей акцентом. */
+html[data-design="win11"] .scope-switch {
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+html[data-design="win11"] .scope-switch button {
+  position: relative;
+  padding: 6px 12px 8px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear;
+}
+html[data-design="win11"] .scope-switch button:hover { background: var(--fill-subtle-hover); color: var(--text-primary); }
+html[data-design="win11"] .scope-switch button.is-active {
+  color: var(--text-primary);
+  font-weight: 600;
+  background: transparent;
+  box-shadow: none;
+}
+html[data-design="win11"] .scope-switch button.is-active::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 16px;
+  height: 3px;
+  margin-left: -8px;
+  border-radius: 2px;
+  background: rgb(var(--accent-fill));
+}
+html[data-design="win11"] .scope-count {
+  background: var(--fill-control);
+  color: var(--text-secondary);
+}
+
+/* ----------------------------------------------------------- карточки --- */
+
+html[data-design="win11"] .app-card {
+  transition: background-color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+}
+html[data-design="win11"] .app-card:hover {
+  transform: none;
+  border-color: var(--stroke-card);
+  background: var(--fill-control-hover);
+  box-shadow: none;
+}
+html[data-design="win11"].light .app-card:hover { background: var(--fill-control-hover); box-shadow: none; }
+html[data-design="win11"] .app-card:active { transform: none; background: var(--fill-control-pressed); }
+html[data-design="win11"] .card-corner-btn { border-radius: 4px; }
+html[data-design="win11"] .section-count {
+  border-radius: 4px;
+  background: var(--fill-control);
+  color: var(--text-secondary);
+}
+
+/* --------------------------------------------------------- обучение --- */
+/* TeachingTip: Acrylic, 8 px, обводка Flyout, тень Flyout. */
+
+html[data-design="win11"] .tour-coach {
+  border-radius: 8px;
+  border: 1px solid var(--stroke-flyout);
+  background: var(--surface-flyout-acrylic);
+  -webkit-backdrop-filter: blur(30px) saturate(125%);
+  backdrop-filter: blur(30px) saturate(125%);
+  box-shadow: var(--shadow-flyout);
+  transition:
+    top var(--dur-slow) var(--ease-standard),
+    left var(--dur-slow) var(--ease-standard);
+}
+html[data-design="win11"] .tour-eyebrow { color: rgb(var(--accent-text)); letter-spacing: 0; text-transform: none; font-size: 12px; font-weight: 600; }
+html[data-design="win11"] .tour-title { font-family: var(--font-display); font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: 0; }
+html[data-design="win11"] .tour-text { color: var(--text-secondary); font-size: 14px; line-height: 20px; }
+html[data-design="win11"] .tour-spot {
+  border-radius: 8px;
+  border-color: rgb(var(--accent-fill));
+}
+html[data-design="win11"] .tour-btn { padding-top: 5px; padding-bottom: 5px; font-size: 14px; }
+html[data-design="win11"] .tour-done-card { border-radius: 8px; }
+
+/* ------------------------------------------------------------ движение --- */
+
+html[data-design="win11"] .transition {
+  transition-duration: var(--dur-normal);
+  transition-timing-function: var(--ease-standard);
+}
+html[data-design="win11"] .transition-colors {
+  transition-duration: var(--dur-fast);
+  transition-timing-function: linear;
+}
+
+/* Вход страницы — EntranceThemeTransition. */
+@keyframes win11-page-in {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: none; }
+}
+html[data-design="win11"] .app-content > * {
+  animation: win11-page-in 333ms var(--ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-design="win11"] .app-content > * { animation: none; }
+  html[data-design="win11"] .nav-indicator { transition: none; }
+}
+html[data-design="win11"].lite.lite-reduce-motion .app-content > * { animation: none; }
+html[data-design="win11"].lite.lite-reduce-motion .nav-indicator { transition: none; }
+
+/* Окна поверх затемнения (свои фоны у каждого диалога) — тоже ContentDialog. */
+html[data-design="win11"] .fixed.inset-0[class*="bg-black/"] > :not(.fixed):not(button):not(.pointer-events-none) {
+  background: var(--surface-dialog);
+  border: 1px solid var(--stroke-surface);
+  border-radius: 8px;
+  box-shadow: var(--shadow-dialog);
+  color: var(--text-primary);
+}
+
+/* Цветные «размывки» по краю карточек — во Fluent плоские поверхности. */
+html[data-design="win11"] [class*="bg-gradient-to-"][class*="to-transparent"] { background-image: none; }

@@ -4,9 +4,13 @@
 //
 // <DevicePicker initial={me.device} minIos={app.min_ios} onConfirm={(d) => …} />  — содержимое шита
 // <DevicePickerSheet open onClose />                                             — отдельный шит (профиль)
+//
+// Картинки: в карточке «Это ваш iPhone?» — официальное фото Apple (PhoneProductImage,
+// с мгновенным откатом на SVG, если фото нет или не загрузилось). В списке моделей и
+// в строке «Модель» — лёгкий PhoneGlyph: 40 внешних картинок в списке тормозили бы шит.
 
 import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Check, ChevronRight, RefreshCw, Smartphone } from "lucide-react";
 import { api, errorMessage } from "../../api";
 import type { BuyerDevice } from "../../api/types";
@@ -17,6 +21,7 @@ import { springs } from "../../lib/motion";
 import { useMe } from "../../app/MeProvider";
 import { IosWheel } from "./components/IosWheel";
 import { PhoneGlyph } from "./components/PhoneGlyph";
+import { PhoneProductImage } from "./components/PhoneProductImage";
 import { closestKnownIosVersion, iosTooOld, iosVersionFromUserAgent } from "./lib";
 import "./buyer.css";
 
@@ -125,8 +130,9 @@ export default function DevicePicker({ initial, minIos, confirmLabel = "Прод
         {stage === "summary" && initial && (
           <motion.div key="summary" className="picker__stage" custom={dir} variants={slide} initial="initial" animate="animate" exit="exit">
             <Glass className="picker-summary" radius="xl" refract={false}>
-              <motion.span className="picker-summary__art" initial={{ rotate: -8, y: 6, opacity: 0 }} animate={{ rotate: -4, y: 0, opacity: 1 }} transition={springs.bouncy}>
-                <PhoneGlyph model={initial.model} size={64} />
+              {/* Только opacity + y: это композитные свойства, без перерисовки фото на каждом кадре. */}
+              <motion.span className="picker-summary__art" initial={{ y: 6, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={springs.gentle}>
+                <PhoneProductImage model={initial.model} size={88} />
               </motion.span>
               <span className="picker-summary__text">
                 <span className="t-eyebrow">Ваш iPhone</span>

@@ -1,7 +1,7 @@
 // Стеклянная строка поиска с кнопкой очистки.
 
 import { Search, X } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Glass } from "../../../components/ui";
 import "./seller.css";
 

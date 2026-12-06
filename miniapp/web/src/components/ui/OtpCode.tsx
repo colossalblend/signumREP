@@ -4,7 +4,7 @@
 // <OtpCode code={req?.code ?? null} waiting={req?.status === "waiting"} expiresAt={req?.expires_at} />
 
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, m as motion, useReducedMotion } from "motion/react";
 import { Check, Copy } from "lucide-react";
 import { haptic } from "../../lib/telegram";
 import { formatCountdown } from "../../lib/format";

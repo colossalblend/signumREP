@@ -3,7 +3,7 @@
 // <IconButton icon={<Share2 />} label="Поделиться" onClick={share} />
 
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { haptic } from "../../lib/telegram";
 import { springs } from "../../lib/motion";
 import "./button.css";

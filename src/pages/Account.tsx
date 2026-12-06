@@ -1,12 +1,15 @@
 import {
-  AlertTriangle, CheckCircle2, Download, Eye, EyeOff, Globe, History, KeyRound, Library, LoaderCircle, LogOut,
+  AlertTriangle, CheckCircle2, Clock, Download, Eye, EyeOff, Globe, History, KeyRound, Library, LoaderCircle, LogOut,
   Plus, RefreshCw, Search, Smartphone, Trash2, UserRound, X,
 } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import Checkbox from "../components/Checkbox";
+import LoginProgress, { type LoginKind } from "../components/LoginProgress";
 import PageHeader from "../components/PageHeader";
 import SelectMenu from "../components/SelectMenu";
 import { formatAuthError, isTwoFactorError } from "../lib/auth";
+import { useDebouncedValue, useIncrementalList, useStableCallback } from "../lib/listPerf";
 import { cacheBustUrl } from "../lib/media";
 import { command, errorMessage, logUi } from "../lib/tauri";
 import {
@@ -40,12 +43,126 @@ function accountStateLabel(state: SessionState): string {
 }
 
                                                                            
+/** «5 мин назад» / «2 ч назад» / «3 декабря, 14:05» — когда список истории был получен от Apple. */
+function formatHistoryAge(unixSecs: number, nowMs = Date.now()): string {
+  const diff = Math.max(0, Math.floor(nowMs / 1000) - unixSecs);
+  if (diff < 60) return "только что";
+  if (diff < 3600) return `${Math.floor(diff / 60)} мин назад`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} ч назад`;
+  const d = new Date(unixSecs * 1000);
+  const sameYear = d.getFullYear() === new Date(nowMs).getFullYear();
+  return d.toLocaleString("ru-RU", {
+    day: "numeric",
+    month: "long",
+    ...(sameYear ? {} : { year: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function normalizeSearchText(value: string): string {
   return (value || "")
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
     .toLocaleLowerCase();
 }
+
+interface PurchaseHistoryRowProps {
+  item: PurchaseHistoryApp;
+  icon: string | null | undefined;
+  selected: boolean;
+  installBusy: boolean;
+  exportBusy: boolean;
+  checkboxDisabled: boolean;
+  actionsDisabled: boolean;
+  onToggle: (id: string) => void;
+  onInstall: (item: PurchaseHistoryApp) => void;
+  onExport: (item: PurchaseHistoryApp) => void;
+}
+
+/**
+ * Строка истории покупок. В memo + .cv-row (content-visibility): при 1000+ покупках
+ * перерисовываются только строки с изменившимся состоянием, а невидимые не верстаются.
+ */
+const PurchaseHistoryRow = memo(function PurchaseHistoryRow({
+  item, icon, selected, installBusy, exportBusy, checkboxDisabled, actionsDisabled, onToggle, onInstall, onExport,
+}: PurchaseHistoryRowProps) {
+  return (
+    <div
+      className={`cv-row flex flex-wrap items-center gap-3 rounded-xl border p-3 sm:flex-nowrap ${
+        selected
+          ? "border-brand-400/35 bg-brand-400/[0.08]"
+          : "border-white/[0.06] bg-black/10"
+      }`}
+    >
+      <Checkbox
+        checked={selected}
+        onChange={() => onToggle(item.adamId)}
+        disabled={checkboxDisabled}
+        aria-label={`Выбрать ${item.name}`}
+      />
+      <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-white/5">
+        {icon ? (
+          <img
+            src={icon}
+            alt=""
+            className="h-full w-full object-cover"
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+          />
+        ) : (
+          <div className="grid h-full w-full place-items-center text-slate-600">
+            <Smartphone size={20} />
+          </div>
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-semibold text-slate-100">{item.name}</div>
+        <div className="mt-0.5 truncate text-[11px] text-slate-500">
+          {[
+            item.artist,
+            item.bundleId
+              && !item.bundleId.startsWith("app.store.")
+              ? item.bundleId
+              : "",
+            item.date ? item.date.slice(0, 10) : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </div>
+      </div>
+      <div className="flex w-full shrink-0 flex-wrap gap-2 sm:w-auto sm:flex-nowrap">
+        <button
+          type="button"
+          className="btn-primary flex-1 px-3 py-2 text-[11px] sm:flex-none"
+          disabled={actionsDisabled}
+          onClick={() => onInstall(item)}
+        >
+          {installBusy ? (
+            <LoaderCircle size={14} className="animate-spin" />
+          ) : (
+            <Smartphone size={14} />
+          )}
+          На iPhone
+        </button>
+        <button
+          type="button"
+          className="btn-secondary flex-1 px-3 py-2 text-[11px] sm:flex-none"
+          disabled={actionsDisabled}
+          onClick={() => onExport(item)}
+        >
+          {exportBusy ? (
+            <LoaderCircle size={14} className="animate-spin" />
+          ) : (
+            <Download size={14} />
+          )}
+          Скачать
+        </button>
+      </div>
+    </div>
+  );
+});
 
 function appMatchesQuery(item: PurchaseHistoryApp, query: string): boolean {
   const q = normalizeSearchText(query).trim();
@@ -59,7 +176,10 @@ function appMatchesQuery(item: PurchaseHistoryApp, query: string): boolean {
 
 type LoginStep = "credentials" | "two_factor" | "history_two_factor";
 
+const LOGIN_CANCELLED = "Вход отменён. Если Apple успеет его завершить, аккаунт появится в списке сам.";
+
 export default function Account() {
+  const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
                                                                              
@@ -70,6 +190,11 @@ export default function Account() {
   const [showLoginForm, setShowLoginForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  // Ожидание входа: этап и секундомер в форме. Номер запроса отсекает ответ,
+  // пришедший после «Отменить» или после нового нажатия.
+  const [loginWait, setLoginWait] = useState<{ kind: LoginKind; startedAt: number } | null>(null);
+  const [loginError, setLoginError] = useState("");
+  const loginRequestRef = useRef(0);
                                                                            
   const [authReady, setAuthReady] = useState(false);
   const [status, setStatus] = useState<AuthStatus>({ authenticated: false, accounts: [] });
@@ -85,6 +210,9 @@ export default function Account() {
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyNextBatchId, setHistoryNextBatchId] = useState<string | null>(null);
   const [historySearch, setHistorySearch] = useState("");
+  /** Когда показанный список получен от Apple (unix-секунды) и пришёл ли он из кэша на диске. */
+  const [historyFetchedAt, setHistoryFetchedAt] = useState<number | null>(null);
+  const [historyFromCache, setHistoryFromCache] = useState(false);
   const [historyMessage, setHistoryMessage] = useState("");
   const [historyError, setHistoryError] = useState("");
   /** Откуда текущий список: полная история reportaproblem или библиотека ipatool без кода. */
@@ -349,6 +477,8 @@ export default function Account() {
                                                                                    
     if (!opts?.keepList) {
       setHistoryItems([]);
+      setHistoryFetchedAt(null);
+      setHistoryFromCache(false);
       setHistorySource(null);
       setHistoryLoaded(false);
     }
@@ -368,7 +498,7 @@ export default function Account() {
     });
   }, []);
 
-  const applyHistoryResult = useCallback((result: PurchaseHistoryResult, opts?: { forceRefresh?: boolean }) => {
+  const applyHistoryResult = useCallback((result: PurchaseHistoryResult, opts?: { forceRefresh?: boolean; silent?: boolean }) => {
     const resultEmail = (result.email || "").trim().toLocaleLowerCase();
     const currentEmail = activeEmail.trim().toLocaleLowerCase();
                                                                                   
@@ -382,6 +512,8 @@ export default function Account() {
     setHistoryNeeds2fa(false);
     setHistory2fa("");
     setHistoryItems(apps);
+    setHistoryFetchedAt(result.cachedAtUnix ?? Math.floor(Date.now() / 1000));
+    setHistoryFromCache(!!result.fromCache);
     setHistorySource(result.source ?? "reportproblem");
     setHistoryLoaded(true);
     setHistoryError("");
@@ -390,7 +522,9 @@ export default function Account() {
     setHistoryHasMore(hasMore);
     setHistoryNextBatchId(hasMore ? nextId : null);
     const backendMsg = (result.message || "").trim();
-    if (backendMsg) {
+    if (opts?.silent) {
+      // Тихий показ кэша при открытии страницы — сообщения входа не трогаем.
+    } else if (backendMsg) {
       setHistoryMessage(backendMsg);
       setMessage(backendMsg);
     } else if (result.fromCache) {
@@ -557,6 +691,8 @@ export default function Account() {
                                                                                     
     if (!hasAccountProfile) {
       setHistoryItems([]);
+      setHistoryFetchedAt(null);
+      setHistoryFromCache(false);
       setHistorySource(null);
       setHistoryLoaded(false);
       setHistoryMessage("");
@@ -591,6 +727,8 @@ export default function Account() {
 
     historyAccountEmail.current = currentEmail;
     setHistoryItems([]);
+    setHistoryFetchedAt(null);
+    setHistoryFromCache(false);
       setHistorySource(null);
     setHistoryLoaded(false);
     setHistoryMessage("");
@@ -602,6 +740,30 @@ export default function Account() {
     setHistoryNeeds2fa(false);
     setSelectedHistoryIds([]);
   }, [activeEmail, historyLoaded]);
+
+  // Сохранённая история показывается сразу при открытии страницы и при смене
+  // Apple ID — без запроса к Apple (и без замка ipatool, так что и во время
+  // входа). Свежий список — только по «Обновить».
+  const historyLoadedRef = useRef(historyLoaded);
+  historyLoadedRef.current = historyLoaded;
+  useEffect(() => {
+    if (!activeEmail || !hasAccountProfile) return;
+    let cancelled = false;
+    void command<PurchaseHistoryResult | null>("get_cached_purchase_history", { email: activeEmail })
+      .then(result => {
+        if (cancelled || !result || !(result.apps || []).length) return;
+        // Пока ждали диск, список уже загрузили по кнопке — его не перетираем.
+        if (historyLoadedRef.current) return;
+        applyHistoryResult({ ...result, fromCache: true }, { silent: true });
+      })
+      .catch(() => {
+        /* нет кэша — история загрузится по кнопке, как раньше */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // applyHistoryResult меняется вместе с activeEmail; повторно читать диск при каждом его изменении не нужно.
+  }, [activeEmail, hasAccountProfile]);
 
   // While the walkthrough runs, this page shows demo rows: it can explain the
   // history, the country picker and the login form without a real Apple ID.
@@ -648,10 +810,13 @@ export default function Account() {
   const shownHistory = tourDemo ? tourHistoryRows : historyItems;
   const shownHistoryLoaded = tourDemo ? true : historyLoaded;
 
+  // Поиск по 1000+ покупкам: фильтруем после короткой паузы в наборе, а не на каждую букву.
+  const historyQuery = useDebouncedValue(historySearch, 160);
   const purchaseRows = useMemo(
-    () => shownHistory.filter(item => appMatchesQuery(item, historySearch)),
-    [shownHistory, historySearch],
+    () => (historyQuery.trim() ? shownHistory.filter(item => appMatchesQuery(item, historyQuery)) : shownHistory),
+    [shownHistory, historyQuery],
   );
+  const historyList = useIncrementalList(purchaseRows, { pageSize: 60, resetKey: historyQuery });
   const selectedHistorySet = useMemo(() => new Set(selectedHistoryIds), [selectedHistoryIds]);
   const visibleHistoryIds = useMemo(
     () => purchaseRows.map(item => item.adamId).filter(Boolean),
@@ -725,6 +890,16 @@ export default function Account() {
     }
   }
 
+  // Постоянные ссылки для memo-строк истории: иначе каждая перерисовка страницы
+  // пересоздавала бы обработчики и перерисовывала все строки.
+  const toggleHistorySelectedStable = useStableCallback(toggleHistorySelected);
+  const queueInstallFromHistoryStable = useStableCallback((item: PurchaseHistoryApp) => {
+    void queueInstallFromHistory(item);
+  });
+  const queueExportFromHistoryStable = useStableCallback((item: PurchaseHistoryApp) => {
+    void queueExportFromHistory(item);
+  });
+
   async function queueSelectedFromHistory(install: boolean) {
     const items = historyItems.filter(item => selectedHistorySet.has(item.adamId));
     if (!items.length) return;
@@ -760,6 +935,8 @@ export default function Account() {
   }
 
   function resetLogin() {
+    if (loginWait) cancelLogin(false);
+    setLoginError("");
     setStep("credentials");
     setCode("");
     setPassword("");
@@ -782,7 +959,9 @@ export default function Account() {
       return;
     }
 
-    await load();
+    // Список аккаунтов обновляем в фоне: форма закрывается сразу после
+    // ответа Apple, а не после проверки сессий всех аккаунтов.
+    void load();
     setHistoryPasswordSaved(true);
 
                                                                                  
@@ -810,12 +989,11 @@ export default function Account() {
     const pw = (password || passwordRef.current).trim();
     if (password.trim()) passwordRef.current = password.trim();
     const codeDigits = (twoFactorCode || "").replace(/\D/g, "").slice(0, 6);
+    const request = ++loginRequestRef.current;
     setBusy(true);
-    setMessage(
-      codeDigits
-        ? "Проверяем код…"
-        : "Подключаем Apple ID…",
-    );
+    setMessage("");
+    setLoginError("");
+    setLoginWait({ kind: codeDigits ? "code" : "credentials", startedAt: Date.now() });
     try {
       const result = await command<LoginAppleResult>("login_apple", {
         input: {
@@ -825,8 +1003,15 @@ export default function Account() {
           two_factor_code: codeDigits.length >= 6 ? codeDigits : null,
         },
       });
+      if (request !== loginRequestRef.current) {
+        // Вход отменили, а Apple всё же ответил: если аккаунт добавился,
+        // просто обновляем список, форму не трогаем.
+        if (!result.needs2fa) void load();
+        return;
+      }
       await applyLoginResult(result);
     } catch (err) {
+      if (request !== loginRequestRef.current) return;
       const raw =
         err instanceof Error && err.message
           ? err.message
@@ -840,7 +1025,7 @@ export default function Account() {
         return;
       }
       const shown = formatAuthError(errorMessage(err));
-      setMessage(shown);
+      setLoginError(shown || "Не удалось войти. Попробуйте ещё раз.");
       if (codeDigits) {
         setStep("two_factor");
         if (/не подошёл|не подошел|устарел/.test(shown.toLowerCase())) {
@@ -848,7 +1033,23 @@ export default function Account() {
         }
       }
     } finally {
-      setBusy(false);
+      if (request === loginRequestRef.current) {
+        setBusy(false);
+        setLoginWait(null);
+      }
+    }
+  }
+
+  /** Перестать ждать ответ Apple. Бэкенд убивает движок входа и снимает
+   *  ожидание замка; опоздавший ответ здесь всё равно игнорируется. */
+  function cancelLogin(notify = true) {
+    logUi("отменил ожидание входа");
+    ++loginRequestRef.current;
+    void command("cancel_apple_login").catch(() => undefined);
+    setBusy(false);
+    setLoginWait(null);
+    if (notify) {
+      setLoginError(LOGIN_CANCELLED);
     }
   }
 
@@ -889,8 +1090,11 @@ export default function Account() {
     logUi("нажал «Запросить новый код»");
     if (busy) return;
     const pw = (password || passwordRef.current).trim();
+    const request = ++loginRequestRef.current;
     setBusy(true);
-    setMessage("Запрашиваем новый код…");
+    setMessage("");
+    setLoginError("");
+    setLoginWait({ kind: "resend", startedAt: Date.now() });
     setCode("");
     try {
       const result = await command<LoginAppleResult>("login_apple", {
@@ -901,21 +1105,26 @@ export default function Account() {
           resend_code: true,
         },
       });
+      if (request !== loginRequestRef.current) return;
       setMessage(
         result.message
           || "Новый код отправлен. Смотрите push на iPhone.",
       );
       setStep("two_factor");
     } catch (err) {
+      if (request !== loginRequestRef.current) return;
       const raw = errorMessage(err);
       if (isTwoFactorError(raw)) {
         setMessage("Новый код отправлен. Смотрите push на iPhone.");
         setStep("two_factor");
       } else {
-        setMessage(formatAuthError(raw) || "Не удалось запросить новый код. Подождите минуту и попробуйте снова.");
+        setLoginError(formatAuthError(raw) || "Не удалось запросить новый код. Подождите минуту и попробуйте снова.");
       }
     } finally {
-      setBusy(false);
+      if (request === loginRequestRef.current) {
+        setBusy(false);
+        setLoginWait(null);
+      }
     }
   }
 
@@ -1036,6 +1245,19 @@ export default function Account() {
   const catalogUnavailable = !!activeAccount && !sessionOk && (historyPasswordSaved || !!catalogErrorText);
   const canReuseSavedPassword = !!activeEmail && email.trim() === activeEmail && historyPasswordSaved;
 
+  const loginStatus = loginWait ? (
+    <LoginProgress kind={loginWait.kind} startedAt={loginWait.startedAt} onCancel={() => cancelLogin()} />
+  ) : loginError === LOGIN_CANCELLED ? (
+    <p role="status" className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 text-xs leading-5 text-slate-400">
+      {loginError}
+    </p>
+  ) : loginError ? (
+    <p role="alert" className="flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.06] p-3 text-xs leading-5 text-rose-200">
+      <AlertTriangle size={15} className="mt-0.5 shrink-0 text-rose-300" />
+      <span className="min-w-0 whitespace-pre-wrap">{loginError}</span>
+    </p>
+  ) : null;
+
   const loginForm = (
     <>
       {(step === "credentials" || (tourDemo && !tourTwoFactor)) && (
@@ -1048,7 +1270,7 @@ export default function Account() {
               autoComplete="username"
               value={tourDemo ? tourEmail : email}
               readOnly={tourDemo}
-              onChange={e => setEmail(e.target.value)}
+              onChange={e => { setEmail(e.target.value); setLoginError(""); }}
               placeholder="name@icloud.com"
               required={!tourDemo}
             />
@@ -1062,7 +1284,7 @@ export default function Account() {
                 autoComplete="current-password"
                 value={tourDemo ? tourPassword : password}
                 readOnly={tourDemo}
-                onChange={e => setPassword(e.target.value)}
+                onChange={e => { setPassword(e.target.value); setLoginError(""); }}
                 required={!canReuseSavedPassword && !tourDemo}
               />
               <button
@@ -1084,6 +1306,7 @@ export default function Account() {
             {busy ? <LoaderCircle className="animate-spin" size={16} /> : <KeyRound size={16} />}
             {busy ? "Подключаем…" : hasAccounts ? "Добавить аккаунт" : "Войти в Apple ID"}
           </button>
+          {!tourDemo && loginStatus}
         </form>
       )}
 
@@ -1122,6 +1345,7 @@ export default function Account() {
               Подтвердить
             </button>
           </div>
+          {!tourDemo && loginStatus}
         </form>
       )}
     </>
@@ -1331,6 +1555,45 @@ export default function Account() {
       )}
 
       {                                }
+      {/* Обучение: как выбрать Apple ID, когда их несколько. Демо-строки,
+          настоящие аккаунты не трогаем (клики перехватывает оверлей). */}
+      {tourDemo && (
+        <section data-tour="account-switch" className="panel mt-5 p-6" aria-hidden>
+          <div className="mb-3 text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Несколько Apple ID
+          </div>
+          <div className="space-y-2">
+            {[
+              { email: TOUR_EMAIL, active: true },
+              { email: "family@icloud.com", active: false },
+            ].map(account => (
+              <div
+                key={account.email}
+                className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-black/15 px-3.5 py-3"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <UserRound size={16} className={account.active ? "text-emerald-300" : "text-slate-500"} />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-slate-200">{account.email}</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {account.active ? "Активный — установки и история идут с него" : "Сохранён, вход без пароля"}
+                    </div>
+                  </div>
+                </div>
+                {account.active ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    <CheckCircle2 size={11} />
+                    Активный
+                  </span>
+                ) : (
+                  <span className="btn-secondary shrink-0 px-2.5 py-1.5 text-[11px]">Сделать активным</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {(hasAccountProfile || tourDemo) && (
         <section data-tour="account-country" className="panel mt-5 overflow-hidden p-0">
           <div className="border-b border-violet-400/10 bg-gradient-to-br from-violet-500/[0.14] via-violet-500/[0.04] to-transparent px-6 py-5">
@@ -1759,13 +2022,43 @@ export default function Account() {
         )}
 
         {!historyNeeds2fa && shownHistoryLoaded && shownHistory.length === 0 && !historyError && hasAccountProfile && (
-          <p className="mt-5 rounded-xl border border-white/[0.06] bg-black/10 px-4 py-3 text-xs text-slate-500">
-            Покупок не найдено для {activeEmail}
-          </p>
+          <div className="mt-5 rounded-xl border border-white/[0.06] bg-black/10 px-4 py-4 text-xs text-slate-500">
+            <p>Покупок не найдено для {activeEmail}. Найдите приложение в Каталоге и получите его на этот Apple ID — оно появится здесь.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" className="btn-primary px-3 py-2 text-xs" onClick={() => navigate("/")}>
+                Открыть Каталог
+              </button>
+              <button
+                type="button"
+                className="btn-secondary px-3 py-2 text-xs"
+                disabled={historyLoading}
+                onClick={() => void loadPurchaseHistory(undefined, { forceRefresh: true })}
+              >
+                Проверить снова
+              </button>
+            </div>
+          </div>
         )}
 
         {!historyNeeds2fa && historyLoaded && historyItems.length > 0 && (
           <div className="mt-5 space-y-2">
+            {historyFromCache && historyFetchedAt && !tourDemo && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs text-amber-200/90">
+                <Clock size={14} className="shrink-0" />
+                <span className="min-w-0 flex-1">
+                  История от {formatHistoryAge(historyFetchedAt)}. Может быть устаревшей.
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary shrink-0 px-3 py-1.5 text-xs"
+                  disabled={historyLoading || historyLoadingMore || historyLoadingAll || busy || !canLoadHistory}
+                  onClick={() => void loadPurchaseHistory(undefined, { forceRefresh: true })}
+                >
+                  {historyLoading ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                  Обновить
+                </button>
+              </div>
+            )}
             <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-slate-600">
               <span>{purchaseRows.length} из {shownHistory.length}</span>
               {activeEmail && <span className="truncate">{activeEmail}</span>}
@@ -1822,93 +2115,40 @@ export default function Account() {
               </div>
             )}
             {purchaseRows.length === 0 ? (
-              <p className="rounded-xl border border-white/[0.06] bg-black/10 px-4 py-3 text-xs text-slate-500">
-                Ничего не найдено
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-black/10 px-4 py-3 text-xs text-slate-500">
+                <span>Ничего не найдено</span>
+                {historySearch && (
+                  <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => setHistorySearch("")}>
+                    Сбросить поиск
+                  </button>
+                )}
+              </div>
             ) : (
-              purchaseRows.map(item => {
-                const rowKey = item.adamId;
-                const selected = selectedHistorySet.has(rowKey);
-                const installBusy = historyActionId === `${rowKey}:install`;
-                const exportBusy = historyActionId === `${rowKey}:export`;
-                const rowBusy = !!historyActionId || !!historyBatchBusy;
-                const icon = cacheBustUrl(item.artwork, iconStamp);
-                return (
-                  <div
-                    key={rowKey}
-                    className={`flex flex-wrap items-center gap-3 rounded-xl border p-3 sm:flex-nowrap ${
-                      selected
-                        ? "border-brand-400/35 bg-brand-400/[0.08]"
-                        : "border-white/[0.06] bg-black/10"
-                    }`}
-                  >
-                    <Checkbox
-                      checked={selected}
-                      onChange={() => toggleHistorySelected(rowKey)}
-                      disabled={busy || historyLoading || rowBusy}
-                      aria-label={`Выбрать ${item.name}`}
+              <>
+                {historyList.visible.map(item => {
+                  const rowKey = item.adamId;
+                  return (
+                    <PurchaseHistoryRow
+                      key={rowKey}
+                      item={item}
+                      icon={cacheBustUrl(item.artwork, iconStamp)}
+                      selected={selectedHistorySet.has(rowKey)}
+                      installBusy={historyActionId === `${rowKey}:install`}
+                      exportBusy={historyActionId === `${rowKey}:export`}
+                      checkboxDisabled={busy || historyLoading || !!historyActionId || !!historyBatchBusy}
+                      actionsDisabled={
+                        busy || historyLoading || historyLoadingMore || !!historyActionId || !!historyBatchBusy
+                      }
+                      onToggle={toggleHistorySelectedStable}
+                      onInstall={queueInstallFromHistoryStable}
+                      onExport={queueExportFromHistoryStable}
                     />
-                    <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-white/5">
-                      {icon ? (
-                        <img
-                          src={icon}
-                          alt=""
-                          className="h-full w-full object-cover"
-                          loading="lazy"
-                          draggable={false}
-                        />
-                      ) : (
-                        <div className="grid h-full w-full place-items-center text-slate-600">
-                          <Smartphone size={20} />
-                        </div>
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-slate-100">{item.name}</div>
-                      <div className="mt-0.5 truncate text-[11px] text-slate-500">
-                        {[
-                          item.artist,
-                          item.bundleId
-                            && !item.bundleId.startsWith("app.store.")
-                            ? item.bundleId
-                            : "",
-                          item.date ? item.date.slice(0, 10) : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </div>
-                    </div>
-                    <div className="flex w-full shrink-0 flex-wrap gap-2 sm:w-auto sm:flex-nowrap">
-                      <button
-                        type="button"
-                        className="btn-primary flex-1 px-3 py-2 text-[11px] sm:flex-none"
-                        disabled={busy || historyLoading || historyLoadingMore || rowBusy}
-                        onClick={() => void queueInstallFromHistory(item)}
-                      >
-                        {installBusy ? (
-                          <LoaderCircle size={14} className="animate-spin" />
-                        ) : (
-                          <Smartphone size={14} />
-                        )}
-                        На iPhone
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-secondary flex-1 px-3 py-2 text-[11px] sm:flex-none"
-                        disabled={busy || historyLoading || historyLoadingMore || rowBusy}
-                        onClick={() => void queueExportFromHistory(item)}
-                      >
-                        {exportBusy ? (
-                          <LoaderCircle size={14} className="animate-spin" />
-                        ) : (
-                          <Download size={14} />
-                        )}
-                        Скачать
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+                {historyList.remaining > 0 && (
+                  <div ref={historyList.sentinelRef} className="h-px" aria-hidden />
+                )}
+              </>
             )}
             {historyHasMore && (
               <button

@@ -1,0 +1,247 @@
+name: Build ipatool-cpp (engine v5)
+
+# Собирает движок v5 из вендорных исходников third_party/ipatool-cpp/upstream
+# (Sorvigolova/ipatool, тег в SIGNUM-VENDOR.md) с патчами Signum из
+# third_party/ipatool-cpp/patches. Рецепт по платформам повторяет upstream
+# .github/workflows/release.yml: статическая сборка, на *nix mbedTLS/curl/unicorn
+# собираются из исходников, на Windows — MSVC + vcpkg (static) с overlay mbedtls.
+#
+# Linux, macOS и Android собираются тем же scripts/build-ipatool-cpp.sh, что и
+# локально. Результат — артефакты Actions (в релиз не публикуется): разложить по
+# apple-tools/<платформа>/v5/ и обновить sha256 в SOURCE.json. Android-сборка
+# (патч 0007, NDK) кладётся в приложение как
+# android/app/src/main/jniLibs/<ABI>/libipatool.so — см. android/ENGINE.md.
+
+"on":
+  workflow_dispatch:
+  push:
+    paths:
+      - "third_party/ipatool-cpp/**"
+      # Правка документации (SIGNUM-VENDOR.md) движок не меняет.
+      - "!third_party/ipatool-cpp/**/*.md"
+      - "scripts/build-ipatool-cpp.sh"
+      - ".github/workflows/build-ipatool-cpp.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Не ubuntu-latest: там уже 26.04 (glibc 2.43), и бинарь требовал
+          # GLIBC_2.43 (sqrtf, __memset_explicit_chk) — на Ubuntu 22.04/24.04,
+          # Debian 12/13 движок не запускался вовсе. glibc линкуется динамически,
+          # поэтому собираем на самом старом образе; проверка ниже.
+          - name: linux-amd64
+            os: ubuntu-22.04
+            arch: ""
+          - name: macOS-arm64
+            os: macos-15            # Apple Silicon
+            arch: arm64
+          - name: macOS-amd64
+            os: macos-15-intel      # последний Intel-образ
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # libcurl4-openssl-dev нужен только find_package(CURL); статический
+          # бинарь линкуется с curl, собранным из исходников.
+          sudo apt-get install -y build-essential cmake pkg-config python3 \
+            libcurl4-openssl-dev libminizip-dev zlib1g-dev libbz2-dev
+
+      - name: Build (static)
+        run: |
+          ARCH_OPT=()
+          if [ -n "${{ matrix.arch }}" ]; then ARCH_OPT=(--arch "${{ matrix.arch }}"); fi
+          ./scripts/build-ipatool-cpp.sh --static "${ARCH_OPT[@]}" --out dist
+
+      - name: Check glibc baseline (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # Самая новая версия символов glibc, которую требует бинарь.
+          need=$(objdump -T dist/ipatool-cpp-* | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "requires glibc >= $need"
+          if [ "$(printf '%s\n' "$need" 2.35 | sort -V | tail -1)" != 2.35 ]; then
+            echo "::error::бинарь требует glibc $need (> 2.35) — не запустится на Ubuntu 22.04/24.04, Debian 12"
+            exit 1
+          fi
+
+      - name: Checksums
+        run: |
+          cd dist
+          if command -v sha256sum >/dev/null; then sha256sum * | tee SHA256SUMS
+          else shasum -a 256 * | tee SHA256SUMS; fi
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ipatool-cpp-signum-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Нативный arm64-раннер (патч 0008 убрал x86_64-пути из статической сборки).
+  # Такие раннеры бесплатны только для публичных репозиториев — в приватном
+  # задание пропускается, а не висит в очереди без раннера.
+  linux-arm64:
+    name: linux-arm64
+    runs-on: ubuntu-22.04-arm   # старый glibc, как у linux-amd64
+    if: ${{ !github.event.repository.private }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config python3 \
+            libcurl4-openssl-dev libminizip-dev zlib1g-dev libbz2-dev
+
+      - name: Build (static)
+        run: ./scripts/build-ipatool-cpp.sh --static --out dist
+
+      - name: Check glibc baseline
+        run: |
+          need=$(objdump -T dist/ipatool-cpp-* | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "requires glibc >= $need"
+          if [ "$(printf '%s\n' "$need" 2.35 | sort -V | tail -1)" != 2.35 ]; then
+            echo "::error::бинарь требует glibc $need (> 2.35)"
+            exit 1
+          fi
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ipatool-cpp-signum-linux-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  android:
+    name: android-${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # arm64-v8a идёт в APK; x86_64 — для эмуляторов и проверки, в APK не
+        # кладётся (папка x86_64 в jniLibs сменила бы основную ABI приложения
+        # на эмуляторе, и libsapsigner.so, который есть только под arm64, пропал бы).
+        abi: [arm64-v8a, x86_64]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build python3
+
+      - name: Build (NDK, static deps)
+        run: |
+          # На образах GitHub NDK уже установлен; r27+ (16 КБ страницы).
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $NDK"
+          ./scripts/build-ipatool-cpp.sh --android "${{ matrix.abi }}" --ndk "$NDK" --out dist
+
+      - name: Inspect
+        run: |
+          f="$(ls dist/ipatool-cpp-*-signum-android-*)"
+          file "$f"
+          ls -l "$f"
+          # llvm-readelf в NDK — симлинк на llvm-readobj: `find -type f` его не
+          # находит (run 47651753707 упал именно здесь, сама сборка прошла).
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" -d "$f" | grep NEEDED | tee needed.txt
+          "$READELF" -l "$f" | grep -E 'LOAD|interpreter'
+          # libc++ должен быть вшит статически: libc++_shared.so в APK нет.
+          if grep -vE '\[(libz|libdl|libm|libc)\.so\]' needed.txt | grep -q .; then
+            echo "::error::лишние динамические зависимости"; exit 1
+          fi
+          "$READELF" -l "$f" | grep -q '/system/bin/linker64' || {
+            echo "::error::нет интерпретатора /system/bin/linker64"; exit 1; }
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ipatool-cpp-signum-android-${{ matrix.abi }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: windows-amd64
+    runs-on: windows-2022     # VS 2022; windows-latest уже на VS 2026
+    env:
+      VCPKG_DEFAULT_TRIPLET: x64-windows-static
+      VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Enable vcpkg GitHub Actions cache backend
+        uses: actions/github-script@v8
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Prepare patched sources
+        shell: pwsh
+        run: |
+          $src = "$env:RUNNER_TEMP\ipatool-src"
+          New-Item -ItemType Directory -Force $src | Out-Null
+          Copy-Item -Recurse -Force "third_party\ipatool-cpp\upstream\*" $src
+          Get-ChildItem "third_party\ipatool-cpp\patches\*.patch" | Sort-Object Name | ForEach-Object {
+            Write-Host "==> patch $($_.Name)"
+            # Вне репозитория Signum: пути в патчах считаются от $src.
+            Push-Location $src
+            git -c core.autocrlf=false apply --whitespace=nowarn $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "patch failed: $($_.Name)" }
+            Pop-Location
+          }
+          "IPATOOL_SRC=$src" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Install dependencies (vcpkg)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
+            curl nlohmann-json minizip mbedtls unicorn --triplet x64-windows-static `
+            --overlay-ports="$env:IPATOOL_SRC\vcpkg-overlays"
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S "$env:IPATOOL_SRC" -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DSTATIC_BUILD=ON -DVCPKG_TARGET_TRIPLET=x64-windows-static
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path "$env:IPATOOL_SRC\CMakeLists.txt" -Pattern 'project\(ipatool VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $name = "ipatool-cpp-$ver-signum-windows-amd64.exe"
+          Copy-Item build\Release\ipatool.exe "dist\$name"
+          $h = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+          "$h  $name" | Tee-Object -FilePath dist\SHA256SUMS
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ipatool-cpp-signum-windows-amd64
+          path: dist/*
+          if-no-files-found: error

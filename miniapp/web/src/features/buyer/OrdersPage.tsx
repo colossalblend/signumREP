@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { api } from "../../api";
 import type { Order } from "../../api/types";

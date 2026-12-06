@@ -1,13 +1,17 @@
 import { listen } from "@tauri-apps/api/event";
 import { open, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { ChevronRight, ClipboardCopy, Cloud, Database, FileText, FolderOpen, GraduationCap, Info, KeyRound, LoaderCircle, Monitor, Moon, PackageOpen, Play, RefreshCw, Save, Square, Sun, Trash2, Wrench, Zap } from "lucide-react";
+import { ArrowLeftRight, Palette, ChevronRight, ClipboardCopy, Cloud, Database, FileText, FolderOpen, GraduationCap, Info, KeyRound, LoaderCircle, Monitor, Moon, PackageOpen, Play, RefreshCw, Save, Square, Sun, Trash2, Wrench, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate } from "react-router-dom";
+import BonjourNotice from "../components/BonjourNotice";
 import PageHeader from "../components/PageHeader";
+import SettingsTransfer from "../components/SettingsTransfer";
 import ToggleSwitch from "../components/ToggleSwitch";
-import { applyAppearance } from "../lib/appearance";
+import { AccentChoice, DesignChoice } from "../components/Personalization";
+import { applyAppearance, resolveDesign } from "../lib/appearance";
 import { command, errorMessage, setDetailedErrors } from "../lib/tauri";
-import { resetOnboarding } from "../lib/tourStore";
+import { requestTourStart, savedTourStep, useTourDemo } from "../lib/tourStore";
+import { STEPS as TOUR_STEPS } from "../components/tour/steps";
 import type { AppSettings, AppVersionInfo, CachedIpa, IcloudEnsureResult, IcloudSetupProgress, IpatoolEngine, IpatoolKeychainMode, OtaUpdateInfo } from "../types";
 
 function isWindowsClient(): boolean {
@@ -22,6 +26,8 @@ const empty: AppSettings = {
   downloads_dir: "",
   exports_dir: "",
   theme: "dark",
+  design: "default",
+  accent: "",
   auto_update: true,
   auto_purchase_new_apps: false,
   auto_resign_before_expiry: false,
@@ -91,6 +97,8 @@ function settingsSnapshot(s: AppSettings): string {
     downloads_dir: s.downloads_dir,
     exports_dir: s.exports_dir,
     theme: s.theme,
+    design: resolveDesign(s.design),
+    accent: s.accent ?? "",
     auto_update: s.auto_update,
     auto_purchase_new_apps: !!s.auto_purchase_new_apps,
     auto_resign_before_expiry: !!s.auto_resign_before_expiry,
@@ -120,6 +128,9 @@ function settingsSnapshot(s: AppSettings): string {
 
 export default function Settings() {
   const navigate = useNavigate();
+  // Перечитываем сохранённый шаг, когда обучение закрывается.
+  const tourRunning = useTourDemo();
+  const tourResumeStep = useMemo(() => (tourRunning ? 0 : savedTourStep()), [tourRunning]);
   const [settings, setSettings] = useState<AppSettings>(empty);
   const [savedSettings, setSavedSettings] = useState<AppSettings | null>(null);
   const [busy, setBusy] = useState(true);
@@ -153,6 +164,23 @@ export default function Settings() {
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
 
+  // Тема, дизайн и акцент видны сразу, до сохранения; если уйти без
+  // сохранения, возвращается сохранённое оформление.
+  const savedAppearanceRef = useRef<AppSettings | null>(null);
+  savedAppearanceRef.current = savedSettings;
+  const appearanceKey = JSON.stringify([
+    settings.theme, settings.design, settings.accent, settings.lite_design, settings.lite_static_loaders,
+    settings.lite_reduce_motion, settings.lite_simple_scrolling, settings.lite_disable_blur,
+    settings.lite_disable_shadows, settings.lite_flat_backgrounds,
+  ]);
+  useEffect(() => {
+    if (savedSettings) applyAppearance(settings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appearanceKey, savedSettings]);
+  useEffect(() => () => {
+    if (savedAppearanceRef.current) applyAppearance(savedAppearanceRef.current);
+  }, []);
+
   function handleVersionClick() {
     if (devMenuUnlocked) return;
     devMenuClicks.current += 1;
@@ -184,9 +212,11 @@ export default function Settings() {
   useEffect(() => {
     Promise.all([
       command<AppSettings>("get_settings"),
-      command<number>("get_cache_size"),
-      command<CachedIpa[]>("list_cached_ipas"),
-      command<AppVersionInfo>("get_app_version_info"),
+      // Второстепенные данные не должны ронять весь экран: при сбое одного
+      // вызова раньше не показывались и сами настройки.
+      command<number>("get_cache_size").catch(() => null),
+      command<CachedIpa[]>("list_cached_ipas").catch(() => [] as CachedIpa[]),
+      command<AppVersionInfo>("get_app_version_info").catch(() => null),
       command<{ active: boolean; hasLog: boolean }>("get_diag_status").catch(() => ({ active: false, hasLog: false })),
     ])
       .then(async ([s, bytes, ipas, versionInfo, diag]) => {
@@ -199,9 +229,9 @@ export default function Settings() {
         setSavedSettings(next);
         setDetailedErrors(s.detailed_errors);
         applyAppearance(s);
-        setCache(formatBytes(bytes));
+        if (bytes !== null) setCache(formatBytes(bytes));
         setCachedIpas(ipas);
-        setAppVersion(versionInfo);
+        if (versionInfo) setAppVersion(versionInfo);
         setDiagActive(!!diag.active);
         setDiagHasLog(!!diag.hasLog);
         await loadRandomPassphrase(mode);
@@ -442,17 +472,18 @@ export default function Settings() {
             на iPhone. Ничего менять не придётся — просто пройдём по шагам.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-secondary shrink-0"
-          onClick={() => {
-            resetOnboarding();
-            window.location.reload();
-          }}
-        >
-          <GraduationCap size={15} />
-          Пройти заново
-        </button>
+        <div className="flex shrink-0 flex-wrap gap-2">
+          {tourResumeStep > 0 && tourResumeStep < TOUR_STEPS.length && (
+            <button type="button" className="btn-primary" onClick={() => requestTourStart(tourResumeStep)}>
+              <Play size={15} />
+              Продолжить с шага {tourResumeStep + 1}
+            </button>
+          )}
+          <button type="button" className="btn-secondary" onClick={() => requestTourStart(0)}>
+            <GraduationCap size={15} />
+            {tourResumeStep > 0 ? "Сначала" : "Пройти заново"}
+          </button>
+        </div>
       </section>
 
       <section className="panel mt-5 p-6">
@@ -501,7 +532,7 @@ export default function Settings() {
           </div>
         </div>
 
-        <div className="mt-5 border-t border-white/[0.06] pt-5">
+        <div data-tour="settings-proxy" className="mt-5 border-t border-white/[0.06] pt-5">
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="text-xs font-semibold text-slate-200">Прокси для Apple</div>
@@ -644,6 +675,23 @@ export default function Settings() {
             />
           </label>
         )}
+      </section>
+
+      <section className="panel mt-5 p-6" data-section="personalization">
+        <SectionTitle icon={<Palette />} title="Дизайн и цвет" />
+        <p className="mt-3 text-xs leading-5 text-slate-500">
+          Видно сразу. Чтобы оставить — сохраните настройки.
+        </p>
+        <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+          <DesignChoice
+            value={resolveDesign(settings.design)}
+            onChange={design => setSettings(s => ({ ...s, design }))}
+          />
+          <AccentChoice
+            value={settings.accent ?? ""}
+            onChange={accent => setSettings(s => ({ ...s, accent }))}
+          />
+        </div>
       </section>
 
       <div className="mt-5 grid gap-5 md:grid-cols-2">
@@ -860,8 +908,18 @@ export default function Settings() {
               </div>
             </div>
           )}
+          {isWindowsClient() && <BonjourNotice />}
         </section>
       </div>
+
+      <section className="panel mt-5 p-6">
+        <SectionTitle icon={<ArrowLeftRight />} title="Перенос на другой компьютер" />
+        <p className="mt-3 text-xs leading-5 text-slate-500">
+          Сохраните все Apple ID с их входами, ключ входа и настройки в один зашифрованный файл,
+          а на новом компьютере откройте его — входить заново и вводить коды не придётся.
+        </p>
+        <SettingsTransfer disabled={busy} />
+      </section>
 
       <section className="panel mt-5 p-6">
         <SectionTitle icon={<FileText />} title="Запись для поддержки" />

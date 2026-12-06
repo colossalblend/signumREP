@@ -205,7 +205,9 @@ pub fn parse_ipa_metadata(ipa_path: &Path) -> Result<IpaMetadata, String> {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("Не удалось прочитать IPA: {e}"))?;
-        let name = entry.name().replace('\\', "/");
+        // zip 9: name() — Result (имя может быть не в UTF-8); такие записи не наши.
+        let Ok(name) = entry.name() else { continue };
+        let name = name.replace('\\', "/");
         if name.starts_with("Payload/")
             && name.ends_with(".app/Info.plist")
             && name.matches('/').count() == 2
@@ -437,14 +439,14 @@ fn custom_cert_keyring_entry(name: &str) -> Result<keyring::Entry, String> {
         .map_err(|e| e.to_string())
 }
 
-fn get_custom_cert_password(name: &str) -> Option<String> {
+pub(crate) fn get_custom_cert_password(name: &str) -> Option<String> {
     custom_cert_keyring_entry(name)
         .ok()
         .and_then(|entry| entry.get_password().ok())
         .filter(|value| !value.trim().is_empty())
 }
 
-fn set_custom_cert_password(name: &str, password: &str) -> Result<(), String> {
+pub(crate) fn set_custom_cert_password(name: &str, password: &str) -> Result<(), String> {
     custom_cert_keyring_entry(name)?
         .set_password(password)
         .map_err(|e| format!("Не удалось сохранить пароль сертификата: {e}"))
@@ -1270,6 +1272,10 @@ pub async fn sign_ipa_with_custom_cert(
     })
 }
 
+/// Подпись большого IPA с -z 9 идёт минуты, но не дольше этого: дальше zsign
+/// считаем зависшим, иначе диалог подписи висел бы вечно.
+const ZSIGN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
 enum ZsignError {
     /// zsign говорит про пароль / pkcs12.
     Credentials(String),
@@ -1308,23 +1314,22 @@ async fn run_zsign(
     let exe = zsign.to_path_buf();
     let output = tokio::task::spawn_blocking(move || {
         let mut command = std::process::Command::new(&exe);
-        command
-            .args(&args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        // Signing runs behind the progress dialog; without this zsign opens its
-        // own console window over the app for the whole run.
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        command.output()
+        command.args(&args);
+        // output_with_timeout сам ставит CREATE_NO_WINDOW (без него zsign
+        // открывал консоль поверх приложения) и убивает зависший zsign.
+        crate::child_guard::output_with_timeout(&mut command, None, ZSIGN_TIMEOUT)
     })
     .await
     .map_err(|e| ZsignError::Other(format!("Не удалось запустить zsign: {e}")))?
-    .map_err(|e| ZsignError::Other(format!("Не удалось запустить zsign: {e}")))?;
+    .map_err(|e| match e {
+        crate::child_guard::WaitError::TimedOut => ZsignError::Other(format!(
+            "zsign не закончил подпись за {} мин и был остановлен. Повторите попытку.",
+            ZSIGN_TIMEOUT.as_secs() / 60
+        )),
+        crate::child_guard::WaitError::Spawn(e) | crate::child_guard::WaitError::Io(e) => {
+            ZsignError::Other(format!("Не удалось запустить zsign: {e}"))
+        }
+    })?;
 
     if output.status.success() && output_ipa.is_file() {
         return Ok(());
@@ -1469,8 +1474,7 @@ fn prepare_app_dir_with_options(
         let file = fs::File::open(ipa_path).map_err(|e| e.to_string())?;
         let mut archive =
             ZipArchive::new(file).map_err(|e| format!("Не удалось прочитать IPA: {e}"))?;
-        archive
-            .extract(&root)
+        extract_ipa_safely(&mut archive, &root)
             .map_err(|e| format!("Не удалось распаковать IPA: {e}"))?;
     }
 
@@ -1644,6 +1648,138 @@ fn rebase_one_plist(path: &Path, old: &str, new: &str) -> Result<(), String> {
             .map_err(|e| format!("Не удалось записать {}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// Цель символьной ссылки из IPA, если она остаётся внутри распакованной папки.
+///
+/// `link_rel` — путь самой ссылки относительно корня распаковки, `target` —
+/// то, на что она указывает. Абсолютные цели и выход выше корня через `..`
+/// отвергаются: чужой IPA не должен писать и читать за пределами своей папки.
+fn symlink_target_inside_root(link_rel: &Path, target: &str) -> bool {
+    use std::path::Component;
+    let target_path = Path::new(target);
+    if target.is_empty() || target_path.is_absolute() || target.contains('\0') {
+        return false;
+    }
+    let mut depth: usize = 0;
+    let base = link_rel.parent().unwrap_or_else(|| Path::new(""));
+    for component in base.components().chain(target_path.components()) {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
+/// Распаковка IPA без `ZipArchive::extract`.
+///
+/// В zip 8.x у `extract` известные уязвимости (RUSTSEC, исправлены только в
+/// 9.x): символьная ссылка из архива может указывать за пределы папки, а
+/// файлы сохраняют SUID/SGID-биты. IPA приходит от человека или из сети, так
+/// что распаковываем сами: путь каждого элемента обязан лежать внутри корня,
+/// ссылки — только на соседей внутри корня, права — без особых битов.
+fn extract_ipa_safely<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    root: &Path,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    let mut modes: Vec<(PathBuf, u32)> = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else {
+            return Err(format!(
+                "недопустимый путь в архиве: {}",
+                String::from_utf8_lossy(entry.name_raw())
+            ));
+        };
+        let out = root.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        // Папка-родитель не должна оказаться ссылкой, уводящей из корня.
+        if let (Ok(real_root), Some(parent)) = (fs::canonicalize(root), out.parent()) {
+            if let Ok(real_parent) = fs::canonicalize(parent) {
+                if !real_parent.starts_with(&real_root) {
+                    return Err(format!(
+                        "путь в архиве выходит за пределы папки: {}",
+                        rel.display()
+                    ));
+                }
+            }
+        }
+        if entry.is_symlink() {
+            let mut target = String::new();
+            entry
+                .read_to_string(&mut target)
+                .map_err(|e| e.to_string())?;
+            if !symlink_target_inside_root(&rel, &target) {
+                return Err(format!(
+                    "ссылка в архиве указывает за пределы папки: {}",
+                    rel.display()
+                ));
+            }
+            let _ = fs::remove_file(&out);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &out).map_err(|e| e.to_string())?;
+            // На Windows создание ссылок требует прав; в iOS-приложениях они
+            // встречаются редко, поэтому, как и раньше при отказе, пропускаем.
+            #[cfg(windows)]
+            {
+                let _ = std::os::windows::fs::symlink_file(&target, &out);
+            }
+            continue;
+        }
+        let mut file = fs::File::create(&out).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut file).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            modes.push((out, mode & 0o777));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, mode) in modes {
+            // Владелец всегда может читать и писать: иначе подпись не
+            // перезапишет файл.
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o600));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod extract_ipa_safely_tests {
+    use super::symlink_target_inside_root;
+    use std::path::Path;
+
+    #[test]
+    fn symlink_inside_bundle_is_allowed() {
+        let link = Path::new("Payload/App.app/Frameworks/A.framework/A");
+        assert!(symlink_target_inside_root(link, "Versions/Current/A"));
+        assert!(symlink_target_inside_root(link, "../B.framework/B"));
+    }
+
+    #[test]
+    fn symlink_escaping_root_is_rejected() {
+        let link = Path::new("Payload/App.app/evil");
+        assert!(!symlink_target_inside_root(link, "../../../etc/passwd"));
+        assert!(!symlink_target_inside_root(link, "/etc/passwd"));
+        assert!(!symlink_target_inside_root(link, ""));
+        assert!(!symlink_target_inside_root(Path::new("top"), ".."));
+    }
 }
 
 fn find_app_bundle(payload: &Path) -> Result<PathBuf, String> {
@@ -2036,13 +2172,17 @@ pub fn repack_ipa(path: &Path) -> Result<(), String> {
 
         let mut order: Vec<usize> = (0..zin.len()).collect();
         order.sort_by_key(|&i| {
-            let name = zin.name_for_index(i).unwrap_or("").to_string();
+            let name = zin
+                .name_for_index(i)
+                .and_then(Result::ok)
+                .map(|n| n.into_owned())
+                .unwrap_or_default();
             (name != "iTunesMetadata.plist", name)
         });
 
         for i in order {
             let mut entry = zin.by_index(i).map_err(|e| e.to_string())?;
-            let name = entry.name().to_string();
+            let name = entry.name().map_err(|e| e.to_string())?.into_owned();
             if entry.is_dir() || name.starts_with("META-INF/") {
                 continue;
             }
@@ -2088,8 +2228,8 @@ mod repack_tests {
         repack_ipa(&path).unwrap();
 
         let mut out = ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
-        let names: Vec<String> = out.file_names().map(str::to_string).collect();
-        assert_eq!(out.by_index(0).unwrap().name(), "iTunesMetadata.plist");
+        let names: Vec<String> = out.file_names().map(|n| n.unwrap().into_owned()).collect();
+        assert_eq!(out.by_index(0).unwrap().name().unwrap(), "iTunesMetadata.plist");
         assert!(!names.iter().any(|n| n.starts_with("META-INF")));
 
         assert!(names.iter().any(|n| n.ends_with(".sinf")));

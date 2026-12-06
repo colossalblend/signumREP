@@ -22,7 +22,7 @@ import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +54,7 @@ import pw.appbank.signum.ui.components.SelectField
 import pw.appbank.signum.ui.components.SettingsTextField
 import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.ToggleRow
+import pw.appbank.signum.ui.theme.dynamicColorAvailable
 import pw.appbank.signum.ui.theme.signumColors
 
 /** Сколько нажатий на версию открывают меню разработчика — как на ПК. */
@@ -65,7 +66,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     onReplayOnboarding: () -> Unit,
 ) {
-    val full by vm.state.collectAsState()
+    val full by vm.state.collectAsStateWithLifecycle()
     val s = full.settings
     val c = signumColors
     LaunchedEffect(Unit) {
@@ -123,6 +124,16 @@ fun SettingsScreen(
                 onSelect = { vm.saveSettings(s.copy(theme = it)) },
             )
             Spacer(Modifier.height(6.dp))
+            // Material You есть только с Android 12; на старых системах
+            // переключатель не показываем — там всегда фирменные цвета.
+            if (dynamicColorAvailable) {
+                ToggleRow(
+                    "Цвета обоев",
+                    s.dynamicColor,
+                    hint = "Material You: акцент и фон подстраиваются под обои телефона. Выключено — фирменные цвета Signum.",
+                ) { vm.saveSettings(s.copy(dynamicColor = it)) }
+                RowDivider()
+            }
             ToggleRow(
                 "Упрощённое оформление",
                 s.liteDesign,
@@ -183,6 +194,36 @@ fun SettingsScreen(
                 options = listOf("auto" to "Авто", "v6" to "V6"),
                 selected = s.ipatoolEngine,
                 onSelect = { vm.saveSettings(s.copy(ipatoolEngine = it)) },
+            )
+            Spacer(Modifier.height(10.dp))
+            RowDivider()
+            Spacer(Modifier.height(8.dp))
+            Text("Движок", color = c.text, fontSize = 14.sp)
+            Spacer(Modifier.height(4.dp))
+            // Файл движка есть не в каждой сборке (его кладёт CI, в git его нет):
+            // без него «нативный» всё равно работал бы на Kotlin.
+            val nativeAvailable = remember { vm.engine.native.available() }
+            Text(
+                when {
+                    !nativeAvailable ->
+                        "В этой сборке нет нативного движка — всё работает на Kotlin-клиенте."
+                    s.storeEngine == "native" ->
+                        "ipatool-cpp (как на компьютере): вход, версии и загрузка идут через него. " +
+                            "Если он не справится, Signum сам повторит на Kotlin. Экспериментально — " +
+                            "после смены движка войдите в Apple ID заново."
+                    else ->
+                        "Kotlin — встроенный клиент Signum, проверен на телефонах. " +
+                            "ipatool (нативный) — тот же движок, что на компьютере, экспериментально."
+                },
+                color = c.muted,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            SegmentedControl(
+                options = listOf("kotlin" to "Kotlin", "native" to "ipatool (нативный)"),
+                selected = if (nativeAvailable) s.storeEngine else "kotlin",
+                onSelect = { if (nativeAvailable) vm.saveSettings(s.copy(storeEngine = it)) },
             )
             Spacer(Modifier.height(8.dp))
             RowDivider()

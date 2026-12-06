@@ -65,7 +65,7 @@ fun TestFlightSheet(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
-                .background(c.surfaceStrong)
+                .background(c.dialog)
                 .verticalScroll(rememberScrollState())
                 .padding(18.dp),
         ) {
@@ -79,13 +79,13 @@ fun TestFlightSheet(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x1AF5B72F))
+                        .background(c.warning.copy(alpha = 0.12f))
                         .padding(10.dp),
                 ) {
                     Text(
                         "На iPhone нет TestFlight. Установите его из App Store — это бесплатное " +
                             "приложение Apple, без него приглашение не откроется.",
-                        color = Color(0xFFFCD34D),
+                        color = c.warning,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                     )

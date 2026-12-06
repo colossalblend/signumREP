@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Signum <signum@localhost>
+Date: Sun, 6 Dec 2026 10:12:29 +0000
+Subject: [PATCH 3/3] http_client: stop retrying a dead system proxy once
+ direct works
+
+---
+ http_client.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/http_client.cpp b/http_client.cpp
+index 58b442b..f3bfe26 100644
+--- a/http_client.cpp
++++ b/http_client.cpp
+@@ -81,9 +81,16 @@ static void resolve_system_proxy_once(const std::string& url) {
+     });
+ }
+ 
++// [Signum] Set once the system proxy proved unreachable while a direct
++// connection worked. From then on every handle goes direct: without this each
++// request (a sign-in is ~10 of them) first burned CONNECTTIMEOUT (15 s) on the
++// dead proxy, which made sign-in look hung. Atomic: parallel download chunks
++// read it from worker threads.
++static std::atomic<bool> g_proxyBypassed{false};
++
+ static void apply_system_proxy(CURL* curl, const std::string& url) {
+     resolve_system_proxy_once(url);
+-    if (g_proxyActive)
++    if (g_proxyActive && !g_proxyBypassed.load(std::memory_order_relaxed))
+         curl_easy_setopt(curl, CURLOPT_PROXY, g_proxy.c_str());
+ }
+ 
+@@ -112,9 +119,13 @@ static bool is_proxy_connect_error(CURLcode rc) {
+ // bytes arrive, so re-running the same handle cannot duplicate written data.
+ static CURLcode perform_with_proxy_fallback(CURL* curl) {
+     CURLcode rc = curl_easy_perform(curl);
++    // (Not gated on g_proxyBypassed: a handle configured just before another
++    // thread set it still carries the proxy and needs this fallback.)
+     if (g_proxyActive && is_proxy_connect_error(rc)) {
+         curl_easy_setopt(curl, CURLOPT_PROXY, "");  // "" forces a direct connection
+         rc = curl_easy_perform(curl);
++        if (rc == CURLE_OK)                          // direct works, proxy does not:
++            g_proxyBypassed.store(true, std::memory_order_relaxed);  // stop trying it
+     }
+     return rc;
+ }

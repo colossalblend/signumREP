@@ -13,11 +13,11 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
 const DEFAULT_STOREFRONT: &str = "143469-2,8";
@@ -325,7 +325,7 @@ pub async fn lookup_adam_id(bundle_id: &str) -> Option<String> {
         "https://itunes.apple.com/lookup?bundleId={}&entity=software&limit=1",
         urlencoding_lite(bundle)
     );
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = crate::apple_http::get_with_retry(client.get(&url)).await.ok()?;
     let status = resp.status().as_u16();
     let body = resp.text().await.ok()?;
     crate::diag_log::http("GET", &url, status, "", body.as_bytes());
@@ -402,20 +402,27 @@ fn anisette_headers(anisette: Option<&str>) -> Result<HashMap<String, String>, S
         }
     }
     let mut cmd = Command::new(path);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     if let Some(dir) = path.parent() {
         cmd.current_dir(dir);
     }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Не удалось запустить anisette: {e}"))?;
+    // Без ограничения зависший anisette навсегда держал поток запроса к Store.
+    let output = match crate::child_guard::output_with_timeout(&mut cmd, None, ANISETTE_TIMEOUT) {
+        Ok(output) => output,
+        Err(crate::child_guard::WaitError::TimedOut) => {
+            store_debug(&format!("anisette timeout {}s", ANISETTE_TIMEOUT.as_secs()));
+            return Err(format!(
+                "Компонент anisette не ответил за {} с и был остановлен. \
+                 Перезапустите Signum и повторите попытку; если не поможет — переустановите приложение.",
+                ANISETTE_TIMEOUT.as_secs()
+            ));
+        }
+        Err(crate::child_guard::WaitError::Spawn(e)) => {
+            return Err(format!("Не удалось запустить anisette: {e}"))
+        }
+        Err(crate::child_guard::WaitError::Io(e)) => {
+            return Err(format!("Не удалось получить ответ anisette: {e}"))
+        }
+    };
     if !output.status.success() && output.stdout.is_empty() {
         // The local helper crashed or refused before Apple was ever asked —
         // this is not Apple rejecting the computer, so do not say it is.
@@ -680,6 +687,12 @@ fn resolve_url(base: &str, loc: &str) -> String {
 /// Apple rejects token-carrying requests (volumeStoreDownloadProduct, …) with
 /// an empty songList / AMD-Action when `X-Apple-ActionSignature` is missing.
 /// The helper location is remembered by anisette_headers() (same tools dir).
+/// Сколько ждём ответа SAP-подписанта: подпись одного тела — доли секунды,
+/// но первый запуск после установки/антивирусной проверки бывает долгим.
+const SAP_SIGN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Сколько ждём заголовков от anisette.
+const ANISETTE_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn sap_sign_body(body: &[u8]) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     let helper = sap_helper_path().ok_or_else(|| {
@@ -703,36 +716,39 @@ fn sap_sign_body(body: &[u8]) -> Result<String, String> {
     // Без него он падал с «запуск разрешён только из Signum», и подписи версий
     // в каталоге шли медленным путём через ipatool.
     cmd.env(crate::SEALED_ASSET_KEY_ENV, crate::sealed_asset_key());
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     if let Some(dir) = Path::new(&helper).parent() {
         cmd.current_dir(dir);
     }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(error) => {
+    // Запрос пишется в stdin отдельным потоком, пока stdout/stderr читаются
+    // (иначе обе стороны встали бы на полных трубах), а зависший подписант
+    // убивается по таймауту вместе со всем деревом процессов.
+    let output = match crate::child_guard::output_with_timeout(
+        &mut cmd,
+        Some(body.to_vec()),
+        SAP_SIGN_TIMEOUT,
+    ) {
+        Ok(output) => output,
+        Err(crate::child_guard::WaitError::Spawn(error)) => {
             // A bundled signer that lost its executable bit fails exactly here,
             // which is why macOS builds showed raw build numbers in the picker.
             crate::diag_log::note("app", &format!("sap signer not runnable: {helper}: {error}"));
             return Err(format!("Не удалось запустить Apple-подписант SAP: {error}"));
         }
-    };
-    {
-        use std::io::Write as _;
-        let mut stdin = child.stdin.take().ok_or_else(|| "Apple-подписант SAP не открыл входной поток.".to_string())?;
-        if stdin.write_all(body).is_err() {
-            let _ = child.kill();
-            return Err("Не удалось передать запрос Apple-подписанту SAP.".into());
+        Err(crate::child_guard::WaitError::TimedOut) => {
+            crate::diag_log::note(
+                "app",
+                &format!("sap signer timeout {}s helper={helper}", SAP_SIGN_TIMEOUT.as_secs()),
+            );
+            return Err(format!(
+                "Apple-подписант SAP не ответил за {} с и был остановлен. \
+                 Повторите попытку; если ошибка повторяется — перезапустите Signum.",
+                SAP_SIGN_TIMEOUT.as_secs()
+            ));
         }
-        // stdin dropped here → EOF for the helper.
-    }
-    let output = child.wait_with_output().map_err(|error| format!("Не удалось получить ответ SAP-подписанта: {error}"))?;
+        Err(crate::child_guard::WaitError::Io(error)) => {
+            return Err(format!("Не удалось получить ответ SAP-подписанта: {error}"));
+        }
+    };
     if !output.status.success() || output.stdout.is_empty() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().chars().take(240).collect::<String>();
         crate::diag_log::note(
@@ -1977,6 +1993,83 @@ pub async fn download_ipa(
     save_song_ipa(&dict, dest).await
 }
 
+/// Сколько обрывов подряд без продвижения терпим при загрузке IPA.
+const IPA_RESUME_ATTEMPTS: u32 = 4;
+
+/// Скачать IPA из CDN Apple; при обрыве потока — докачка Range-запросом с
+/// уже записанного байта, а не загрузка заново. Если CDN не отдаёт 206
+/// (диапазоны не поддержаны), файл начинается с нуля.
+async fn stream_ipa_with_resume(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    use futures_util::StreamExt;
+    let mut file = tokio::fs::File::create(dest)
+        .await
+        .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
+    let mut written: u64 = 0;
+    let mut resumes = 0u32;
+    loop {
+        let mut request = client
+            .get(url)
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity");
+        if written > 0 {
+            request = request.header("Range", format!("bytes={written}-"));
+        }
+        let resp = crate::apple_http::get_with_retry(request)
+            .await
+            .map_err(|error| format!("Не удалось скачать IPA. {error}"))?;
+        if written > 0 && resp.status().as_u16() != 206 {
+            // Сервер прислал файл целиком — начинаем запись заново.
+            crate::diag_log::note("ipa", "CDN не поддержал докачку, загрузка IPA с начала");
+            file.set_len(0)
+                .await
+                .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
+            file.seek(std::io::SeekFrom::Start(0))
+                .await
+                .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
+            written = 0;
+        }
+        let before = written;
+        let mut stream = resp.bytes_stream();
+        let mut broken = false;
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(chunk) => {
+                    file.write_all(&chunk)
+                        .await
+                        .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
+                    written += chunk.len() as u64;
+                }
+                Err(_) => {
+                    broken = true;
+                    break;
+                }
+            }
+        }
+        if !broken {
+            break;
+        }
+        // Обрыв после продвижения — не провал: у клиента общий таймаут
+        // 300 с, и большой IPA на медленном канале упирается в него. Считаем
+        // только обрывы подряд без единого нового байта.
+        if written > before {
+            resumes = 0;
+        }
+        resumes += 1;
+        if resumes > IPA_RESUME_ATTEMPTS {
+            return Err("Скачивание IPA несколько раз оборвалось. Проверьте интернет или VPN и повторите установку.".into());
+        }
+        crate::diag_log::note("ipa", &format!("обрыв загрузки IPA на {written} байт, докачка {resumes}/{IPA_RESUME_ATTEMPTS}"));
+        tokio::time::sleep(Duration::from_millis(500 * u64::from(resumes))).await;
+    }
+    file.flush()
+        .await
+        .map_err(|e| format!("Не удалось сохранить IPA: {e}"))
+}
+
 async fn save_song_ipa(dict: &Dictionary, dest: &Path) -> Result<PathBuf, String> {
     let song = first_song(dict).ok_or_else(|| "App Store не вернул ссылку на приложение.".to_string())?;
     let url = dict_str(song, "URL").ok_or_else(|| "App Store не вернул ссылку на приложение.".to_string())?;
@@ -1989,33 +2082,13 @@ async fn save_song_ipa(dict: &Dictionary, dest: &Path) -> Result<PathBuf, String
         fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку загрузки: {e}"))?;
     }
     let client = cdn_client()?;
-    let resp = client
-        .get(&url)
-        .header("Accept", "*/*")
-        .header("Accept-Encoding", "identity")
-        .send()
-        .await
-        .map_err(|_| "Не удалось скачать IPA. Проверьте интернет и повторите.".to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Не удалось скачать IPA ({})",
-            resp.status().as_u16()
-        ));
+    // Недокачанный файл не оставляем на диске: раньше обрыв посреди 2 ГБ
+    // оставлял огрызок IPA в папке загрузок.
+    let result = stream_ipa_with_resume(client, &url, dest).await;
+    if let Err(error) = result {
+        let _ = tokio::fs::remove_file(dest).await;
+        return Err(error);
     }
-    let mut file = tokio::fs::File::create(dest)
-        .await
-        .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
-    let mut stream = resp.bytes_stream();
-    use futures_util::StreamExt;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| "Скачивание IPA оборвалось. Повторите установку.".to_string())?;
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
-    }
-    file.flush()
-        .await
-        .map_err(|e| format!("Не удалось сохранить IPA: {e}"))?;
     let size = tokio::fs::metadata(dest)
         .await
         .map(|m| m.len())
@@ -2585,10 +2658,10 @@ mod min_ios_tests {
         store_version_label(adam, &min_ios_key(ext), "15.0");
         let updates = Mutex::new(Vec::new());
         let result = version_min_ios_batch(None, "", adam, &[ext.into()], |id, value| {
-            updates.lock().unwrap().push((id.to_string(), value.to_string()));
+            updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((id.to_string(), value.to_string()));
         }).await;
         assert_eq!(result.get(ext).map(String::as_str), Some("15.0"));
-        assert_eq!(*updates.lock().unwrap(), vec![(ext.into(), "15.0".into())]);
+        assert_eq!(*updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner), vec![(ext.into(), "15.0".into())]);
     }
 
     #[test]

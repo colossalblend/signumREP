@@ -3,7 +3,7 @@
 
 import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { ArrowUpRight, Check, Copy, X } from "lucide-react";
 import { api, type PayoutRequest } from "../../api";
 import { AnimatedNumber, EmptyState, Glass, GlassButton, PageHeader, Skeleton, StarGlyph, copyText, toast, useCurrency } from "../../components/ui";

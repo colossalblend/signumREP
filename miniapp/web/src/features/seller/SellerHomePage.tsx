@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { ArrowRight, ArrowUpRight, ChevronRight, KeyRound, LayoutGrid, Lock, MessageSquareCode, Plus, ShoppingBag, Users } from "lucide-react";
 import { api } from "../../api";
 import { AnimatedNumber, AppIcon, Glass, GlassButton, PageHeader, Skeleton, SkeletonRow, Sparkline, StarGlyph, StatusPill, useCurrency } from "../../components/ui";
@@ -43,14 +43,16 @@ export default function SellerHomePage() {
       <PageHeader eyebrow="Продажи" title={d?.seller.display_name ?? "Кабинет"} subtitle={d ? `Комиссия площадки ${d.commission_percent}% — уже учтена в балансе` : " "} />
 
       {!d ? (
-        <div className="stack">
-          <Skeleton h={212} r="xl" />
-          <Skeleton h={96} r="xl" />
+        // Высоты — как у настоящих блоков (баланс, счётчики, быстрые действия): иначе при
+        // загрузке весь экран прыгал вниз (CLS ≈ 0,29).
+        <div className="stack" aria-hidden="true">
+          <Skeleton h={368} r="xl" />
           <div className="sp-counters">
-            <Skeleton h={92} r="lg" />
-            <Skeleton h={92} r="lg" />
-            <Skeleton h={92} r="lg" />
+            <Skeleton h={118} r="lg" />
+            <Skeleton h={118} r="lg" />
+            <Skeleton h={118} r="lg" />
           </div>
+          <Skeleton h={56} r="pill" />
         </div>
       ) : (
         <div className="stack">

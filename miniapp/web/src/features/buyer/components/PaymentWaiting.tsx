@@ -2,7 +2,7 @@
 // Опрос статуса делает родитель (usePollOrder) — этот блок только показывает и действует.
 
 import { useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { m as motion, useReducedMotion } from "motion/react";
 import { CreditCard, ExternalLink, Sparkles } from "lucide-react";
 import { api, errorMessage } from "../../../api";
 import type { Order } from "../../../api/types";

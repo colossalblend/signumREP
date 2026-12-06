@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { BadgeCheck, ChevronDown, ChevronRight, Clock3, FileText, LifeBuoy, ShoppingBag, Smartphone, Store } from "lucide-react";
 import { api, errorMessage, newIdempotencyKey } from "../../api";
 import type { SellerApplication } from "../../api/types";

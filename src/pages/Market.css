@@ -1,0 +1,300 @@
+/* ── Маркет ─────────────────────────────────────────────────────────────────
+   Стили только страницы Маркета. Цвета акцента берутся через утилиты brand-*
+   (@apply), а поверхности — через переменные --app-*, поэтому страница
+   следует и теме (светлая/тёмная), и дизайну, и выбранному акценту.
+
+   Анимации — только transform и opacity: появление лесенкой (--i — номер
+   элемента), раскрытие окна покупки, заполнение прогресса. Ключевые кадры
+   задают лишь начальное состояние, поэтому при отключённой анимации
+   (prefers-reduced-motion, lite-режим) всё просто видно сразу. */
+
+@keyframes market-rise {
+  from { opacity: 0; transform: translateY(10px); }
+}
+@keyframes market-fade {
+  from { opacity: 0; transform: translateY(4px); }
+}
+@keyframes market-backdrop-in { from { opacity: 0; } }
+@keyframes market-backdrop-out { to { opacity: 0; } }
+@keyframes market-sheet-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
+}
+@keyframes market-sheet-out {
+  to { opacity: 0; transform: translateY(8px) scale(0.98); }
+}
+@keyframes market-pop {
+  0% { transform: scale(0.4); opacity: 0; }
+  60% { transform: scale(1.1); opacity: 1; }
+  100% { transform: scale(1); }
+}
+@keyframes market-ring {
+  from { transform: scale(0.8); opacity: 0.55; }
+  to { transform: scale(1.8); opacity: 0; }
+}
+@keyframes market-draw { from { stroke-dashoffset: 30; } }
+
+.market-rise {
+  animation: market-rise 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: calc(min(var(--i, 0), 12) * 40ms);
+}
+.market-fade { animation: market-fade 0.24s ease-out both; }
+
+/* Значок «Тестовый режим» в шапке. */
+.market-test-badge {
+  @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-xs font-semibold text-amber-300;
+}
+
+/* Витрина: карточка самого популярного приложения. Подсветка цветом
+   приложения статична и лежит под содержимым. */
+.market-feature-tint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(120% 140% at 0% 0%, var(--feature-color) 0%, transparent 55%);
+  opacity: 0.16;
+}
+html.light .market-feature-tint { opacity: 0.12; }
+.market-eyebrow {
+  @apply inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider;
+  color: rgb(var(--accent-text));
+}
+.market-feature-sellers {
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--app-bg) 45%, transparent);
+  padding: 6px;
+}
+html.light .market-feature-sellers { background: rgba(255, 255, 255, 0.7); }
+.market-feature-seller {
+  @apply flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm;
+  border-radius: var(--radius-control);
+  transition: background-color 0.15s ease;
+}
+.market-feature-seller:hover,
+.market-feature-seller:focus-visible { background: color-mix(in srgb, var(--app-text) 6%, transparent); }
+.market-feature-seller-go {
+  @apply shrink-0 text-slate-500;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+  opacity: 0;
+  transform: translateX(-4px);
+}
+.market-feature-seller:hover .market-feature-seller-go,
+.market-feature-seller:focus-visible .market-feature-seller-go { opacity: 1; transform: none; }
+
+/* Как это работает. */
+.market-step-icon {
+  @apply relative grid h-9 w-9 shrink-0 place-items-center bg-brand-500/15 ring-1 ring-brand-400/20;
+  border-radius: var(--radius-control);
+  color: rgb(var(--accent-text));
+}
+.market-step-num {
+  @apply absolute -right-1.5 -top-1.5 grid h-4 w-4 place-items-center rounded-full bg-brand-500 text-[10px] font-extrabold;
+  color: #fff;
+  box-shadow: 0 0 0 2px var(--app-surface);
+}
+
+/* Липкая панель фильтров. Фон проявляется только когда панель прилипла
+   (класс is-stuck ставит IntersectionObserver), через opacity слоя — без
+   перерисовки содержимого. */
+.market-toolbar { position: sticky; top: 0; z-index: 20; }
+.market-toolbar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--surface-page, var(--app-bg));
+  border-bottom: 1px solid var(--app-border);
+  box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+html.light .market-toolbar::before { box-shadow: 0 10px 24px -18px rgba(15, 23, 42, 0.25); }
+.market-toolbar.is-stuck::before { opacity: 1; }
+
+.market-search { cursor: text; }
+.market-search:focus-within { @apply border-brand-400/60 ring-4 ring-brand-500/10; }
+.market-search:focus-within .market-search-icon { color: rgb(var(--accent-text)); }
+.market-search-icon { transition: color 0.15s ease; }
+
+/* Категории — те же «таблетки», что у групп в Каталоге, плюс счётчик. */
+.market-chip {
+  @apply inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold;
+  border-radius: var(--radius-control);
+  color: var(--app-muted);
+  background: color-mix(in srgb, var(--app-text) 4%, transparent);
+  transition: color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+.market-chip:hover { color: var(--app-text); background: color-mix(in srgb, var(--app-text) 7%, transparent); }
+.market-chip:active { transform: scale(0.97); }
+.market-chip.is-active { @apply bg-brand-500/20 ring-1 ring-brand-400/30; color: rgb(var(--accent-text)); }
+.market-chip:disabled { opacity: 0.45; pointer-events: none; }
+.market-chip-count {
+  min-width: 18px;
+  border-radius: 6px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  background: color-mix(in srgb, var(--app-text) 8%, transparent);
+}
+.market-chip.is-active .market-chip-count { @apply bg-brand-500/25; }
+
+/* Продавцы-фильтры. */
+.market-seller {
+  @apply relative flex min-w-0 items-center gap-3 p-3 text-left;
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.15s ease, background-color 0.15s ease;
+}
+.market-seller:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--app-text) 18%, transparent); }
+.market-seller:active { transform: scale(0.99); }
+.market-seller.is-active { @apply border-brand-400/50 ring-1 ring-brand-400/40; }
+.market-seller.is-active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  @apply bg-brand-500/[0.08];
+}
+.market-seller-check { animation: market-pop 0.3s cubic-bezier(0.3, 1.4, 0.5, 1) both; }
+
+/* Карточка приложения: основа — общая .app-card каталога. */
+.market-price-badge {
+  @apply inline-flex items-baseline gap-1 whitespace-nowrap rounded-lg border border-brand-400/25 bg-brand-500/10 px-2.5 py-1 text-sm font-bold tabular-nums;
+  color: rgb(var(--accent-text));
+}
+.market-price-badge > small { @apply text-[10px] font-semibold uppercase tracking-wider opacity-75; }
+.market-card-icon { transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.app-card:hover .market-card-icon { transform: translateY(-3px); }
+
+/* Окно покупки. */
+.market-backdrop { animation: market-backdrop-in 0.2s ease-out both; }
+.market-backdrop.is-closing { animation: market-backdrop-out 0.17s ease-in both; }
+.market-sheet { animation: market-sheet-in 0.28s cubic-bezier(0.2, 0.9, 0.25, 1) both; }
+.market-backdrop.is-closing .market-sheet { animation: market-sheet-out 0.17s ease-in both; }
+.market-sheet:focus { outline: none; }
+
+.market-segment {
+  position: relative;
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  padding: 4px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--app-border);
+}
+.market-segment-thumb {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / 3);
+  border-radius: calc(var(--radius-control) - 3px);
+  @apply bg-brand-500/20 ring-1 ring-inset ring-brand-400/30;
+  transition: transform 0.25s cubic-bezier(0.3, 1.2, 0.5, 1);
+}
+.market-segment button {
+  position: relative;
+  z-index: 1;
+  padding: 6px 12px;
+  border-radius: calc(var(--radius-control) - 3px);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-muted);
+  transition: color 0.15s ease;
+}
+.market-segment button:hover { color: var(--app-text); }
+.market-segment button.is-active { color: rgb(var(--accent-text)); }
+
+.market-row {
+  transition: transform 0.18s ease, border-color 0.15s ease;
+}
+.market-row:hover { transform: translateX(2px); @apply border-brand-400/40; }
+.market-row:active { transform: scale(0.99); }
+.market-row-arrow { transition: transform 0.18s ease; }
+.market-row:hover .market-row-arrow { transform: translateX(3px); color: rgb(var(--accent-text)); }
+
+/* Прогресс установки: полоса и вертикальная линия масштабируются через
+   transform, без пересчёта раскладки на каждом кадре. */
+.market-progress {
+  height: 4px;
+  border-radius: 99px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--app-text) 8%, transparent);
+}
+.market-progress > span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: inherit;
+  transform-origin: left center;
+  @apply bg-brand-500;
+  transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.market-stepper { position: relative; }
+.market-stepper-track,
+.market-stepper-fill {
+  position: absolute;
+  left: 25px;
+  top: 24px;
+  bottom: 24px;
+  width: 2px;
+  border-radius: 2px;
+}
+.market-stepper-track { background: color-mix(in srgb, var(--app-text) 8%, transparent); }
+.market-stepper-fill {
+  transform-origin: top center;
+  @apply bg-emerald-400/70;
+  transition: transform 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.market-step-glyph {
+  position: relative;
+  z-index: 1;
+  background: color-mix(in srgb, var(--app-surface) 92%, var(--app-text) 8%);
+}
+.market-step.is-done .market-step-glyph { background: color-mix(in srgb, var(--app-surface) 80%, #34d399 20%); }
+.market-step.is-active .market-step-glyph { @apply bg-brand-500/25; }
+.market-step.is-done .market-step-glyph svg { animation: market-pop 0.3s cubic-bezier(0.3, 1.4, 0.5, 1) both; }
+.market-step.is-stalled .market-step-glyph { @apply bg-amber-400/15 text-amber-300; }
+
+/* Успешная установка. */
+.market-success { position: relative; display: grid; place-items: center; width: 72px; height: 72px; }
+.market-success-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 22px;
+  border: 2px solid rgba(52, 211, 153, 0.55);
+  animation: market-ring 1s 0.15s ease-out both;
+}
+.market-success-core {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.15);
+  animation: market-pop 0.4s cubic-bezier(0.3, 1.4, 0.5, 1) both;
+}
+html.light .market-success-core { color: #047857; background: #d1fae5; }
+.market-success-core path {
+  stroke-dasharray: 30;
+  animation: market-draw 0.4s 0.2s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .market-rise, .market-fade, .market-backdrop, .market-sheet, .market-seller-check,
+  .market-success-ring, .market-success-core, .market-success-core path,
+  .market-step-glyph svg, .market-backdrop.is-closing,
+  .market-backdrop.is-closing .market-sheet { animation: none !important; }
+  .market-seller, .market-row, .market-card-icon, .market-progress > span,
+  .market-stepper-fill, .market-segment-thumb, .market-toolbar::before { transition: none !important; }
+  .market-seller:hover, .market-row:hover, .app-card:hover .market-card-icon { transform: none; }
+}
+
+/* Светлая тема: янтарь на белом не читается (глобальные замены index.css
+   ищут классы в атрибуте class, а здесь цвет задан в CSS). Акцентный текст
+   берётся из --accent-text, который тема и дизайн подменяют сами. */
+html.light .market-test-badge { color: #92400e; background: #fffbeb; }
+html.light .market-step.is-stalled .market-step-glyph { color: #92400e; }

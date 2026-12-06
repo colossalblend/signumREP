@@ -26,7 +26,7 @@ function AppCard(
 ) {
   const badge = app.in_store ? "store" : "restore";
   const BadgeIcon = badge === "store" ? Store : RotateCcw;
-  const accent = app.color ?? "#5b6cf0";
+  const accent = app.color ?? "rgb(var(--brand-500))";
   const hasActivation = !!resolveAppActivation(app.activation);
   // Битая ссылка на иконку показывала значок «нет картинки» прямо на карточке.
   const [brokenIcon, setBrokenIcon] = useState("");
@@ -39,7 +39,7 @@ function AppCard(
       data-tour={dataTour}
       type="button"
       aria-pressed={selectable ? !!selected : undefined}
-      className={`panel app-card group ${selected ? "ring-2 ring-brand-400" : ""}`}
+      className={`panel app-card cv-card group ${selected ? "ring-2 ring-brand-400" : ""}`}
     >
       <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full opacity-20 blur-3xl transition group-hover:opacity-35" style={{ background: accent }} />
       <div className="flex items-start justify-between gap-3">
@@ -52,6 +52,8 @@ function AppCard(
               src={iconUrl}
               alt=""
               draggable={false}
+              loading="lazy"
+              decoding="async"
               onError={() => setBrokenIcon(iconUrl)}
               className="relative h-[78px] w-[78px] rounded-[20px] object-cover drop-shadow-icon-lg ring-1 ring-white/20"
             />
@@ -60,11 +62,11 @@ function AppCard(
           )}
         </div>
         <div className="flex flex-col items-end gap-1.5">
-          <span className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${badgeStyles[badge]}`}>
+          <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${badgeStyles[badge]}`}>
             <BadgeIcon size={11} />{badgeLabels[badge]}
           </span>
           {hasActivation && (
-            <span className="inline-flex items-center gap-1 rounded-lg border border-violet-400/20 bg-violet-400/10 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-violet-300">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-violet-400/20 bg-violet-400/10 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-violet-300">
               <QrCode size={11} />Активация
             </span>
           )}

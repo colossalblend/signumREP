@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { Ban, Hourglass, LayoutGrid, RotateCcw, ShieldCheck, ShoppingBag, Store } from "lucide-react";
 import { mockControl, PERSONAS, type Persona } from "../../api/mock";
 import { GlassButton, MotionGlass, SegmentedControl, Sheet, toast } from "../../components/ui";
@@ -52,7 +52,7 @@ export function DemoSwitcher() {
 
   return (
     <>
-      <MotionGlass as="button" type="button" className="demo-pill" intensity="strong" radius="pill" interactive onClick={() => setOpen(true)} whileTap={{ scale: 0.94 }} transition={springs.press} aria-label={`Демо: ${label}. Сменить роль`}>
+      <MotionGlass as="button" type="button" className="demo-pill" intensity="strong" float radius="pill" interactive onClick={() => setOpen(true)} whileTap={{ scale: 0.94 }} transition={springs.press} aria-label={`Демо: ${label}. Сменить роль`}>
         <span className="demo-pill__dot" />
         Демо
       </MotionGlass>

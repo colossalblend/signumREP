@@ -1,84 +1,102 @@
 package pw.appbank.signum.ui.navigation
 
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Downloading
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.PhoneIphone
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Downloading
 import androidx.compose.material.icons.outlined.FileOpen
-import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.style.TextAlign
-import androidx.core.view.WindowCompat
-import pw.appbank.signum.data.models.JobStatus
-import pw.appbank.signum.ui.components.ActivationSheet
-import pw.appbank.signum.ui.components.InstallMethodSheet
-import pw.appbank.signum.ui.components.WifiServerSheet
-import pw.appbank.signum.ui.components.Panel
-import pw.appbank.signum.ui.components.StatusLine
-import pw.appbank.signum.ui.screens.AboutScreen
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.PhoneIphone
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Text
-import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import pw.appbank.signum.ui.screens.OnboardingScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -89,21 +107,23 @@ import com.appbank.signum.R
 import pw.appbank.signum.data.engine.SignumEngine
 import pw.appbank.signum.data.jobs.QueueService
 import pw.appbank.signum.data.models.APP_VERSION
+import pw.appbank.signum.data.models.JobStatus
 import pw.appbank.signum.ui.SignumViewModel
+import pw.appbank.signum.ui.components.ActivationSheet
+import pw.appbank.signum.ui.components.InstallMethodSheet
+import pw.appbank.signum.ui.components.Panel
+import pw.appbank.signum.ui.components.PrimaryButton
+import pw.appbank.signum.ui.components.SecondaryButton
+import pw.appbank.signum.ui.components.StatusLine
+import pw.appbank.signum.ui.components.WifiServerSheet
+import pw.appbank.signum.ui.screens.AboutScreen
 import pw.appbank.signum.ui.screens.AccountScreen
 import pw.appbank.signum.ui.screens.CatalogScreen
 import pw.appbank.signum.ui.screens.DevicesScreen
 import pw.appbank.signum.ui.screens.InstallsScreen
+import pw.appbank.signum.ui.screens.OnboardingScreen
 import pw.appbank.signum.ui.screens.SettingsScreen
 import pw.appbank.signum.ui.screens.SigningScreen
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import pw.appbank.signum.ui.components.PrimaryButton
-import pw.appbank.signum.ui.components.SecondaryButton
-import pw.appbank.signum.ui.theme.Brand300
-import pw.appbank.signum.ui.theme.Brand500
 import pw.appbank.signum.ui.theme.SignumTheme
 import pw.appbank.signum.ui.theme.signumColors
 
@@ -124,11 +144,15 @@ private val dests = listOf(
     Dest("installs", "Очередь", Icons.Outlined.Downloading, Icons.Filled.Downloading),
 )
 
+private val tabRoutes: Set<String> = dests.map { it.route }.toSet()
+
+private fun isTabSwitch(from: String?, to: String?): Boolean = from in tabRoutes && to in tabRoutes
+
 @Composable
 fun SignumRoot(engine: SignumEngine) {
     val vm: SignumViewModel = viewModel(factory = SignumViewModel.Factory(engine))
-    val state by vm.state.collectAsState()
-    SignumTheme(themePref = state.settings.theme) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    SignumTheme(themePref = state.settings.theme, dynamicColor = state.settings.dynamicColor) {
         val c = signumColors
         SystemBarsAppearance(dark = c.isDark)
         // rememberSaveable: после поворота экрана незаконченное обучение не
@@ -136,243 +160,455 @@ fun SignumRoot(engine: SignumEngine) {
         var showOnboarding by rememberSaveable { mutableStateOf(!engine.settings.onboardingSeen()) }
         val reduceMotion = state.settings.motionReduced
         Box(Modifier.fillMaxSize()) {
-        val nav = rememberNavController()
-        val back by nav.currentBackStackEntryAsState()
-        val route = back?.destination?.route ?: "catalog"
-        val density = LocalDensity.current
-        val imeVisible = WindowInsets.ime.getBottom(density) > 0
-        Column(
-            Modifier
-                .fillMaxSize()
-                .then(if (state.settings.flatBackground) Modifier.background(c.background) else Modifier.background(c.spaceBrush))
-                .statusBarsPadding()
-                .imePadding(),
-        ) {
-            Row(
-                Modifier.padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Image(
-                    painterResource(R.drawable.signum_icon),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text("Signum", color = c.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text(APP_VERSION, color = c.muted, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                }
-                Spacer(Modifier.weight(1f))
-                val inSettings = route == "settings" || route == "about"
-                IconButton(onClick = {
-                    if (!inSettings) nav.navigate("settings") { launchSingleTop = true }
-                }) {
-                    Icon(
-                        if (inSettings) Icons.Filled.Settings else Icons.Outlined.Settings,
-                        contentDescription = "Настройки",
-                        tint = if (inSettings) c.brandSoft else c.muted,
-                    )
-                }
+            val nav = rememberNavController()
+            val haptic = LocalHapticFeedback.current
+            val back by nav.currentBackStackEntryAsState()
+            val route = back?.destination?.route ?: "catalog"
+            val density = LocalDensity.current
+            // Высоту клавиатуры читаем через derivedStateOf: сама вставка меняется
+            // каждый кадр анимации клавиатуры, и прямое чтение перекомпоновывало
+            // весь корень (с NavHost и панелью вкладок) по 30–60 раз за открытие.
+            val ime = WindowInsets.ime
+            val imeVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+            val jobs by engine.jobs.jobsFlow.collectAsStateWithLifecycle()
+            // Прогресс загрузки обновляет список дел много раз в секунду, а
+            // наверху нужно лишь число активных — считаем его отдельно, чтобы
+            // верхняя строка и бейдж не перерисовывались на каждый процент.
+            val activeJobs by remember {
+                derivedStateOf { jobs.count { it.status == JobStatus.running || it.status == JobStatus.queued } }
             }
-            // Баннер обновления над содержимым — там же, где он на ПК.
-            //
-            // Установку запускает экран, а не модель: системному установщику
-            // нужен Context и разрешение, которого может не быть.
-            val ctx = LocalContext.current
-            AnimatedVisibility(
-                visible = state.ota != null && state.clientOutdated == null,
-                enter = fadeIn(tween(220)) + expandVertically(tween(260)),
-                exit = fadeOut(tween(160)) + shrinkVertically(tween(220)),
-            ) {
-                UpdateBanner(
-                    version = state.ota?.version.orEmpty(),
-                    notes = state.ota?.notes.orEmpty(),
-                    busy = state.otaBusy,
-                    percent = state.otaPercent,
-                    message = state.otaMessage,
-                    mandatory = state.ota?.mandatory == true,
-                    onAction = vm::downloadOta,
-                    onDismiss = vm::dismissOta,
-                )
-            }
-            // Файл скачан — зовём системный установщик.
-            LaunchedEffect(state.otaFile) {
-                val path = state.otaFile
-                if (path.isBlank()) return@LaunchedEffect
-                val error = installApk(ctx, java.io.File(path))
-                if (error == null) vm.otaInstallStarted() else vm.otaInstallFailed(error)
-            }
+            // Поверх экрана открыто окно, которое закрывает его целиком: всё,
+            // что под ним, не должно ни нажиматься, ни читаться TalkBack.
+            val overlayOpen = showOnboarding || state.clientOutdated != null
 
+            // Вкладки сохраняют своё состояние (прокрутку, сортировку, фильтры),
+            // как в любом Android-приложении: раньше каждое переключение
+            // сбрасывало каталог наверх, а выбранный фильтр очереди — на «Все».
+            // Настройки и «О приложении» в стек вкладки не входят: их снимаем
+            // до перехода, иначе возврат на вкладку снова открывал бы настройки.
             fun goTab(target: String) {
+                while (nav.currentBackStackEntry?.destination?.route?.let { it !in tabRoutes } == true &&
+                    nav.previousBackStackEntry != null
+                ) {
+                    if (!nav.popBackStack()) break
+                }
                 nav.navigate(target) {
                     popUpTo(nav.graph.findStartDestination().id) {
-                        saveState = false
+                        saveState = true
                     }
                     launchSingleTop = true
-                    restoreState = false
+                    restoreState = true
                 }
             }
-            NavHost(
-                navController = nav,
-                startDestination = "catalog",
-                modifier = Modifier
-                    .weight(1f)
-                    .clipToBounds(),
-                enterTransition = {
-                    if (reduceMotion) EnterTransition.None
-                    else fadeIn(tween(220)) + slideInHorizontally(initialOffsetX = { it / 4 }, animationSpec = tween(260))
-                },
-                exitTransition = {
-                    if (reduceMotion) ExitTransition.None
-                    else fadeOut(tween(180)) + slideOutHorizontally(targetOffsetX = { -it / 4 }, animationSpec = tween(220))
-                },
-                popEnterTransition = {
-                    if (reduceMotion) EnterTransition.None
-                    else fadeIn(tween(220)) + slideInHorizontally(initialOffsetX = { -it / 4 }, animationSpec = tween(260))
-                },
-                popExitTransition = {
-                    if (reduceMotion) ExitTransition.None
-                    else fadeOut(tween(180)) + slideOutHorizontally(targetOffsetX = { it / 4 }, animationSpec = tween(220))
-                },
+
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (state.settings.flatBackground) Modifier.background(c.background)
+                        else Modifier.background(c.spaceBrush),
+                    )
+                    .statusBarsPadding()
+                    // В альбомной ориентации панель навигации и вырез камеры —
+                    // сбоку: без этого содержимое и вкладки уходили под них.
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .imePadding()
+                    .then(if (overlayOpen) Modifier.clearAndSetSemantics { } else Modifier),
             ) {
-                composable("catalog") { CatalogScreen(vm, { goTab("installs") }, { goTab("account") }) }
-                composable("signing") { SigningScreen(vm) { goTab("installs") } }
-                composable("devices") { DevicesScreen(vm) }
-                composable("account") { AccountScreen(vm) { goTab("installs") } }
-                composable("installs") { InstallsScreen(vm) }
-                composable("settings") {
-                    SettingsScreen(
-                        vm,
-                        onOpenAbout = { nav.navigate("about") { launchSingleTop = true } },
-                        onReplayOnboarding = {
-                            engine.settings.resetOnboarding()
-                            goTab("catalog")
-                            showOnboarding = true
+                val inSettings = route == "settings" || route == "about"
+                SignumTopBar(
+                    activeJobs = activeJobs,
+                    inSettings = inSettings,
+                    onSettings = { if (!inSettings) nav.navigate("settings") { launchSingleTop = true } },
+                    onQueue = { goTab("installs") },
+                )
+                // Баннер обновления над содержимым — там же, где он на ПК.
+                //
+                // Установку запускает экран, а не модель: системному установщику
+                // нужен Context и разрешение, которого может не быть.
+                val ctx = LocalContext.current
+                AnimatedVisibility(
+                    visible = state.ota != null && state.clientOutdated == null,
+                    enter = if (reduceMotion) EnterTransition.None else fadeIn(tween(200)) + expandVertically(tween(240)),
+                    exit = if (reduceMotion) ExitTransition.None else fadeOut(tween(140)) + shrinkVertically(tween(200)),
+                ) {
+                    UpdateBanner(
+                        version = state.ota?.version.orEmpty(),
+                        notes = state.ota?.notes.orEmpty(),
+                        busy = state.otaBusy,
+                        percent = state.otaPercent,
+                        message = state.otaMessage,
+                        mandatory = state.ota?.mandatory == true,
+                        onAction = vm::downloadOta,
+                        onDismiss = vm::dismissOta,
+                    )
+                }
+                // Файл скачан — зовём системный установщик.
+                LaunchedEffect(state.otaFile) {
+                    val path = state.otaFile
+                    if (path.isBlank()) return@LaunchedEffect
+                    val error = installApk(ctx, java.io.File(path))
+                    if (error == null) vm.otaInstallStarted() else vm.otaInstallFailed(error)
+                }
+
+                // Между вкладками — только короткое растворение: экран не
+                // «едет», и телефону не нужно двигать два полных слоя. Сдвиг
+                // оставлен для перехода вглубь (настройки, «О приложении»).
+                NavHost(
+                    navController = nav,
+                    startDestination = "catalog",
+                    modifier = Modifier
+                        .weight(1f)
+                        .clipToBounds(),
+                    enterTransition = {
+                        when {
+                            reduceMotion -> EnterTransition.None
+                            isTabSwitch(initialState.destination.route, targetState.destination.route) ->
+                                fadeIn(tween(170, easing = FastOutSlowInEasing))
+                            else -> fadeIn(tween(200)) + slideInHorizontally(
+                                initialOffsetX = { it / 6 },
+                                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            )
+                        }
+                    },
+                    exitTransition = {
+                        when {
+                            reduceMotion -> ExitTransition.None
+                            isTabSwitch(initialState.destination.route, targetState.destination.route) ->
+                                fadeOut(tween(110))
+                            else -> fadeOut(tween(160)) + slideOutHorizontally(
+                                targetOffsetX = { -it / 8 },
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            )
+                        }
+                    },
+                    popEnterTransition = {
+                        when {
+                            reduceMotion -> EnterTransition.None
+                            isTabSwitch(initialState.destination.route, targetState.destination.route) ->
+                                fadeIn(tween(170, easing = FastOutSlowInEasing))
+                            else -> fadeIn(tween(200)) + slideInHorizontally(
+                                initialOffsetX = { -it / 8 },
+                                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            )
+                        }
+                    },
+                    popExitTransition = {
+                        when {
+                            reduceMotion -> ExitTransition.None
+                            isTabSwitch(initialState.destination.route, targetState.destination.route) ->
+                                fadeOut(tween(110))
+                            else -> fadeOut(tween(160)) + slideOutHorizontally(
+                                targetOffsetX = { it / 6 },
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            )
+                        }
+                    },
+                ) {
+                    composable("catalog") { CatalogScreen(vm, { goTab("installs") }, { goTab("account") }) }
+                    composable("signing") { SigningScreen(vm) { goTab("installs") } }
+                    composable("devices") { DevicesScreen(vm) }
+                    composable("account") { AccountScreen(vm) { goTab("installs") } }
+                    composable("installs") { InstallsScreen(vm) }
+                    composable("settings") {
+                        SettingsScreen(
+                            vm,
+                            onOpenAbout = { nav.navigate("about") { launchSingleTop = true } },
+                            onReplayOnboarding = {
+                                engine.settings.resetOnboarding()
+                                goTab("catalog")
+                                showOnboarding = true
+                            },
+                        )
+                    }
+                    composable("about") { AboutScreen(onBack = { nav.popBackStack() }) }
+                }
+                // Нажали на уведомление о ходе установки — показываем очередь.
+                val openQueue by QueueService.openQueueRequested.collectAsStateWithLifecycle()
+                LaunchedEffect(openQueue) {
+                    if (openQueue) {
+                        QueueService.openQueueRequested.value = false
+                        goTab("installs")
+                    }
+                }
+                // Пока открыта клавиатура, нижнюю панель прячем: иначе она
+                // поднималась над клавиатурой и съедала половину экрана с полем.
+                if (!imeVisible) {
+                    SignumBottomBar(
+                        route = route,
+                        activeJobs = activeJobs,
+                        reduceMotion = reduceMotion,
+                        onSelect = { target ->
+                            if (target != route) {
+                                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                goTab(target)
+                            }
                         },
                     )
                 }
-                composable("about") { AboutScreen(onBack = { nav.popBackStack() }) }
             }
-            // Нажали на уведомление о ходе установки — показываем очередь.
-            val openQueue by QueueService.openQueueRequested.collectAsState()
-            LaunchedEffect(openQueue) {
-                if (openQueue) {
-                    QueueService.openQueueRequested.value = false
-                    goTab("installs")
-                }
-            }
-            val jobs by engine.jobs.jobsFlow.collectAsState()
-            val activeJobs = jobs.count { it.status == JobStatus.running || it.status == JobStatus.queued }
-            // Пока открыта клавиатура, нижнюю панель прячем: иначе она
-            // поднималась над клавиатурой и съедала половину экрана с полем.
-            if (!imeVisible) {
-                SignumBottomBar(
-                    route = route,
-                    activeJobs = activeJobs,
-                    onSelect = { target -> if (target != route) goTab(target) },
+            state.activation?.let { view ->
+                ActivationSheet(
+                    view = view,
+                    onRefresh = vm::refreshActivation,
+                    onClose = vm::closeActivation,
                 )
             }
-        }
-        state.activation?.let { view ->
-            ActivationSheet(
-                view = view,
-                onRefresh = vm::refreshActivation,
-                onClose = vm::closeActivation,
-            )
-        }
-        val wifiServing by vm.wifiServer.collectAsState()
-        wifiServing?.let { serving ->
-            WifiServerSheet(serving = serving, onStop = vm::stopWifiServer)
-        }
-        if (state.installMethodOpen) {
-            InstallMethodSheet(
-                devices = state.devices,
-                detecting = state.devicesLoading,
-                onPick = vm::pickInstallMethod,
-                onRetry = vm::retryInstallDeviceSearch,
-                onCancel = vm::cancelInstallMethod,
-            )
-        }
-        if (showOnboarding) {
-            OnboardingScreen(
-                reduceMotion = reduceMotion,
-                onFinish = {
-                    engine.settings.markOnboardingSeen()
-                    showOnboarding = false
-                },
-            )
-        }
-        state.clientOutdated?.let { info ->
-            ClientOutdatedGate(
-                message = info.message,
-                minVersion = info.minClientVersion,
-                latestVersion = state.ota?.version,
-                busy = state.otaBusy || state.otaChecking,
-                percent = state.otaPercent,
-                error = state.otaMessage,
-                onUpdate = vm::updateFromOutdatedGate,
-            )
-        }
+            val wifiServing by vm.wifiServer.collectAsStateWithLifecycle()
+            wifiServing?.let { serving ->
+                WifiServerSheet(serving = serving, onStop = vm::stopWifiServer)
+            }
+            if (state.installMethodOpen) {
+                InstallMethodSheet(
+                    devices = state.devices,
+                    detecting = state.devicesLoading,
+                    onPick = vm::pickInstallMethod,
+                    onRetry = vm::retryInstallDeviceSearch,
+                    onCancel = vm::cancelInstallMethod,
+                )
+            }
+            if (showOnboarding) {
+                OnboardingScreen(
+                    reduceMotion = reduceMotion,
+                    onFinish = {
+                        engine.settings.markOnboardingSeen()
+                        showOnboarding = false
+                    },
+                )
+            }
+            state.clientOutdated?.let { info ->
+                ClientOutdatedGate(
+                    message = info.message,
+                    minVersion = info.minClientVersion,
+                    latestVersion = state.ota?.version,
+                    busy = state.otaBusy || state.otaChecking,
+                    percent = state.otaPercent,
+                    error = state.otaMessage,
+                    onUpdate = vm::updateFromOutdatedGate,
+                )
+            }
         }
     }
 }
 
 /**
- * Нижняя панель вкладок.
+ * Верхняя строка: значок, имя и живой статус.
  *
- * Отступ под системную панель жестов даёт сам NavigationBar (windowInsets);
- * раньше сверху добавлялся ещё navigationBarsPadding, и на телефонах с
- * кнопками панель стояла на двойной подушке.
+ * Вместо голого номера версии под именем показываем, занят ли Signum: если в
+ * очереди есть дела, строка становится кнопкой и ведёт в «Очередь».
  */
 @Composable
-private fun SignumBottomBar(route: String, activeJobs: Int, onSelect: (String) -> Unit) {
+private fun SignumTopBar(
+    activeJobs: Int,
+    inSettings: Boolean,
+    onSettings: () -> Unit,
+    onQueue: () -> Unit,
+) {
     val c = signumColors
-    Column {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
-        NavigationBar(
-            containerColor = c.surfaceStrong,
-            tonalElevation = 0.dp,
+    val iconShape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(iconShape)
+                .border(1.dp, c.border, iconShape),
         ) {
-            dests.forEach { d ->
-                val selected = route == d.route
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = { onSelect(d.route) },
-                    icon = {
-                        val icon = if (selected) d.selectedIcon else d.icon
-                        if (d.route == "installs" && activeJobs > 0) {
-                            BadgedBox(badge = {
-                                Badge(containerColor = c.brand, contentColor = Color.White) {
-                                    Text(if (activeJobs > 9) "9+" else activeJobs.toString(), fontSize = 9.sp)
-                                }
-                            }) {
-                                Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
-                            }
+            Image(
+                painterResource(R.drawable.signum_icon),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Signum",
+                color = c.text,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                lineHeight = 22.sp,
+                letterSpacing = (-0.3).sp,
+            )
+            val busy = activeJobs > 0
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .then(
+                        if (busy) {
+                            Modifier.clickable(role = Role.Button, onClickLabel = "Открыть очередь", onClick = onQueue)
                         } else {
-                            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
-                        }
-                    },
-                    alwaysShowLabel = true,
-                    label = {
-                        Text(
-                            d.label,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = c.brandSoft,
-                        selectedTextColor = c.brandSoft,
-                        indicatorColor = c.brand.copy(alpha = if (c.isDark) 0.18f else 0.12f),
-                        unselectedIconColor = c.muted,
-                        unselectedTextColor = c.muted,
-                    ),
+                            Modifier
+                        },
+                    )
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (busy) c.brandSoft else c.success),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (busy) "В работе: $activeJobs" else "Готов · $APP_VERSION",
+                    color = c.muted,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+        val btnShape = RoundedCornerShape(14.dp)
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(btnShape)
+                .background(if (inSettings) c.brand.copy(alpha = if (c.isDark) 0.2f else 0.12f) else c.inset)
+                .border(1.dp, if (inSettings) c.brand.copy(alpha = 0.4f) else c.border, btnShape)
+                .clickable(role = Role.Button, onClick = onSettings)
+                .semantics { contentDescription = "Настройки" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (inSettings) Icons.Filled.Settings else Icons.Outlined.Settings,
+                contentDescription = null,
+                tint = if (inSettings) c.brandSoft else c.muted,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Плавающая нижняя панель вкладок.
+ *
+ * Своя, а не Material NavigationBar: у того индикатор-«пилюля» анимирует
+ * ширину и пересчитывает раскладку всех пяти пунктов на каждом кадре. Здесь
+ * меняется только цвет фона и значка — это одна перерисовка без раскладки.
+ * Отступ под жесты даёт navigationBarsPadding.
+ */
+@Composable
+private fun SignumBottomBar(
+    route: String,
+    activeJobs: Int,
+    reduceMotion: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    val c = signumColors
+    val shape = RoundedCornerShape(24.dp)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = if (c.isDark) 14.dp else 8.dp,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.45f else 0.12f),
+                    spotColor = Color.Black.copy(alpha = if (c.isDark) 0.4f else 0.12f),
+                )
+                .clip(shape)
+                .background(c.surfaceStrong)
+                .border(1.dp, c.border, shape)
+                .padding(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            dests.forEach { d ->
+                BottomBarItem(
+                    dest = d,
+                    selected = route == d.route,
+                    badge = if (d.route == "installs") activeJobs else 0,
+                    reduceMotion = reduceMotion,
+                    onClick = { onSelect(d.route) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.BottomBarItem(
+    dest: Dest,
+    selected: Boolean,
+    badge: Int,
+    reduceMotion: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = signumColors
+    val spec: AnimationSpec<Color> = if (reduceMotion) snap() else tween(180, easing = FastOutSlowInEasing)
+    val bg by animateColorAsState(
+        if (selected) c.brand.copy(alpha = if (c.isDark) 0.22f else 0.12f) else Color.Transparent,
+        spec,
+        label = "tab-bg",
+    )
+    val tint by animateColorAsState(if (selected) c.brandSoft else c.muted, spec, label = "tab-tint")
+    Column(
+        Modifier
+            .weight(1f)
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(19.dp))
+            .background(bg)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                if (badge > 0) stateDescription = "в работе: $badge"
+            }
+            .padding(vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box {
+            Icon(
+                if (selected) dest.selectedIcon else dest.icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(22.dp),
+            )
+            if (badge > 0) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 9.dp, y = (-5).dp)
+                        .heightIn(min = 16.dp)
+                        .widthIn(min = 16.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(c.brand)
+                        .border(1.5.dp, c.surfaceStrong, RoundedCornerShape(50))
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (badge > 9) "9+" else badge.toString(),
+                        color = c.onBrand,
+                        fontSize = 9.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            dest.label,
+            color = tint,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        )
     }
 }
 
@@ -423,10 +659,10 @@ private fun ClientOutdatedGate(
         Panel {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
-                    Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(c.danger.copy(alpha = 0.12f)),
+                    Modifier.size(60.dp).clip(RoundedCornerShape(18.dp)).background(c.danger.copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = c.danger, modifier = Modifier.size(28.dp))
+                    Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = c.danger, modifier = Modifier.size(30.dp))
                 }
                 Spacer(Modifier.height(16.dp))
                 Text("Приложение недоступно", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -479,29 +715,52 @@ private fun UpdateBanner(
     onDismiss: () -> Unit,
 ) {
     val c = signumColors
+    val shape = RoundedCornerShape(18.dp)
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Brand500.copy(alpha = 0.14f))
+            .clip(shape)
+            .background(c.brand.copy(alpha = if (c.isDark) 0.16f else 0.08f))
+            .border(1.dp, c.brand.copy(alpha = 0.32f), shape)
             .padding(14.dp),
     ) {
-        Text(
-            if (version.isBlank()) "Доступна новая версия Signum" else "Доступна новая версия Signum $version",
-            color = c.text,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(c.brandBrush),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = c.onBrand, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (version.isBlank()) "Новая версия Signum" else "Signum $version",
+                    color = c.text,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                )
+                Text(
+                    if (mandatory) "Обязательное обновление" else "Доступно обновление",
+                    color = if (mandatory) c.warning else c.muted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+        }
         if (notes.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
-            Text(notes, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 4)
+            Spacer(Modifier.height(8.dp))
+            Text(notes, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
         }
         if (message.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
-            Text(message, color = c.danger, fontSize = 12.sp)
+            Text(message, color = c.danger, fontSize = 12.sp, lineHeight = 17.sp)
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             PrimaryButton(
                 if (busy) "Загрузка… ${percent.toInt()}%" else "Обновить",

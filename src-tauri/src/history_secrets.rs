@@ -735,6 +735,22 @@ pub fn merge_history_apps_cache_with_rap(
     cache
 }
 
+/// Удаляет сохранённые списки истории покупок всех Apple ID (пароли и сессии не трогает).
+pub fn delete_all_history_apps_caches() {
+    let Ok(dir) = secrets_dir().map(|d| d.join("apps-cache")) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 pub fn delete_history_apps_cache(email: &str) {
     let email = normalize_email(email);
     if let Ok(path) = history_cache_path(&email) {

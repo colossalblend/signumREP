@@ -3,7 +3,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Gavel, Undo2 } from "lucide-react";
 import { api, type AdminOrder, type OrderStatus } from "../../api";
 import { AppIcon, Chip, EmptyState, Glass, GlassButton, PageHeader, Price, Skeleton, StatusPill, useCurrency } from "../../components/ui";

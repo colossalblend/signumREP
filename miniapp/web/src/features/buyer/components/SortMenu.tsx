@@ -1,7 +1,7 @@
 // Компактная сортировка каталога: стеклянная кнопка рядом с поиском, по нажатию — меню.
 
 import { useEffect, useId, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { ArrowDownUp, Check } from "lucide-react";
 import type { CatalogSortId } from "../../../api/client";
 import { haptic } from "../../../lib/telegram";
