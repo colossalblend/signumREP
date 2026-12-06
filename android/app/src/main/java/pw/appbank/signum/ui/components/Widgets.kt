@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
+import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.ui.theme.signumColors
 
 /** Радиус карточек — один на все экраны (см. SignumShapes.large). */
@@ -1185,7 +1186,7 @@ fun rememberCopyText(): (String) -> Unit {
                 android.widget.Toast.makeText(context, "Скопировано", android.widget.Toast.LENGTH_SHORT).show()
             }
             scope.launch {
-                runCatching {
+                suspendRunCatching {
                     clipboard.setClipEntry(
                         androidx.compose.ui.platform.ClipEntry(
                             android.content.ClipData.newPlainText("Signum", text),
