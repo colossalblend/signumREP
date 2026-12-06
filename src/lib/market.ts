@@ -137,6 +137,40 @@ export const TEST_MARKET_APPS: MarketApp[] = [
   },
 ];
 
+// ───────────────────────── Загрузка каталога ─────────────────────────
+// Страница работает с каталогом как с асинхронными данными: так у неё уже
+// есть состояния загрузки и ошибки, и при появлении сервера меняется только
+// тело loadMarketCatalog(). Последний полученный каталог запоминается, чтобы
+// повторное открытие страницы показывало его сразу, без скелетов.
+
+let lastCatalog: MarketApp[] | null = TEST_MARKET_APPS;
+
+/** Каталог, который уже есть в памяти (null — ещё ни разу не загружался). */
+export function cachedMarketCatalog(): MarketApp[] | null {
+  return lastCatalog;
+}
+
+/** Загрузить каталог Маркета. Сейчас — тестовые данные. */
+export async function loadMarketCatalog(): Promise<MarketApp[]> {
+  const apps = TEST_MARKET_APPS;
+  lastCatalog = apps;
+  return apps;
+}
+
+export function appSales(app: MarketApp): number {
+  return app.sellers.reduce((sum, s) => sum + s.sales, 0);
+}
+
+/** Приложение для витрины — больше всего установок у всех продавцов вместе. */
+export function featuredMarketApp(apps: MarketApp[]): MarketApp | null {
+  let best: MarketApp | null = null;
+  for (const app of apps) {
+    if (app.sellers.length === 0) continue;
+    if (!best || appSales(app) > appSales(best)) best = app;
+  }
+  return best;
+}
+
 /** Продавец в целом по Маркету — для ленты фильтра. */
 export interface MarketSellerSummary {
   id: string;
@@ -193,10 +227,6 @@ export function matchingSellers(app: MarketApp, filter: Pick<MarketFilter, "sell
     && (filter.maxPrice === 0 || s.price <= filter.maxPrice));
 }
 
-function totalSales(app: MarketApp): number {
-  return app.sellers.reduce((sum, s) => sum + s.sales, 0);
-}
-
 export function filterMarket(apps: MarketApp[], filter: MarketFilter): MarketApp[] {
   const q = filter.query.trim().toLowerCase();
   const list = apps.filter(app => {
@@ -216,7 +246,7 @@ export function filterMarket(apps: MarketApp[], filter: MarketFilter): MarketApp
     case "price_asc": return list.sort((a, b) => price(a) - price(b));
     case "price_desc": return list.sort((a, b) => price(b) - price(a));
     case "rating": return list.sort((a, b) => rating(b) - rating(a));
-    default: return list.sort((a, b) => totalSales(b) - totalSales(a));
+    default: return list.sort((a, b) => appSales(b) - appSales(a));
   }
 }
 
