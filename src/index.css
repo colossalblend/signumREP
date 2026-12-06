@@ -224,10 +224,10 @@ input[type="password"]::-ms-clear {
   }
 
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-brand-gradient px-4 py-2.5 text-sm font-semibold text-white shadow-glow transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-brand-gradient px-4 py-2.5 text-sm font-semibold text-on-accent shadow-glow transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45;
   }
 
-  html.light .btn-primary { color: #ffffff; }
+  html.light .btn-primary { color: rgb(var(--on-accent)); }
 
   .btn-secondary {
     @apply inline-flex items-center justify-center gap-2 rounded-xl border border-subtle px-4 py-2.5 text-sm font-semibold transition disabled:opacity-45;
@@ -440,7 +440,7 @@ html.light .signum-check-box {
 .signum-check-mark {
   width: 13px;
   height: 13px;
-  color: #ffffff;
+  color: rgb(var(--on-accent));
   opacity: 0;
   transform: scale(0.55);
   transition:
@@ -499,7 +499,7 @@ html.lite.lite-reduce-motion .signum-check-mark {
   padding: 0.8rem 1.25rem;
   font-size: 0.875rem;
   font-weight: 600;
-  color: #fff;
+  color: rgb(var(--on-accent));
   background: linear-gradient(135deg, rgb(var(--brand-500)) 0%, rgb(var(--brand-600)) 55%, rgb(var(--brand-700)) 100%);
   box-shadow:
     0 8px 28px rgb(var(--brand-600) / 0.45),
