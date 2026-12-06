@@ -42,6 +42,10 @@ function historyStatusLabel(status: string): string {
   return labels[status] ?? status;
 }
 
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export default function Installs() {
   const [jobs, setJobs] = useState<InstallJob[]>([]);
   const [history, setHistory] = useState<ActionHistoryEntry[]>([]);
@@ -65,18 +69,23 @@ export default function Installs() {
 
   const load = useCallback(() => Promise.all([
     command<InstallJob[]>("list_install_jobs").then(next => {
-      setJobs(next);
+      // Опрос идёт каждые 3 с: не перерисовываем список, если ничего не поменялось.
+      setJobs(current => sameJson(current, next) ? current : next);
       for (const job of next) {
         if (job.status === "done") tryShowPostInstallActivation(job.id, job);
       }
     }).catch(() => undefined),
-    command<ActionHistoryEntry[]>("list_action_history").then(setHistory).catch(() => undefined),
+    command<ActionHistoryEntry[]>("list_action_history")
+      .then(next => setHistory(current => sameJson(current, next) ? current : next)).catch(() => undefined),
     command<{ paused: boolean }>("get_install_queue_status").then(status => setQueuePaused(status.paused)).catch(() => undefined),
   ]), [tryShowPostInstallActivation]);
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 3000);
+    // В свёрнутом/скрытом окне не опрашиваем; при возврате — сразу обновляем.
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 3000);
+    const onVisible = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", onVisible);
     const unlisten = listen<ProgressEvent>("install-progress", ({ payload }) => {
       setJobs(current => {
         const found = current.find(j => j.id === payload.job_id);
@@ -87,7 +96,11 @@ export default function Installs() {
         tryShowPostInstallActivation(payload.job_id);
       }
     });
-    return () => { window.clearInterval(timer); void unlisten.then(fn => fn()); };
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      void unlisten.then(fn => fn());
+    };
   }, [load, tryShowPostInstallActivation]);
 
   const tourDemo = useTourDemo();
