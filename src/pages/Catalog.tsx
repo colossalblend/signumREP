@@ -910,6 +910,8 @@ export default function Catalog() {
             onChange={event => onSearchInput(event.target.value)}
             placeholder="Название, сокращение, ссылка App Store, номер или разработчик"
             aria-label="Поиск в каталоге"
+            aria-keyshortcuts="Control+K Meta+K"
+            data-global-search
             className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-slate-600"
             autoComplete="off"
             spellCheck={false}
