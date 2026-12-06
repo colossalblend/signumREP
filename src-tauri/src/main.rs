@@ -17,6 +17,7 @@ mod install_server;
 mod ipa_inspect;
 mod pty_login;
 mod settings_transfer;
+mod transfer_crypto;
 mod signing_profile;
 mod store_search;
 mod system_proxy;
