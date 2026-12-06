@@ -191,7 +191,9 @@ pub fn parse_ipa_metadata(ipa_path: &Path) -> Result<IpaMetadata, String> {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("Не удалось прочитать IPA: {e}"))?;
-        let name = entry.name().replace('\\', "/");
+        // zip 9: name() — Result (имя может быть не в UTF-8); такие записи не наши.
+        let Ok(name) = entry.name() else { continue };
+        let name = name.replace('\\', "/");
         if name.starts_with("Payload/")
             && name.ends_with(".app/Info.plist")
             && name.matches('/').count() == 2
@@ -1655,7 +1657,10 @@ fn extract_ipa_safely<R: Read + std::io::Seek>(
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
         let Some(rel) = entry.enclosed_name() else {
-            return Err(format!("недопустимый путь в архиве: {}", entry.name()));
+            return Err(format!(
+                "недопустимый путь в архиве: {}",
+                String::from_utf8_lossy(entry.name_raw())
+            ));
         };
         let out = root.join(&rel);
         if entry.is_dir() {
@@ -1671,7 +1676,7 @@ fn extract_ipa_safely<R: Read + std::io::Seek>(
                 if !real_parent.starts_with(&real_root) {
                     return Err(format!(
                         "путь в архиве выходит за пределы папки: {}",
-                        entry.name()
+                        rel.display()
                     ));
                 }
             }
@@ -1684,7 +1689,7 @@ fn extract_ipa_safely<R: Read + std::io::Seek>(
             if !symlink_target_inside_root(&rel, &target) {
                 return Err(format!(
                     "ссылка в архиве указывает за пределы папки: {}",
-                    entry.name()
+                    rel.display()
                 ));
             }
             let _ = fs::remove_file(&out);
@@ -2129,13 +2134,17 @@ pub fn repack_ipa(path: &Path) -> Result<(), String> {
 
         let mut order: Vec<usize> = (0..zin.len()).collect();
         order.sort_by_key(|&i| {
-            let name = zin.name_for_index(i).unwrap_or("").to_string();
+            let name = zin
+                .name_for_index(i)
+                .and_then(Result::ok)
+                .map(|n| n.into_owned())
+                .unwrap_or_default();
             (name != "iTunesMetadata.plist", name)
         });
 
         for i in order {
             let mut entry = zin.by_index(i).map_err(|e| e.to_string())?;
-            let name = entry.name().to_string();
+            let name = entry.name().map_err(|e| e.to_string())?.into_owned();
             if entry.is_dir() || name.starts_with("META-INF/") {
                 continue;
             }
@@ -2181,8 +2190,8 @@ mod repack_tests {
         repack_ipa(&path).unwrap();
 
         let mut out = ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
-        let names: Vec<String> = out.file_names().map(str::to_string).collect();
-        assert_eq!(out.by_index(0).unwrap().name(), "iTunesMetadata.plist");
+        let names: Vec<String> = out.file_names().map(|n| n.unwrap().into_owned()).collect();
+        assert_eq!(out.by_index(0).unwrap().name().unwrap(), "iTunesMetadata.plist");
         assert!(!names.iter().any(|n| n.starts_with("META-INF")));
 
         assert!(names.iter().any(|n| n.ends_with(".sinf")));

@@ -34,7 +34,7 @@ keyring = "3"
 aes-gcm = "0.10"
 plist = "1"
 flate2 = "1"
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 rcgen = "0.14"
 aes = "0.8"
 cbc = "0.1"

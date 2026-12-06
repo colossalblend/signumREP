@@ -299,7 +299,10 @@ fn extract_payload(app: Option<&AppHandle>, target: &Path) -> Result<(), String>
             let mut entry = archive
                 .by_index(i)
                 .map_err(|e| format!("Не удалось прочитать пакет: {e}"))?;
-            let name = entry.name().replace('\\', "/");
+            let name = entry
+                .name()
+                .map_err(|e| format!("Не удалось прочитать имя файла в пакете: {e}"))?
+                .replace('\\', "/");
             if name.contains("..") {
                 continue;
             }

@@ -17201,7 +17201,7 @@ fn cached_ipa_metadata(
         let mut archive = zip::ZipArchive::new(file).ok()?;
         for index in 0..archive.len() {
             let mut file = archive.by_index(index).ok()?;
-            let name = file.name().to_string();
+            let Ok(name) = file.name().map(|n| n.into_owned()) else { continue };
             if name.starts_with("Payload/") && name.ends_with(".app/Info.plist") && name.matches('/').count() == 2 {
                 let mut data = vec![];
                 file.read_to_end(&mut data).ok()?;
