@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apple_history;
+mod apple_http;
 mod apple_region;
 mod apple_signing;
 mod apple_store;
@@ -9105,12 +9106,9 @@ async fn itunes_lookup_bundle_id(adam_id: &str) -> Option<String> {
                 "https://itunes.apple.com/lookup?id={adam_id}&country={country}&entity=software"
             )
         };
-        let Ok(resp) = client.get(&url).send().await else {
+        let Ok(resp) = apple_http::get_with_retry(client.get(&url)).await else {
             continue;
         };
-        if !resp.status().is_success() {
-            continue;
-        }
         let Ok(value) = resp.json::<JsonValue>().await else {
             continue;
         };
@@ -9740,12 +9738,9 @@ async fn app_sold_in_storefront(adam_id: &str, iso2: &str) -> bool {
         return false;
     };
     let url = format!("https://itunes.apple.com/lookup?id={adam_id}&country={iso2}");
-    let Ok(response) = client.get(&url).send().await else {
+    let Ok(response) = apple_http::get_with_retry(client.get(&url)).await else {
         return false;
     };
-    if !response.status().is_success() {
-        return false;
-    }
     response
         .json::<JsonValue>()
         .await
@@ -10324,11 +10319,12 @@ async fn enrich_history_apps_from_itunes(apps: &mut [apple_history::HistoryApp])
                 break;
             }
             let joined = missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",");
-            let Ok(resp) = client
-                .get("https://itunes.apple.com/lookup")
-                .query(&[("id", joined.as_str()), ("country", country), ("entity", "software")])
-                .send()
-                .await
+            let Ok(resp) = apple_http::get_with_retry(
+                client
+                    .get("https://itunes.apple.com/lookup")
+                    .query(&[("id", joined.as_str()), ("country", country), ("entity", "software")]),
+            )
+            .await
             else {
                 continue;
             };
