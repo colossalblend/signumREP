@@ -109,3 +109,27 @@ Upstream 1.3.7 остаётся **встроенным запасным движ
 arm64-раннере (патч 0008); в приватном это задание пропускается. Как движок
 встроен в приложение и что проверено — `android/ENGINE.md`, раздел «Нативный
 движок ipatool-cpp».
+
+Состояние CI:
+
+* run [47651753707](https://github.com/colossalblend/signumREP/actions/runs/47651753707)
+  (коммит 56a4e5f): обе Android-сборки собрались и слинковались (NDK r30 образа
+  GitHub), но задания упали на шаге Inspect — `find -type f` не находил
+  `llvm-readelf` (в NDK это симлинк), артефакты не выгрузились. `linux-arm64` прошёл.
+* run [47653298849](https://github.com/colossalblend/signumREP/actions/runs/47653298849)
+  (коммит 87b2fd6, путь к `llvm-readelf` из NDK напрямую): **все 7 заданий
+  зелёные**. Inspect проверяет, что NEEDED — только `libz`/`libdl`/`libm`/`libc`
+  и интерпретатор `/system/bin/linker64`.
+
+| Сборка | Размер | SHA-256 |
+|---|---|---|
+| `ipatool-cpp-1.3.7-signum-android-arm64` | 38881144 | `4fc11718c8499dd177a3abd9fc49faaf8dd28941dabe2fa95ecd397de1a40011` |
+| `ipatool-cpp-1.3.7-signum-android-x86_64` | 38993672 | `37a21a70d1e631dbd709d28478e63eb4e56d5d18f4efaba07801ac445824f9cd` |
+| `ipatool-cpp-1.3.7-signum-linux-arm64` | — | `98bfaad678292efd4aa994d0a4686eb83a66c5157440f140e44891e95a7e4527` (требует glibc ≥ 2.34) |
+
+Обе Android-сборки дали один и тот же SHA-256 в обоих запусках. Проверено только
+то, что сборка проходит и файл имеет нужный вид (ELF aarch64 PIE, API 26,
+выравнивание 0x4000); **на Android-устройстве движок не запускался**, на
+arm64-Linux — тоже (только сборка и проверка glibc). Приложение кладёт
+arm64-сборку в APK как `lib/arm64-v8a/libipatool.so` — шаг в
+`build-android.yml`; локально — `scripts/fetch-ipatool-android.sh`.
