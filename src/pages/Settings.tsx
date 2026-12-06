@@ -188,9 +188,11 @@ export default function Settings() {
   useEffect(() => {
     Promise.all([
       command<AppSettings>("get_settings"),
-      command<number>("get_cache_size"),
-      command<CachedIpa[]>("list_cached_ipas"),
-      command<AppVersionInfo>("get_app_version_info"),
+      // Второстепенные данные не должны ронять весь экран: при сбое одного
+      // вызова раньше не показывались и сами настройки.
+      command<number>("get_cache_size").catch(() => null),
+      command<CachedIpa[]>("list_cached_ipas").catch(() => [] as CachedIpa[]),
+      command<AppVersionInfo>("get_app_version_info").catch(() => null),
       command<{ active: boolean; hasLog: boolean }>("get_diag_status").catch(() => ({ active: false, hasLog: false })),
     ])
       .then(async ([s, bytes, ipas, versionInfo, diag]) => {
@@ -203,9 +205,9 @@ export default function Settings() {
         setSavedSettings(next);
         setDetailedErrors(s.detailed_errors);
         applyAppearance(s);
-        setCache(formatBytes(bytes));
+        if (bytes !== null) setCache(formatBytes(bytes));
         setCachedIpas(ipas);
-        setAppVersion(versionInfo);
+        if (versionInfo) setAppVersion(versionInfo);
         setDiagActive(!!diag.active);
         setDiagHasLog(!!diag.hasLog);
         await loadRandomPassphrase(mode);
