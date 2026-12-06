@@ -9,6 +9,7 @@ import {
   command, developerApps, errorMessage, fetchAppStoreVersions, logUi,
   searchStoreApps, searchStoreDevelopers, resolveAppStoreVersionsIos, namedAppStoreVersions, prefetchAppLicense,
 } from "../lib/tauri";
+import type { LicensePrefetchStatus } from "../lib/tauri";
 import type {
   AppStoreVersion,
   CatalogApp,
@@ -226,6 +227,9 @@ export default function StoreSearch({
   const [purchasing, setPurchasing] = useState(false);
   const [purchaseNote, setPurchaseNote] = useState("");
   const [purchaseOk, setPurchaseOk] = useState(false);
+  // Ответ prefetch_app_license по открытому приложению: по нему «Купить на
+  // Apple ID» знает, бесплатное ли оно, и спрашивает подтверждение у платных.
+  const [licenseStatus, setLicenseStatus] = useState<LicensePrefetchStatus | null>(null);
   const [actionError, setActionError] = useState("");
   const [regionPlan, setRegionPlan] = useState<StoreRegionPlan | null>(null);
   const [regionPlanBusy, setRegionPlanBusy] = useState(false);
@@ -329,9 +333,12 @@ export default function StoreSearch({
   function prefetchLicense(selected: CatalogInstallOffer, request: number) {
     const adamId = selected.app_store_id?.trim();
     if (!adamId || selected.source !== "app_store" || !selected.in_store) return;
+    setLicenseStatus(null);
     void prefetchAppLicense(adamId)
       .then(status => {
-        if (status !== "acquired" || request !== versionsRequestRef.current) return;
+        if (request !== versionsRequestRef.current) return;
+        setLicenseStatus(status);
+        if (status !== "acquired") return;
         // Список был пуст, потому что приложения не было в покупках, —
         // теперь оно есть, перечитываем.
         if (versionsCountRef.current === 0) void loadVersions(selected, true);
@@ -343,7 +350,6 @@ export default function StoreSearch({
     const request = ++versionsRequestRef.current;
     if (!selected.app_store_id?.trim()) return;
     versionsCountRef.current = -1;
-    if (!refresh) prefetchLicense(selected, request);
     setVersionsLoading(true);
     setVersionsLoadingMore(false);
     setIosLoadingIds(new Set());
@@ -356,8 +362,12 @@ export default function StoreSearch({
     setVersionsTotal(0);
     setVersionsVisibleCount(VERSIONS_PAGE);
     setVersionsSearch("");
+    // Сначала запрос списка версий, потом prefetch: оба ходят через ipatool,
+    // и список не должен стоять в очереди за покупкой лицензии.
+    const pageRequest = fetchAppStoreVersions(selected.app_store_id, { refresh });
+    if (!refresh) prefetchLicense(selected, request);
     try {
-      const page = await fetchAppStoreVersions(selected.app_store_id, { refresh });
+      const page = await pageRequest;
       if (request !== versionsRequestRef.current) return;
       setVersionsRegionBlocked(!!page.regionBlocked);
       const versions = await namedAppStoreVersions(selected.app_store_id, page.versions || []);
@@ -499,6 +509,14 @@ export default function StoreSearch({
    *  iPhone для покупки не нужен, страну Apple ID команда не меняет,
    *  поэтому и подтверждение смены региона здесь не спрашиваем. */
   async function purchaseOnly(selected: CatalogInstallOffer) {
+    // Бесплатность подтверждают только ответы prefetch; «paid» — платное,
+    // остальное (страна, сбой) — цена не известна: тогда спрашиваем.
+    const knownFree = licenseStatus === "soft" || licenseStatus === "acquired" || licenseStatus === "cached";
+    if (!knownFree && !window.confirm(
+      licenseStatus === "paid"
+        ? `«${selected.title}» — платное приложение. Покупка спишет деньги с Apple ID. Продолжить?`
+        : `Не удалось проверить цену «${selected.title}». Если приложение платное, покупка спишет деньги с Apple ID. Продолжить?`,
+    )) return;
     setPurchasing(true);
     setPurchaseNote("");
     setPurchaseOk(false);
@@ -510,6 +528,8 @@ export default function StoreSearch({
       });
       setPurchaseOk(true);
       setPurchaseNote(message);
+      // Теперь приложение в покупках — перечитываем версии.
+      void loadVersions(selected, true);
     } catch (e) {
       setPurchaseOk(false);
       setPurchaseNote(errorMessage(e));
