@@ -19709,7 +19709,13 @@ async fn process_catalog(
     )
     .await;
     let _ = progress_task.await;
-    step.map_err(|e| app_data_backup::plan::restore_failed_message(&e))?;
+    step.map_err(|e| {
+        if is_job_cancelled(&state, job_id) {
+            app_data_backup::plan::restore_failed_message("восстановление отменено.")
+        } else {
+            app_data_backup::plan::restore_failed_message(&e)
+        }
+    })?;
     app_data_backup::finish_rollback(app, job_id);
     combine_region_outcome(
         Ok(()),

@@ -382,6 +382,7 @@ pub fn register_rollback(
     request: RollbackRequest,
 ) -> Result<(), String> {
     let root = root_dir(app)?;
+    plan::mark_registered_now(job_id);
     plan::set_password(job_id, request.backup_password);
     plan::save(
         &root,
@@ -441,7 +442,7 @@ pub async fn rollback_backup_step(
     let manifest = match result {
         Ok(m) => m,
         // Пароль нужен, а после перезапуска Signum его в памяти нет.
-        Err(e) if e == extract::NO_PASSWORD && password.is_none() && plan.backup_id.is_none() => {
+        Err(e) if e == extract::NO_PASSWORD && password.is_none() && !plan::registered_now(job_id) => {
             return Err(format!("{e} {}", plan::password_lost_message()))
         }
         Err(e) => return Err(e),
