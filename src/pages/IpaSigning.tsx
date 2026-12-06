@@ -601,7 +601,7 @@ export default function IpaSigning() {
                   onClick={() => setUdid(device.udid)}
                   className={`group relative flex items-center gap-3.5 rounded-2xl border p-4 text-left transition ${
                     selected
-                      ? "border-brand-400/40 bg-brand-500/10 shadow-[0_0_0_1px_rgba(91,108,240,0.12)]"
+                      ? "border-brand-400/40 bg-brand-500/10 shadow-[0_0_0_1px_rgb(var(--brand-500)/0.12)]"
                       : "border-white/[0.07] bg-black/10 hover:border-white/15 hover:bg-white/[0.03]"
                   }`}
                 >
@@ -632,7 +632,7 @@ export default function IpaSigning() {
                   <span
                     className={`grid h-6 w-6 shrink-0 place-items-center rounded-full border transition ${
                       selected
-                        ? "border-brand-400/50 bg-brand-500 text-white shadow-[0_0_12px_rgba(91,108,240,0.45)]"
+                        ? "border-brand-400/50 bg-brand-500 text-white shadow-[0_0_12px_rgb(var(--brand-500)/0.45)]"
                         : "border-white/15 bg-transparent text-transparent"
                     }`}
                     aria-hidden
