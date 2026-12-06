@@ -1576,3 +1576,20 @@ html.light .market-success-core { color: #047857; background: #d1fae5; }
   .market-backdrop.is-closing .market-sheet { animation: none !important; }
   .market-seller:hover, .market-row:hover, .app-card:hover .market-card-icon { transform: none; }
 }
+
+/* Скелеты загрузки: мягкий перелив вместо крутящегося индикатора. */
+.skeleton {
+  border-radius: 8px;
+  background:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--app-text) 7%, transparent) 50%, transparent 100%)
+      0 0 / 200% 100% no-repeat,
+    color-mix(in srgb, var(--app-text) 6%, transparent);
+  animation: signum-skeleton 1.4s ease-in-out infinite;
+}
+@keyframes signum-skeleton {
+  from { background-position: 150% 0, 0 0; }
+  to { background-position: -50% 0, 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+}

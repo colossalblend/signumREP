@@ -3,13 +3,15 @@ import {
   BadgeCheck, LayoutGrid, Maximize2, Minus, MonitorSmartphone, Settings,
   Smartphone, UserRound, X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import signumIcon from "../../assets/signum-icon.png";
 import { applyAppearance } from "../lib/appearance";
 import { command, setDetailedErrors } from "../lib/tauri";
 import type { AppSettings, AppVersionInfo } from "../types";
+import { preloadRoutes } from "../routes";
 import ClientOutdatedGate from "./ClientOutdatedGate";
+import { PageSkeleton } from "./Skeleton";
 
 import DragRegion from "./DragRegion";
 import IcloudSetupGate from "./IcloudSetupGate";
@@ -45,7 +47,7 @@ function WindowButton({ children, onClick, danger = false, label }: {
 }
 
 export default function Layout() {
-  const window = getCurrentWindow();
+  const appWindow = getCurrentWindow();
   const [appVersion, setAppVersion] = useState("1.2.3");
   const [showOnboarding, setShowOnboarding] = useState(() => !hasSeenOnboarding());
 
@@ -59,6 +61,14 @@ export default function Layout() {
     command<AppVersionInfo>("get_app_version_info")
       .then(info => setAppVersion(info.version))
       .catch(() => undefined);
+    // Остальные страницы подгружаем, когда окно освободится после старта.
+    const idle = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    const handle = idle ? idle(preloadRoutes, { timeout: 2500 }) : window.setTimeout(preloadRoutes, 1200);
+    return () => {
+      const cancelIdle = (globalThis as { cancelIdleCallback?: (h: number) => void }).cancelIdleCallback;
+      if (idle && cancelIdle) cancelIdle(handle);
+      else window.clearTimeout(handle);
+    };
   }, []);
 
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
@@ -110,15 +120,17 @@ export default function Layout() {
           {                                                                                            }
           <DragRegion className="h-11 min-h-[44px] min-w-0 flex-1 cursor-grab active:cursor-grabbing" />
           <div className="flex shrink-0 items-center" data-no-drag>
-            <WindowButton label="Свернуть" onClick={() => void window.minimize()}><Minus size={16} /></WindowButton>
-            <WindowButton label="Развернуть" onClick={() => void window.toggleMaximize()}><Maximize2 size={15} strokeWidth={1.75} /></WindowButton>
-            <WindowButton label="Закрыть" danger onClick={() => void window.close()}><X size={17} /></WindowButton>
+            <WindowButton label="Свернуть" onClick={() => void appWindow.minimize()}><Minus size={16} /></WindowButton>
+            <WindowButton label="Развернуть" onClick={() => void appWindow.toggleMaximize()}><Maximize2 size={15} strokeWidth={1.75} /></WindowButton>
+            <WindowButton label="Закрыть" danger onClick={() => void appWindow.close()}><X size={17} /></WindowButton>
           </div>
         </header>
         <UpdateBanners />
         <IcloudSetupGate />
         <main className="min-h-0 flex-1 overflow-y-auto">
-          <Outlet />
+          <Suspense fallback={<PageSkeleton />}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
       <ClientOutdatedGate />
