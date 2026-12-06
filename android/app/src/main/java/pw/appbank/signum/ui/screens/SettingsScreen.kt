@@ -195,6 +195,36 @@ fun SettingsScreen(
                 selected = s.ipatoolEngine,
                 onSelect = { vm.saveSettings(s.copy(ipatoolEngine = it)) },
             )
+            Spacer(Modifier.height(10.dp))
+            RowDivider()
+            Spacer(Modifier.height(8.dp))
+            Text("Движок", color = c.text, fontSize = 14.sp)
+            Spacer(Modifier.height(4.dp))
+            // Файл движка есть не в каждой сборке (его кладёт CI, в git его нет):
+            // без него «нативный» всё равно работал бы на Kotlin.
+            val nativeAvailable = remember { vm.engine.native.available() }
+            Text(
+                when {
+                    !nativeAvailable ->
+                        "В этой сборке нет нативного движка — всё работает на Kotlin-клиенте."
+                    s.storeEngine == "native" ->
+                        "ipatool-cpp (как на компьютере): вход, версии и загрузка идут через него. " +
+                            "Если он не справится, Signum сам повторит на Kotlin. Экспериментально — " +
+                            "после смены движка войдите в Apple ID заново."
+                    else ->
+                        "Kotlin — встроенный клиент Signum, проверен на телефонах. " +
+                            "ipatool (нативный) — тот же движок, что на компьютере, экспериментально."
+                },
+                color = c.muted,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            SegmentedControl(
+                options = listOf("kotlin" to "Kotlin", "native" to "ipatool (нативный)"),
+                selected = if (nativeAvailable) s.storeEngine else "kotlin",
+                onSelect = { if (nativeAvailable) vm.saveSettings(s.copy(storeEngine = it)) },
+            )
             Spacer(Modifier.height(8.dp))
             RowDivider()
             ToggleRow(
