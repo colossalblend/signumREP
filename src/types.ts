@@ -200,6 +200,8 @@ export interface PurchaseHistoryResult {
   sessionSaved?: boolean;
                                       
   fromCache?: boolean;
+  /** Когда список получен от Apple (unix-секунды). */
+  cachedAtUnix?: number | null;
                                        
   debugLogPath?: string | null;
   /** `reportproblem` — полная история; `library` — ipatool без кода, может быть неполной. */

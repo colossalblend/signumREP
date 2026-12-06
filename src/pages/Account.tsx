@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, CheckCircle2, Download, Eye, EyeOff, Globe, History, KeyRound, Library, LoaderCircle, LogOut,
+  AlertTriangle, CheckCircle2, Clock, Download, Eye, EyeOff, Globe, History, KeyRound, Library, LoaderCircle, LogOut,
   Plus, RefreshCw, Search, Smartphone, Trash2, UserRound, X,
 } from "lucide-react";
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -43,6 +43,23 @@ function accountStateLabel(state: SessionState): string {
 }
 
                                                                            
+/** «5 мин назад» / «2 ч назад» / «3 декабря, 14:05» — когда список истории был получен от Apple. */
+function formatHistoryAge(unixSecs: number, nowMs = Date.now()): string {
+  const diff = Math.max(0, Math.floor(nowMs / 1000) - unixSecs);
+  if (diff < 60) return "только что";
+  if (diff < 3600) return `${Math.floor(diff / 60)} мин назад`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} ч назад`;
+  const d = new Date(unixSecs * 1000);
+  const sameYear = d.getFullYear() === new Date(nowMs).getFullYear();
+  return d.toLocaleString("ru-RU", {
+    day: "numeric",
+    month: "long",
+    ...(sameYear ? {} : { year: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function normalizeSearchText(value: string): string {
   return (value || "")
     .normalize("NFKD")
@@ -193,6 +210,9 @@ export default function Account() {
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyNextBatchId, setHistoryNextBatchId] = useState<string | null>(null);
   const [historySearch, setHistorySearch] = useState("");
+  /** Когда показанный список получен от Apple (unix-секунды) и пришёл ли он из кэша на диске. */
+  const [historyFetchedAt, setHistoryFetchedAt] = useState<number | null>(null);
+  const [historyFromCache, setHistoryFromCache] = useState(false);
   const [historyMessage, setHistoryMessage] = useState("");
   const [historyError, setHistoryError] = useState("");
   /** Откуда текущий список: полная история reportaproblem или библиотека ipatool без кода. */
@@ -457,6 +477,8 @@ export default function Account() {
                                                                                    
     if (!opts?.keepList) {
       setHistoryItems([]);
+      setHistoryFetchedAt(null);
+      setHistoryFromCache(false);
       setHistorySource(null);
       setHistoryLoaded(false);
     }
@@ -476,7 +498,7 @@ export default function Account() {
     });
   }, []);
 
-  const applyHistoryResult = useCallback((result: PurchaseHistoryResult, opts?: { forceRefresh?: boolean }) => {
+  const applyHistoryResult = useCallback((result: PurchaseHistoryResult, opts?: { forceRefresh?: boolean; silent?: boolean }) => {
     const resultEmail = (result.email || "").trim().toLocaleLowerCase();
     const currentEmail = activeEmail.trim().toLocaleLowerCase();
                                                                                   
@@ -490,6 +512,8 @@ export default function Account() {
     setHistoryNeeds2fa(false);
     setHistory2fa("");
     setHistoryItems(apps);
+    setHistoryFetchedAt(result.cachedAtUnix ?? Math.floor(Date.now() / 1000));
+    setHistoryFromCache(!!result.fromCache);
     setHistorySource(result.source ?? "reportproblem");
     setHistoryLoaded(true);
     setHistoryError("");
@@ -498,7 +522,9 @@ export default function Account() {
     setHistoryHasMore(hasMore);
     setHistoryNextBatchId(hasMore ? nextId : null);
     const backendMsg = (result.message || "").trim();
-    if (backendMsg) {
+    if (opts?.silent) {
+      // Тихий показ кэша при открытии страницы — сообщения входа не трогаем.
+    } else if (backendMsg) {
       setHistoryMessage(backendMsg);
       setMessage(backendMsg);
     } else if (result.fromCache) {
@@ -665,6 +691,8 @@ export default function Account() {
                                                                                     
     if (!hasAccountProfile) {
       setHistoryItems([]);
+      setHistoryFetchedAt(null);
+      setHistoryFromCache(false);
       setHistorySource(null);
       setHistoryLoaded(false);
       setHistoryMessage("");
@@ -699,6 +727,8 @@ export default function Account() {
 
     historyAccountEmail.current = currentEmail;
     setHistoryItems([]);
+    setHistoryFetchedAt(null);
+    setHistoryFromCache(false);
       setHistorySource(null);
     setHistoryLoaded(false);
     setHistoryMessage("");
@@ -710,6 +740,30 @@ export default function Account() {
     setHistoryNeeds2fa(false);
     setSelectedHistoryIds([]);
   }, [activeEmail, historyLoaded]);
+
+  // Сохранённая история показывается сразу при открытии страницы и при смене
+  // Apple ID — без запроса к Apple (и без замка ipatool, так что и во время
+  // входа). Свежий список — только по «Обновить».
+  const historyLoadedRef = useRef(historyLoaded);
+  historyLoadedRef.current = historyLoaded;
+  useEffect(() => {
+    if (!activeEmail || !hasAccountProfile) return;
+    let cancelled = false;
+    void command<PurchaseHistoryResult | null>("get_cached_purchase_history", { email: activeEmail })
+      .then(result => {
+        if (cancelled || !result || !(result.apps || []).length) return;
+        // Пока ждали диск, список уже загрузили по кнопке — его не перетираем.
+        if (historyLoadedRef.current) return;
+        applyHistoryResult({ ...result, fromCache: true }, { silent: true });
+      })
+      .catch(() => {
+        /* нет кэша — история загрузится по кнопке, как раньше */
+      });
+    return () => {
+      cancelled = true;
+    };
+    // applyHistoryResult меняется вместе с activeEmail; повторно читать диск при каждом его изменении не нужно.
+  }, [activeEmail, hasAccountProfile]);
 
   // While the walkthrough runs, this page shows demo rows: it can explain the
   // history, the country picker and the login form without a real Apple ID.
@@ -1988,6 +2042,23 @@ export default function Account() {
 
         {!historyNeeds2fa && historyLoaded && historyItems.length > 0 && (
           <div className="mt-5 space-y-2">
+            {historyFromCache && historyFetchedAt && !tourDemo && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs text-amber-200/90">
+                <Clock size={14} className="shrink-0" />
+                <span className="min-w-0 flex-1">
+                  История от {formatHistoryAge(historyFetchedAt)}. Может быть устаревшей.
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary shrink-0 px-3 py-1.5 text-xs"
+                  disabled={historyLoading || historyLoadingMore || historyLoadingAll || busy || !canLoadHistory}
+                  onClick={() => void loadPurchaseHistory(undefined, { forceRefresh: true })}
+                >
+                  {historyLoading ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                  Обновить
+                </button>
+              </div>
+            )}
             <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-slate-600">
               <span>{purchaseRows.length} из {shownHistory.length}</span>
               {activeEmail && <span className="truncate">{activeEmail}</span>}

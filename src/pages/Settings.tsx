@@ -3,6 +3,7 @@ import { open, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { ChevronRight, ClipboardCopy, Cloud, Database, FileText, FolderOpen, GraduationCap, Info, KeyRound, LoaderCircle, Monitor, Moon, PackageOpen, Play, RefreshCw, Save, Square, Sun, Trash2, Wrench, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate } from "react-router-dom";
+import BonjourNotice from "../components/BonjourNotice";
 import PageHeader from "../components/PageHeader";
 import ToggleSwitch from "../components/ToggleSwitch";
 import { applyAppearance } from "../lib/appearance";
@@ -867,6 +868,7 @@ export default function Settings() {
               </div>
             </div>
           )}
+          {isWindowsClient() && <BonjourNotice />}
         </section>
       </div>
 
