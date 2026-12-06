@@ -1,6 +1,6 @@
 import { open, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { Download, LoaderCircle, ShieldAlert, Upload, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { command, errorMessage } from "../lib/tauri";
 
 /** Что лежит в файле `.signum` — ответ export/inspect/import. */
@@ -73,13 +73,32 @@ type Mode =
   | { kind: "export" }
   | { kind: "import"; path: string; summary: SignumFileSummary | null };
 
-export default function SettingsTransfer({ disabled }: { disabled?: boolean }) {
+type Props = {
+  disabled?: boolean;
+  /** Файл .signum, открытый двойным щелчком: сразу показываем импорт. */
+  importPath?: string | null;
+  onImportPathHandled?: () => void;
+};
+
+export default function SettingsTransfer({ disabled, importPath, onImportPathHandled }: Props) {
   const [mode, setMode] = useState<Mode>({ kind: "idle" });
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
+
+  useEffect(() => {
+    if (!importPath) return;
+    setDone("");
+    setError("");
+    setPassword("");
+    setRepeat("");
+    setMode({ kind: "import", path: importPath, summary: null });
+    onImportPathHandled?.();
+    window.setTimeout(() => document.getElementById("settings-transfer")?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importPath]);
 
   const reset = () => {
     setMode({ kind: "idle" });
@@ -154,7 +173,7 @@ export default function SettingsTransfer({ disabled }: { disabled?: boolean }) {
   };
 
   return (
-    <div className="mt-4">
+    <div id="settings-transfer" className="mt-4">
       <div className="flex items-start gap-3 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-4">
         <ShieldAlert size={18} className="mt-0.5 shrink-0 text-amber-300" />
         <p className="text-[11px] leading-5 text-amber-100/80">

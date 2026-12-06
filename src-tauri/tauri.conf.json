@@ -72,6 +72,26 @@
         },
         "background": "icons/dmg/background.png"
       }
-    }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "signumapp"
+        ],
+        "name": "Signum App Data",
+        "description": "Данные приложения iPhone (Signum)",
+        "role": "Editor",
+        "mimeType": "application/x-signumapp"
+      },
+      {
+        "ext": [
+          "signum"
+        ],
+        "name": "Signum Settings",
+        "description": "Перенос настроек Signum",
+        "role": "Editor",
+        "mimeType": "application/x-signum"
+      }
+    ]
   }
 }

@@ -9,6 +9,7 @@ mod auto_resign;
 mod apple_store;
 mod app_transfer;
 mod app_data_backup;
+mod file_open;
 mod auth_cache;
 mod child_guard;
 mod bank_creds_page;
@@ -26495,6 +26496,7 @@ fn main() {
         bank_otp: Arc::new(bank_otp::BankOtpStore::default()),
         tool_update_lock: Arc::new(Mutex::new(())),
     };
+    file_open::capture_startup_args();
     let mut builder = tauri::Builder::default();
     // Первым среди плагинов — так требует сам плагин.
     //
@@ -26512,6 +26514,8 @@ fn main() {
                 return;
             }
             show_window(app);
+            // Двойной щелчок по .signumapp / .signum при открытом Signum.
+            file_open::push(app, file_open::paths_from_args(&argv));
         }));
     }
     builder
@@ -26695,6 +26699,7 @@ fn main() {
             app_data_backup::inspect_app_data_file,
             app_data_backup::import_app_data_file,
             app_data_backup::cancel_app_data_operation,
+            file_open::take_opened_files,
             enqueue_catalog_export,
             enqueue_open_exports_folder,
             get_exports_dir,
@@ -26740,10 +26745,22 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running Signum")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                diag_log::on_exit(app);
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { .. } => diag_log::on_exit(app),
+            // macOS: файл открыт из Finder (аргументов запуска там нет).
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let paths: Vec<PathBuf> = urls
+                    .iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .filter(|p| file_open::is_openable(p))
+                    .collect();
+                if !paths.is_empty() {
+                    show_window(app);
+                }
+                file_open::push(app, paths);
             }
+            _ => {}
         });
 }
 
