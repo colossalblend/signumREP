@@ -33,4 +33,28 @@
     <string name="about_ne_nashlos_prilozheniya_chtoby">Не нашлось приложения, чтобы открыть ссылку: %1$s</string>
     <string name="about_ne_udalos_otkryt_ssylku">Не удалось открыть ссылку: %1$s</string>
     <string name="about_ne_udalos_otkryt_nastroyki">Не удалось открыть настройки Android.</string>
+    <!-- Размеры файлов -->
+    <string name="size_bytes">%1$s Б</string>
+    <string name="size_kb">%1$s КБ</string>
+    <string name="size_mb">%1$s МБ</string>
+    <string name="size_gb">%1$s ГБ</string>
+    <!-- SigningScreen -->
+    <string name="sign_svoy_fayl">Свой файл</string>
+    <string name="sign_ustanovka_ipa_fayla_na">Установка IPA-файла на iPhone по кабелю</string>
+    <string name="sign_fayl_ne_vybran">Файл не выбран</string>
+    <string name="sign_vyberite_ipa_iz_zagruzok">Выберите .ipa из «Загрузок», облака или мессенджера.</string>
+    <string name="sign_kopiruem">Копируем…</string>
+    <string name="sign_vybrat_fayl">Выбрать файл</string>
+    <string name="sign_ubrat">Убрать</string>
+    <string name="sign_versiya">Версия</string>
+    <string name="sign_minimalnaya_ios">Минимальная iOS</string>
+    <string name="sign_razmer">Размер</string>
+    <string name="sign_ustanovit_na_iphone">Установить на iPhone</string>
+    <string name="sign_vybrat_drugoy_fayl">Выбрать другой файл</string>
+    <string name="sign_prilozheniyu_nuzhna_ios_ili">Приложению нужна iOS %1$s или новее</string>
+    <string name="sign_na_podklyuchennom_iphone_ios">На подключённом iPhone iOS %1$s — установка, скорее всего, завершится ошибкой.</string>
+    <string name="sign_iphone_ne_podklyuchen">iPhone не подключён</string>
+    <string name="sign_fayl_mozhno_vybrat_zaranee">Файл можно выбрать заранее. Перед установкой подключите iPhone кабелем на вкладке «iPhone».</string>
+    <string name="sign_tolko_uzhe_podpisannye_fayly">Только уже подписанные файлы</string>
+    <string name="sign_android_stavit_ipa_kak">Android ставит IPA как есть: из App Store (через Signum), подписанные сертификатом разработчика или подготовленные на компьютере. Переподпись и настройки IPA (имя, bundle id, мин. iOS) доступны в Signum для компьютера.</string>
 </resources>
