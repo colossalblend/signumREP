@@ -83,3 +83,4 @@ tmp/
 *.dmg
 *.deb
 *.AppImage
+android/app/src/main/jniLibs/*/libipatool.so

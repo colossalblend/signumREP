@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Signum <signum@localhost>
+Date: Sun, 6 Dec 2026 13:00:00 +0000
+Subject: [PATCH] CMake: static Linux build on arm64 (multiarch paths, aarch64 objcopy target)
+
+Static Linux build: use the host's Debian multiarch library directory
+(CMAKE_LIBRARY_ARCHITECTURE) for libz.a/libminizip.a instead of a hard-coded
+x86_64-linux-gnu path, and the real BFD name elf64-littleaarch64 for objcopy
+asset embedding on aarch64. Enables a linux-arm64 build; x86_64 unchanged.
+---
+ CMakeLists.txt | 19 +++++++++++++------
+ 1 file changed, 13 insertions(+), 6 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -418,7 +418,7 @@
+     find_path(MINIZIP_INCLUDE_DIR NAMES minizip/zip.h zip.h
+               PATHS /usr/include /usr/local/include)
+     find_library(MINIZIP_LIBRARY NAMES minizip
+-                 PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu)
++                 PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu)
+     if(MINIZIP_INCLUDE_DIR AND MINIZIP_LIBRARY)
+         add_library(minizip::minizip INTERFACE IMPORTED)
+         target_include_directories(minizip::minizip INTERFACE ${MINIZIP_INCLUDE_DIR})
+@@ -535,7 +535,7 @@
+ # Fallback: scan common system paths if not found via vcpkg
+ if(NOT UNICORN_LIBRARY)
+     find_library(UNICORN_LIBRARY NAMES unicorn
+-        PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu
++        PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu
+               /opt/homebrew/lib)
+ endif()
+ if(NOT UNICORN_INCLUDE_DIR)
+@@ -871,7 +871,8 @@
+                 set(_OC_FMT  "elf64-x86-64")
+                 set(_OC_ARCH "i386:x86-64")
+             elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+-                set(_OC_FMT  "elf64-aarch64")
++                # [Signum] BFD name of the aarch64 ELF target ("elf64-aarch64" does not exist)
++                set(_OC_FMT  "elf64-littleaarch64")
+                 set(_OC_ARCH "aarch64")
+             else()
+                 set(_OC_FMT  "elf64-x86-64")
+@@ -913,10 +914,16 @@
+     # mbedTLS is built from source at the top of this file; link its static .a
+     # directly (curl was configured --with-mbedtls, so libcurl.a references its
+     # symbols, and the app crypto uses libmbedcrypto). zlib/minizip by full path.
+-    find_library(ZLIB_STATIC           NAMES libz.a      PATHS /usr/lib/x86_64-linux-gnu REQUIRED NO_DEFAULT_PATH)
++    # [Signum] Debian multiarch directory of the host (x86_64-linux-gnu,
++    # aarch64-linux-gnu, ...) instead of a hard-coded x86_64 path: linux-arm64.
++    set(_MULTIARCH "${CMAKE_LIBRARY_ARCHITECTURE}")
++    if(NOT _MULTIARCH)
++        set(_MULTIARCH "x86_64-linux-gnu")
++    endif()
++    find_library(ZLIB_STATIC           NAMES libz.a      PATHS /usr/lib/${_MULTIARCH} REQUIRED NO_DEFAULT_PATH)
+     find_library(MINIZIP_STATIC        NAMES libminizip.a
+-                 PATHS /usr/lib/x86_64-linux-gnu /usr/lib/gcc/x86_64-linux-gnu/11
+-                       /usr/lib/gcc/x86_64-linux-gnu/12 /usr/lib/gcc/x86_64-linux-gnu/13)
++                 PATHS /usr/lib/${_MULTIARCH} /usr/lib/gcc/${_MULTIARCH}/11
++                       /usr/lib/gcc/${_MULTIARCH}/12 /usr/lib/gcc/${_MULTIARCH}/13)
+ 
+     message(STATUS "Static mbedTLS:        ${MBEDTLS_INSTALL_DIR}")
+     message(STATUS "Static zlib:           ${ZLIB_STATIC}")
+-- 
+2.43.0
+

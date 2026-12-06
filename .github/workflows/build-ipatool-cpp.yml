@@ -6,9 +6,11 @@ name: Build ipatool-cpp (engine v5)
 # .github/workflows/release.yml: статическая сборка, на *nix mbedTLS/curl/unicorn
 # собираются из исходников, на Windows — MSVC + vcpkg (static) с overlay mbedtls.
 #
-# Linux и macOS собираются тем же scripts/build-ipatool-cpp.sh, что и локально.
-# Результат — артефакты Actions (в релиз не публикуется): разложить по
-# apple-tools/<платформа>/v5/ и обновить sha256 в SOURCE.json.
+# Linux, macOS и Android собираются тем же scripts/build-ipatool-cpp.sh, что и
+# локально. Результат — артефакты Actions (в релиз не публикуется): разложить по
+# apple-tools/<платформа>/v5/ и обновить sha256 в SOURCE.json. Android-сборка
+# (патч 0007, NDK) кладётся в приложение как
+# android/app/src/main/jniLibs/<ABI>/libipatool.so — см. android/ENGINE.md.
 
 "on":
   workflow_dispatch:
@@ -65,6 +67,80 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: ipatool-cpp-signum-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Нативный arm64-раннер (патч 0008 убрал x86_64-пути из статической сборки).
+  # Такие раннеры бесплатны только для публичных репозиториев — в приватном
+  # задание пропускается, а не висит в очереди без раннера.
+  linux-arm64:
+    name: linux-arm64
+    runs-on: ubuntu-24.04-arm
+    if: ${{ !github.event.repository.private }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config python3 \
+            libcurl4-openssl-dev libminizip-dev zlib1g-dev libbz2-dev
+
+      - name: Build (static)
+        run: ./scripts/build-ipatool-cpp.sh --static --out dist
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ipatool-cpp-signum-linux-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  android:
+    name: android-${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # arm64-v8a идёт в APK; x86_64 — для эмуляторов и проверки, в APK не
+        # кладётся (папка x86_64 в jniLibs сменила бы основную ABI приложения
+        # на эмуляторе, и libsapsigner.so, который есть только под arm64, пропал бы).
+        abi: [arm64-v8a, x86_64]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build python3
+
+      - name: Build (NDK, static deps)
+        run: |
+          # На образах GitHub NDK уже установлен; r27+ (16 КБ страницы).
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $NDK"
+          ./scripts/build-ipatool-cpp.sh --android "${{ matrix.abi }}" --ndk "$NDK" --out dist
+
+      - name: Inspect
+        run: |
+          f="$(ls dist/ipatool-cpp-*-signum-android-*)"
+          file "$f"
+          R="$(dirname "$(find "${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}" -name llvm-readelf -type f | head -n1)")"
+          "$R/llvm-readelf" -d "$f" | grep NEEDED
+          "$R/llvm-readelf" -l "$f" | grep -E 'LOAD|interpreter'
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ipatool-cpp-signum-android-${{ matrix.abi }}
           path: dist/*
           if-no-files-found: error
 
