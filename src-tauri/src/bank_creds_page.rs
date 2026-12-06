@@ -275,7 +275,7 @@ pub async fn publish_creds_page(
         created: Instant::now(),
     };
     {
-        let mut g = server_state().lock().unwrap();
+        let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                                         
         g.sessions
             .retain(|_, s| s.created.elapsed() < Duration::from_secs(30 * 60));
@@ -288,7 +288,7 @@ pub async fn publish_creds_page(
 
                                                         
 pub fn update_job_status(job_id: &str, phase: &str, percent: f64, message: &str, status: &str) {
-    let mut g = server_state().lock().unwrap();
+    let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for s in g.sessions.values_mut() {
         if s.job_id == job_id {
             s.phase = phase.to_string();
@@ -302,7 +302,7 @@ pub fn update_job_status(job_id: &str, phase: &str, percent: f64, message: &str,
                                                                          
 pub fn stop_all() {
     STOP.store(true, Ordering::Relaxed);
-    let mut g = server_state().lock().unwrap();
+    let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     g.sessions.clear();
     g.running = false;
     PORT.store(0, Ordering::Relaxed);
@@ -310,7 +310,7 @@ pub fn stop_all() {
 
                                               
 pub fn has_active_sessions() -> bool {
-    let mut g = server_state().lock().unwrap();
+    let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     g.sessions
         .retain(|_, s| s.created.elapsed() < Duration::from_secs(30 * 60));
     !g.sessions.is_empty()
@@ -318,7 +318,7 @@ pub fn has_active_sessions() -> bool {
 
 async fn ensure_server_running() -> Result<(), String> {
     {
-        let g = server_state().lock().unwrap();
+        let g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if g.running && PORT.load(Ordering::Relaxed) != 0 {
             return Ok(());
         }
@@ -334,7 +334,7 @@ async fn ensure_server_running() -> Result<(), String> {
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     PORT.store(port, Ordering::Relaxed);
     {
-        let mut g = server_state().lock().unwrap();
+        let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         g.port = port;
         g.running = true;
     }
@@ -367,7 +367,7 @@ async fn ensure_server_running() -> Result<(), String> {
                 let _ = socket.shutdown().await;
             });
         }
-        let mut g = server_state().lock().unwrap();
+        let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         g.running = false;
         PORT.store(0, Ordering::Relaxed);
     });
@@ -419,7 +419,7 @@ fn handle_path(path: &str) -> (&'static str, &'static str, String) {
 }
 
 fn get_session(token: &str) -> Option<CredsPageSession> {
-    let mut g = server_state().lock().unwrap();
+    let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     g.sessions
         .retain(|_, s| s.created.elapsed() < Duration::from_secs(30 * 60));
     g.sessions.get(token).cloned()
