@@ -225,9 +225,15 @@ export default function StoreSearch({
   const [busy, setBusy] = useState(false);
   const [purchasing, setPurchasing] = useState(false);
   const [purchaseNote, setPurchaseNote] = useState("");
+  const [purchaseOk, setPurchaseOk] = useState(false);
   const [actionError, setActionError] = useState("");
   const [regionPlan, setRegionPlan] = useState<StoreRegionPlan | null>(null);
   const [regionPlanBusy, setRegionPlanBusy] = useState(false);
+
+  // Итог покупки относится к одному окну приложения: закрыли окно — забыли.
+  useEffect(() => {
+    if (!offer) setPurchaseNote("");
+  }, [offer]);
 
   // Поиск по разработчику. Отдельный режим, а не примесь к обычному поиску:
   // искать студию и искать приложение — разные задачи, и смешанный список
@@ -426,6 +432,7 @@ export default function StoreSearch({
         : "Версия доступна в App Store и будет привязана к Apple ID перед установкой.",
       show_account_versions: false,
     };
+    setPurchaseNote("");
     setOffer(next);
     void loadVersions(next);
   }
@@ -466,18 +473,23 @@ export default function StoreSearch({
     }
   }
 
-  /** Закрепить приложение за Apple ID, ничего не скачивая. */
+  /** Закрепить приложение за Apple ID, ничего не скачивая.
+   *  iPhone для покупки не нужен, страну Apple ID команда не меняет,
+   *  поэтому и подтверждение смены региона здесь не спрашиваем. */
   async function purchaseOnly(selected: CatalogInstallOffer) {
     setPurchasing(true);
     setPurchaseNote("");
+    setPurchaseOk(false);
     try {
       const message = await command<string>("purchase_app_only", {
         appStoreId: selected.app_store_id ?? null,
         bundleId: selected.bundle_id ?? null,
         title: selected.title,
       });
+      setPurchaseOk(true);
       setPurchaseNote(message);
     } catch (e) {
+      setPurchaseOk(false);
       setPurchaseNote(errorMessage(e));
     } finally {
       setPurchasing(false);
@@ -1177,9 +1189,24 @@ export default function StoreSearch({
                 <Download size={15} />
                 Скачать файл
               </button>
+              {/* Уже купленное (source «restore») покупать незачем — кнопку прячем. */}
+              {offer.source === "app_store" && regionPlan?.action !== "owned" && (
+                <button className="btn-secondary w-full" disabled={busy || purchasing} onClick={() => void purchaseOnly(offer)}>
+                  {purchasing ? <LoaderCircle size={15} className="animate-spin" /> : <ShoppingBag size={15} />}
+                  Купить на Apple ID
+                </button>
+              )}
               <button className="btn-secondary w-full" disabled={busy} onClick={() => setOffer(null)}>
                 Отмена
               </button>
+              {purchaseNote && (
+                <p
+                  role={purchaseOk ? "status" : "alert"}
+                  className={`px-1 text-xs leading-5 whitespace-pre-line ${purchaseOk ? "text-emerald-300" : "text-rose-300"}`}
+                >
+                  {purchaseNote}
+                </p>
+              )}
             </div>
           </div>
         </div>
