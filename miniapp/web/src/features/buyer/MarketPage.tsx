@@ -155,7 +155,7 @@ export default function MarketPage() {
             </h2>
             <span className="t-xs t-faint">{countLabel(sellers.length, "продавец", "продавца", "продавцов")}</span>
           </div>
-          <SellerStrip sellers={sellers} active={seller} onPick={setSeller} />
+          <SellerStrip sellers={sellers} active={seller} onPick={setSeller} animateIn={!fromCache} />
         </section>
       ) : loading && !view ? (
         <section className="market-sellers" aria-hidden="true">
