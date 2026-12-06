@@ -98,6 +98,8 @@ function ResultIcon({ url, name, large = false, small = false }: {
       className={`${size} shrink-0 object-cover`}
       referrerPolicy="no-referrer"
       draggable={false}
+      loading="lazy"
+      decoding="async"
       onError={() => setBroken(true)}
     />
   );
@@ -120,7 +122,7 @@ function StoreHitCard({ hit, onClick, dataTour }: {
       type="button"
       data-tour={dataTour}
       onClick={onClick}
-      className="panel app-card group"
+      className="panel app-card cv-card group"
     >
       <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-brand-500 opacity-20 blur-3xl transition group-hover:opacity-35" />
       <div className="flex items-start justify-between gap-3">
@@ -133,6 +135,8 @@ function StoreHitCard({ hit, onClick, dataTour }: {
               alt=""
               draggable={false}
               referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
               onError={() => setBroken(true)}
               className="relative h-[78px] w-[78px] rounded-[20px] object-cover drop-shadow-icon-lg ring-1 ring-white/20"
             />
@@ -897,7 +901,7 @@ export default function StoreSearch({
               return (
                 <div
                   key={hit.appStoreId}
-                  className={`panel flex items-center gap-3 p-3 transition ${
+                  className={`cv-row panel flex items-center gap-3 p-3 transition ${
                     on ? "border-brand-400/35 bg-brand-500/[0.07]" : "hover:border-white/[0.12] hover:bg-white/[0.04]"
                   }`}
                 >

@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { ArrowDown, ArrowUp, ArrowUpCircle, ArrowUpRight, CheckCircle2, CircleDashed, Copy, Download, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2, X, XCircle } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ActivationModal from "../components/ActivationModal";
 import PageHeader from "../components/PageHeader";
@@ -187,6 +187,9 @@ export default function Installs() {
     }
   }
 
+  // Стабильный колбэк для memo-строк заданий: прогресс одного задания не должен
+  // перерисовывать весь список.
+  const reloadJobs = useCallback(() => { void load(); }, [load]);
   const shownJobs = useMemo(() => (tourJob ? [tourJob, ...jobs] : jobs), [jobs, tourJob]);
   const filteredJobs = useMemo(() => shownJobs.filter(job => {
     if (jobFilter === "active") return job.status === "queued" || job.status === "running";
@@ -318,7 +321,7 @@ export default function Installs() {
             )}
           </div>
         </div>
-      ) : filteredJobs.map(job => <div className="mb-3" key={job.id}><JobRow job={job} demo={job.id === tourInstallJob.id} onChanged={() => void load()} /></div>)}
+      ) : filteredJobs.map(job => <div className="cv-row mb-3" key={job.id}><JobRow job={job} demo={job.id === tourInstallJob.id} onChanged={reloadJobs} /></div>)}
     </div>
     {history.length > 0 && (
       <section className="mt-10">
@@ -350,7 +353,7 @@ export default function Installs() {
   </div>;
 }
 
-function JobRow({ job, onChanged, demo = false }: { job: InstallJob; onChanged: () => void; demo?: boolean }) {
+function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChanged: () => void; demo?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const Icon = job.status === "done" ? CheckCircle2 : job.status === "failed" ? XCircle : job.status === "cancelled" ? X : job.status === "running" ? LoaderCircle : CircleDashed;
@@ -454,6 +457,10 @@ function JobRow({ job, onChanged, demo = false }: { job: InstallJob; onChanged: 
     </div>
   </div>;
 }
+
+// Строка задания в memo: события прогресса меняют только своё задание (map со spread),
+// остальные строки сохраняют ссылку и не перерисовываются.
+const JobRow = memo(JobRowImpl);
 
 function errorHint(message: string, exportJob = false): string {
   const value = message.toLowerCase();
