@@ -7426,15 +7426,50 @@ async fn resolve_app_store_versions_labels(
         return Err("Не указан корректный идентификатор App Store".into());
     }
     let expected = active_account_email(&app).ok_or_else(|| "Войдите в Apple ID".to_string())?;
-    let mut labels = HashMap::new();
-    for id in input.external_version_ids.into_iter().take(MIN_IOS_PAGE) {
+    let ids: Vec<String> = input
+        .external_version_ids
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .take(MIN_IOS_PAGE)
+        .collect();
+    let usable = |id: &str, label: &str| {
+        label != id
+            && !label.trim().is_empty()
+            && !(label.chars().all(|c| c.is_ascii_digit()) && label.len() >= 8)
+    };
+    let mut labels: HashMap<String, String> = apple_store::cached_version_labels(&adam_id, &ids)
+        .into_iter()
+        .filter(|(id, label)| usable(id, label))
+        .collect();
+    if !labels.is_empty() {
+        let _ = on_update.send(labels.clone());
+    }
+    // Сначала весь остаток страницы — одним параллельным пакетом через
+    // собственный Store-клиент (до VERSION_LABEL_CONCURRENCY запросов разом,
+    // сессия клонируется). Раньше каждая сборка шла отдельно и по очереди.
+    let anisette = resolve_store_sap_helper(&app);
+    let pending: Vec<String> = ids.iter().filter(|id| !labels.contains_key(*id)).cloned().collect();
+    if !pending.is_empty() && apple_store::helper_available(anisette.as_deref()) {
+        let native = apple_store::version_displays(anisette.as_deref(), &expected, &adam_id, &pending).await;
+        let fresh: HashMap<String, String> = native
+            .into_iter()
+            .filter(|(id, label)| usable(id, label))
+            .collect();
+        if !fresh.is_empty() {
+            let _ = on_update.send(fresh.clone());
+            labels.extend(fresh);
+        }
+    }
+    // Остаток — через ipatool. Здесь строго по одной: движки делят одну
+    // cookie-банку, параллельные записи портят сессию.
+    for id in ids.into_iter().filter(|id| !labels.contains_key(id)).collect::<Vec<_>>() {
         let state = app.state::<AppState>();
         let _guard = state.ipatool_lock.lock().await;
         let actual = ensure_active_ipatool_session(&app).await?;
         if actual != expected { return Err("Apple ID изменился. Откройте приложение заново.".into()); }
-        let rows = label_version_page(&app, &adam_id, &VersionPickerList::default(), vec![id.clone()], true).await;
-        if let Some(row) = rows.first().filter(|row| row.version != id) {
-            let label = row.version.clone();
+        let found = ipatool_version_labels(&app, &adam_id, std::slice::from_ref(&id)).await;
+        if let Some(label) = found.get(&id).filter(|label| usable(&id, label)).cloned() {
             labels.insert(id.clone(), label.clone());
             let _ = on_update.send(HashMap::from([(id, label)]));
         }
@@ -7469,6 +7504,37 @@ async fn resolve_app_store_versions_ios(
     let mut known = apple_store::cached_version_min_ios(&adam_id, &ids);
     known.retain(|_, value| valid_min_ios(value));
     if !known.is_empty() { let _ = on_update.send(known.clone()); }
+    // Параллельный проход: собственный Store-клиент отвечает на всю страницу
+    // разом (до MIN_IOS_CONCURRENCY запросов одновременно), каждый результат
+    // сразу уходит в окно. ipatool остаётся запасным и идёт по одной сборке —
+    // параллельно ему нельзя из-за общей cookie-банки.
+    let pending: Vec<String> = ids.iter().filter(|ext| !known.contains_key(*ext)).cloned().collect();
+    if !pending.is_empty() {
+        {
+            let state = app.state::<AppState>();
+            let _guard = state.ipatool_lock.lock().await;
+            if !apple_store::load_session(&expected).is_some_and(|session| session.is_ready()) {
+                if let Ok(IpatoolKeychain::Passphrase(passphrase)) = resolve_ipatool_keychain(&app) {
+                    apple_store::load_ipatool_session(&expected, &passphrase);
+                }
+            }
+        }
+        let helper = resolve_store_sap_helper(&app);
+        let channel = on_update.clone();
+        let batch = apple_store::version_min_ios_batch(
+            helper.as_deref(),
+            &expected,
+            &adam_id,
+            &pending,
+            move |ext: &str, value: &str| {
+                if valid_min_ios(value) {
+                    let _ = channel.send(HashMap::from([(ext.to_string(), value.to_string())]));
+                }
+            },
+        )
+        .await;
+        known.extend(batch.into_iter().filter(|(_, value)| valid_min_ios(value)));
+    }
     for ext in ids {
         if known.contains_key(&ext) { continue; }
         let state = app.state::<AppState>();
