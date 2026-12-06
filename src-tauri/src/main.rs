@@ -7666,6 +7666,20 @@ async fn fetch_app_store_versions(
     } else {
         (input.limit as usize).clamp(1, 40)
     };
+    let page_key = format!("{adam_id}:{offset}:{limit}");
+    // Готовая страница из кэша активного Apple ID отдаётся без ipatool_lock:
+    // иначе список версий стоял бы в очереди за фоновой покупкой лицензии
+    // (prefetch_app_license) или чужой загрузкой, хотя ipatool ему не нужен.
+    if !input.refresh && !DEMO_MODE {
+        let owner_matches = stored_auth_email(&app)
+            .map(|email| normalize_account_email(&email))
+            .is_some_and(|email| state.account_cache_owner.lock().unwrap().as_deref() == Some(email.as_str()));
+        if owner_matches {
+            if let Some(page) = state.version_page_cache.lock().unwrap().get(&page_key).cloned() {
+                return Ok(page);
+            }
+        }
+    }
     let _guard = state.ipatool_lock.lock().await;
     ensure_active_ipatool_session(&app).await?;
     if DEMO_MODE {
@@ -7689,7 +7703,6 @@ async fn fetch_app_store_versions(
         });
     }
 
-    let page_key = format!("{adam_id}:{offset}:{limit}");
     // «Обновить» right after an answer (or a second request queued behind the
     // first on ipatool_lock) re-uses it instead of another 5–15 s spawn.
     let refresh = input.refresh && recent_version_list_check(&app, adam_id).is_none();
@@ -12661,7 +12674,7 @@ async fn run_ipatool_login_once(
             ));
             Ok(())
         }
-        Err(error) if is_cookie_lock_error(&error) => {
+        Err(error) if is_cookie_lock_error(&error) && take_login_retry("cookie lock") => {
             cleanup_stale_cookie_lock(true);
             match run_process_raw_error(program, args, Duration::from_secs(180), None).await {
                 Ok(output) if is_two_factor_error(&output) => {
@@ -12860,20 +12873,55 @@ mod cookie_jar_swap_tests {
     }
 }
 
+/// Один автоматический повтор входа с паролем на весь вход (кнопку «Войти»).
+///
+/// Каждый повтор — ещё один парольный запрос к Apple подряд, а это прямой путь
+/// к временной блокировке Apple ID. IPA_Downloader не повторяет вход сам вовсе;
+/// мы оставляем один повтор на чисто локальные сбои (занятый cookies.lock,
+/// нечитаемый стор, сбой anisette) — и никогда после того, как Apple уже
+/// ответил про пароль или код. Вход сериализован ipatool_lock, поэтому
+/// достаточно одного флага на процесс; сбрасывается в начале login_apple.
+static LOGIN_RETRY_SPENT: AtomicBool = AtomicBool::new(false);
+
+fn reset_login_retry_budget() {
+    LOGIN_RETRY_SPENT.store(false, Ordering::Relaxed);
+}
+
+fn take_login_retry(reason: &str) -> bool {
+    let granted = !LOGIN_RETRY_SPENT.swap(true, Ordering::Relaxed);
+    ipatool_debug_log(&format!(
+        "login retry {reason}: {}",
+        if granted { "once" } else { "skipped, budget spent" }
+    ));
+    granted
+}
+
+/// Apple уже ответил про сами учётные данные или код: повтор с тем же паролем
+/// ничего не изменит и только добавит попытку входа.
+fn apple_answered_on_credentials(error: &str) -> bool {
+    error.starts_with("SIGNUM_2FA_REQUIRED")
+        || is_two_factor_error(error)
+        || is_fatal_account_error(error)
+        || is_invalid_2fa_code_error(error)
+        || is_stale_2fa_code_error(error)
+        || is_apple_opaque_auth_response(error)
+}
+
 async fn run_ipatool_login(program: &str, args: &[String], password: &str) -> Result<(), String> {
     move_libcurl_jar_aside_for(program);
     match run_ipatool_login_once(program, args, password).await {
         Ok(()) => Ok(()),
-        Err(error) if is_corrupt_saved_login_error(&error) => {
+        Err(error) if apple_answered_on_credentials(&error) => Err(error),
+        Err(error)
+            if is_corrupt_saved_login_error(&error) && take_login_retry("store corrupt") =>
+        {
             ipatool_debug_log("login: unreadable session store, resetting and retrying once");
             reset_ipatool_local_store();
             cleanup_stale_cookie_lock(true);
             run_ipatool_login_once(program, args, password).await
         }
         // Anisette can flake on first try even with iCloud present — one recovery pass.
-        Err(error)
-            if is_anisette_failure_text(&error) && !error.starts_with("SIGNUM_2FA_REQUIRED") =>
-        {
+        Err(error) if is_anisette_failure_text(&error) && take_login_retry("anisette") => {
             clear_stale_apple_adi_cache();
             ensure_apple_mobile_device_service();
             if let Some(parent) = Path::new(program).parent() {
@@ -13042,12 +13090,33 @@ async fn login_catalog_with_fallback(
         .and_then(|engines| engines.get(email).cloned());
     let mut candidates = login_tool_paths(app);
     let engine_order: Vec<String> = candidates.iter().map(|(engine, _)| engine.clone()).collect();
+    // Движок v5 (ipatool-cpp 1.3.7) на месте — входим одним движком, как
+    // IPA_Downloader: без перебора и без сброса ~/.ipatool между попытками.
+    // Каждый запасной движок — ещё один парольный вход подряд для Apple.
+    let cpp_present = candidates
+        .iter()
+        .any(|(_, tools)| is_cpp_ipatool(&tools.ipatool));
+    let mut switched_engine = false;
     if continuing_two_factor {
         if let Some(engine) = preferred.as_deref() {
             candidates.retain(|(candidate, _)| candidate == engine);
         }
-    } else if let Ok(mut engines) = state.login_2fa_engine.lock() {
-        engines.remove(email);
+    } else {
+        let hint = state.login_2fa_engine.lock().ok().and_then(|mut engines| {
+            engines.remove(email);
+            engines.remove(&next_engine_hint_key(email))
+        });
+        // Прошлый вход этим движком упал на ответе Apple, который другой движок
+        // переживает (301/204/404), и человек сам нажал «Войти» ещё раз.
+        if let Some(hint) = hint.filter(|hint| {
+            candidates.iter().any(|(candidate, _)| candidate == hint)
+        }) {
+            switched_engine = candidates.first().is_some_and(|(first, _)| *first != hint);
+            candidates.retain(|(candidate, _)| *candidate == hint);
+        }
+    }
+    if cpp_present {
+        candidates.truncate(1);
     }
     if candidates.is_empty() {
         let error = "Не получается подготовить вход — не хватает файлов. Переустановите Signum.".to_string();
@@ -13072,7 +13141,9 @@ async fn login_catalog_with_fallback(
         V6_RUNTIME_SELECTED.store(engine == "v6", Ordering::Relaxed);
         refresh_v6_identity(app, Some(email));
         let _v6_runtime_guard = V6LoginRuntimeGuard(app.clone());
-        if index > 0 && (engine == "v6" || !current_ipatool_session_exists()) {
+        if (index > 0 || switched_engine)
+            && (engine == "v6" || !current_ipatool_session_exists())
+        {
             ipatool_debug_log(&format!(
                 "login fallback reset store before engine={engine}"
             ));
@@ -13307,6 +13378,24 @@ async fn login_catalog_with_fallback(
                         last_error = error;
                         continue;
                     }
+                    if engine_specific && !continuing_two_factor && cpp_present {
+                        if let Some(next) = next_engine.as_ref() {
+                            // Сам другой движок не запускаем — это был бы второй
+                            // парольный вход подряд. Следующий вход по нажатию
+                            // человека пойдёт другим движком.
+                            if let Ok(mut engines) = state.login_2fa_engine.lock() {
+                                engines.insert(next_engine_hint_key(email), next.clone());
+                            }
+                            auth_stage(
+                                "catalog-apple-opaque",
+                                email,
+                                &format!("fallback=on-retry engine={next}"),
+                            );
+                            return Err(format!(
+                                "{APPLE_UNAVAILABLE_MARKER} Apple не принял вход этим способом. Нажмите «Войти» ещё раз — Signum войдёт другим способом."
+                            ));
+                        }
+                    }
                     if engine_specific && continuing_two_factor {
                         if let Some(next) = next_engine {
                             // The code belongs to this engine's sign-in, so a
@@ -13399,6 +13488,7 @@ async fn login_apple(
 
     let _kbsync_cancel = KbsyncCancelGuard::new();
     let _guard = state.ipatool_lock.lock().await;
+    reset_login_retry_budget();
     // Проверку обновлений движка здесь больше не ждём: это сетевой запрос к
     // tools.php (до 20 с таймаута, а при новой версии — ещё и скачивание),
     // который выполнялся под ipatool_lock прямо перед входом. Обновление уже
@@ -13438,8 +13528,9 @@ async fn login_apple(
     let login_result = match login_result {
         Err(error)
             if providing_2fa
-                && !is_invalid_2fa_code_error(&error)
-                && is_transient_2fa_check_error(&error) =>
+                && !apple_answered_on_credentials(&error)
+                && is_transient_2fa_check_error(&error)
+                && take_login_retry("2fa transient") =>
         {
             ipatool_debug_log("login 2fa transient retry");
             tokio::time::sleep(Duration::from_millis(800)).await;
@@ -14213,6 +14304,12 @@ fn opaque_auth_status_of_error(error: &str) -> Option<u16> {
 /// another engine can still sign in. 403/500 are Apple-side refusals.
 fn is_engine_specific_opaque_auth_error(error: &str) -> bool {
     matches!(opaque_auth_status_of_error(error), Some(301 | 204 | 404))
+}
+
+/// Ключ в `login_2fa_engine` для движка, которым пойдёт следующий вход по
+/// нажатию человека (после ответа Apple, который переживает другой движок).
+fn next_engine_hint_key(email: &str) -> String {
+    format!("{email}#next-login-engine")
 }
 
 fn next_login_engine(order: &[String], current: &str) -> Option<String> {
@@ -16906,6 +17003,10 @@ async fn purchase_app_only(
             // is now wrong; without this the picker kept saying «нет в
             // покупках» until the cache expired or «Обновить» was pressed.
             if let Some(id) = store_id {
+                // Задача установки/скачивания с этого Apple ID не повторит purchase.
+                if let Some(email) = active_account_email(&app) {
+                    remember_prefetched_license(&email, id);
+                }
                 forget_version_list_checks(Some(id));
                 state.version_probe_cache.lock().unwrap().remove(id);
                 state.version_picker_cache.lock().unwrap().remove(id);
