@@ -16773,6 +16773,141 @@ async fn purchase_app_only(
     }
 }
 
+/// Лицензии, уже полученные заранее (при открытии окна приложения), по паре
+/// «Apple ID + adamId». Задача установки/скачивания смотрит сюда и не делает
+/// второй `purchase`, а значит не ждёт лишние 5–20 с.
+fn prefetched_licenses() -> &'static StdMutex<HashSet<String>> {
+    static SET: OnceLock<StdMutex<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(|| StdMutex::new(HashSet::new()))
+}
+
+fn prefetched_license_key(email: &str, adam_id: &str) -> String {
+    format!("{}:{}", normalize_account_email(email), adam_id.trim())
+}
+
+fn license_prefetched(email: &str, adam_id: &str) -> bool {
+    prefetched_licenses()
+        .lock()
+        .map(|set| set.contains(&prefetched_license_key(email, adam_id)))
+        .unwrap_or(false)
+}
+
+fn remember_prefetched_license(email: &str, adam_id: &str) {
+    if let Ok(mut set) = prefetched_licenses().lock() {
+        set.insert(prefetched_license_key(email, adam_id));
+    }
+}
+
+/// Цена и bundle id приложения в витрине страны Apple ID (публичный lookup).
+/// `None` — приложение в этой стране не продаётся или ответ не прочитан.
+async fn storefront_price_and_bundle(adam_id: &str, iso2: &str) -> Option<(f64, String)> {
+    let client = itunes_lookup_client().ok()?;
+    let body = client
+        .get("https://itunes.apple.com/lookup")
+        .query(&[("id", adam_id), ("country", iso2), ("entity", "software")])
+        .send()
+        .await
+        .ok()?
+        .json::<JsonValue>()
+        .await
+        .ok()?;
+    let item = body.get("results")?.as_array()?.first()?;
+    let price = item.get("price")?.as_f64()?;
+    let bundle = item
+        .get("bundleId")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some((price, bundle))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LicensePrefetchResult {
+    /// acquired | cached | paid | region | unknown | soft
+    status: String,
+}
+
+/// Получить лицензию бесплатного приложения сразу при открытии его окна —
+/// фоном, пока грузится список версий. Тогда установка/скачивание не ждут шаг
+/// «Привязка к Apple ID», а история версий становится доступна сразу.
+///
+/// Деньги не списываются никогда: покупаем только то, что в витрине страны
+/// Apple ID стоит ровно 0. Если там приложения нет (нужна смена страны) или
+/// цену прочитать не вышло — ничего не делаем, решение остаётся за задачей
+/// установки и подтверждением человека.
+#[tauri::command]
+async fn prefetch_app_license(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    app_store_id: String,
+) -> Result<LicensePrefetchResult, String> {
+    require_auth(&app)?;
+    let adam_id = app_store_id.trim().to_string();
+    let done = |status: &str| -> Result<LicensePrefetchResult, String> {
+        Ok(LicensePrefetchResult { status: status.into() })
+    };
+    if normalized_app_store_id(Some(&adam_id)).is_none() || DEMO_MODE {
+        return done("unknown");
+    }
+    let email = active_account_email(&app).ok_or_else(|| "Войдите в Apple ID".to_string())?;
+    if license_prefetched(&email, &adam_id) {
+        return done("cached");
+    }
+    let Some(iso2) = account_storefront(&app, &email)
+        .await
+        .and_then(|region| storefront_iso2(&region).map(str::to_string))
+    else {
+        return done("unknown");
+    };
+    let Some((price, bundle)) = storefront_price_and_bundle(&adam_id, &iso2).await else {
+        // Не продаётся в стране аккаунта: нужна смена страны, а её без
+        // согласия человека не делаем.
+        return done("region");
+    };
+    if price != 0.0 {
+        return done("paid");
+    }
+    let input = CatalogInstallInput {
+        title: String::new(),
+        bundle_id: bundle,
+        app_store_id: Some(adam_id.clone()),
+        in_store: true,
+        min_ios: None,
+        version: None,
+        external_version_id: None,
+        already_owned: false,
+        temporary_us_region: false,
+        temporary_region: None,
+    };
+    let _guard = state.ipatool_lock.lock().await;
+    if active_account_email(&app).as_deref() != Some(email.as_str()) {
+        return Err("Apple ID изменился. Откройте приложение заново.".into());
+    }
+    if license_prefetched(&email, &adam_id) {
+        return done("cached");
+    }
+    let tools = resolve_tool_paths(&app)?;
+    let keychain = resolve_ipatool_keychain(&app)?;
+    diag_log::note("store", &format!("лицензия заранее: {adam_id}"));
+    match purchase_store_app(&app, &tools, &keychain, &input).await? {
+        None => {
+            remember_prefetched_license(&email, &adam_id);
+            forget_version_list_checks(Some(&adam_id));
+            state.version_probe_cache.lock().unwrap().remove(&adam_id);
+            state.version_picker_cache.lock().unwrap().remove(&adam_id);
+            state
+                .version_page_cache
+                .lock()
+                .unwrap()
+                .retain(|key, _| !key.starts_with(&format!("{adam_id}:")));
+            persist_account_catalog_cache(&app);
+            done("acquired")
+        }
+        Some(_) => done("soft"),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PurchaseManyItem {
@@ -17359,7 +17494,12 @@ async fn download_catalog_ipa_inner(
         .await;
     }
     // Purchase ONLY for live store apps. REMOVED / history never hit purchase -i/-b.
-    let purchase_log = if input.in_store && !input.already_owned {
+    // Лицензию уже получили заранее, при открытии окна приложения.
+    let prefetched = match (active_account_email(app), normalized_app_store_id(input.app_store_id.as_deref())) {
+        (Some(email), Some(id)) => license_prefetched(&email, id),
+        _ => false,
+    };
+    let purchase_log = if input.in_store && !input.already_owned && !prefetched {
         purchase_store_app(app, &tools, &keychain, input).await?
     } else {
         None
@@ -24617,6 +24757,7 @@ fn main() {
             macos_install_location_hint,
             take_session_expired_notice,
             purchase_app_only,
+            prefetch_app_license,
             purchase_apps_on_accounts,
             install_server::start_install_server,
             install_server::stop_install_server,
