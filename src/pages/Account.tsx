@@ -3,6 +3,7 @@ import {
   Plus, RefreshCw, Search, Smartphone, Trash2, UserRound, X,
 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import Checkbox from "../components/Checkbox";
 import LoginProgress, { type LoginKind } from "../components/LoginProgress";
 import PageHeader from "../components/PageHeader";
@@ -63,6 +64,7 @@ type LoginStep = "credentials" | "two_factor" | "history_two_factor";
 const LOGIN_CANCELLED = "Вход отменён. Если Apple успеет его завершить, аккаунт появится в списке сам.";
 
 export default function Account() {
+  const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
                                                                              
@@ -1852,9 +1854,22 @@ export default function Account() {
         )}
 
         {!historyNeeds2fa && shownHistoryLoaded && shownHistory.length === 0 && !historyError && hasAccountProfile && (
-          <p className="mt-5 rounded-xl border border-white/[0.06] bg-black/10 px-4 py-3 text-xs text-slate-500">
-            Покупок не найдено для {activeEmail}
-          </p>
+          <div className="mt-5 rounded-xl border border-white/[0.06] bg-black/10 px-4 py-4 text-xs text-slate-500">
+            <p>Покупок не найдено для {activeEmail}. Найдите приложение в Каталоге и получите его на этот Apple ID — оно появится здесь.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" className="btn-primary px-3 py-2 text-xs" onClick={() => navigate("/")}>
+                Открыть Каталог
+              </button>
+              <button
+                type="button"
+                className="btn-secondary px-3 py-2 text-xs"
+                disabled={historyLoading}
+                onClick={() => void loadPurchaseHistory(undefined, { forceRefresh: true })}
+              >
+                Проверить снова
+              </button>
+            </div>
+          </div>
         )}
 
         {!historyNeeds2fa && historyLoaded && historyItems.length > 0 && (
@@ -1915,9 +1930,14 @@ export default function Account() {
               </div>
             )}
             {purchaseRows.length === 0 ? (
-              <p className="rounded-xl border border-white/[0.06] bg-black/10 px-4 py-3 text-xs text-slate-500">
-                Ничего не найдено
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-black/10 px-4 py-3 text-xs text-slate-500">
+                <span>Ничего не найдено</span>
+                {historySearch && (
+                  <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => setHistorySearch("")}>
+                    Сбросить поиск
+                  </button>
+                )}
+              </div>
             ) : (
               purchaseRows.map(item => {
                 const rowKey = item.adamId;

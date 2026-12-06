@@ -1017,6 +1017,14 @@ export default function Catalog() {
           {storeSearching && (
             <LoaderCircle className="shrink-0 animate-spin text-brand-300" size={16} />
           )}
+          {!effectiveSearchQuery && (
+            <kbd
+              aria-hidden="true"
+              className="hidden shrink-0 rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-sans text-[11px] font-medium text-slate-500 sm:inline-block"
+            >
+              {typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⌘K" : "Ctrl+K"}
+            </kbd>
+          )}
           {searchQuery && (
             <button
               type="button"
