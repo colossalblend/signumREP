@@ -4476,6 +4476,13 @@ const V4_UNICORN_SHA256: &str = "d8f9a89222ffa74493a1d47090e17f8e1db8ac171a3128c
 
 #[cfg(target_os = "windows")]
 fn ensure_v4_unicorn_cache(app: &AppHandle) {
+    // SHA-256 нескольких мегабайт DLL считался синхронно до трёх раз за каждый
+    // вход (список движков, перебор, resolve_tool_paths). Проверенный кэш за
+    // время работы Signum никуда не девается — считаем один раз.
+    static VERIFIED: AtomicBool = AtomicBool::new(false);
+    if VERIFIED.load(Ordering::Relaxed) {
+        return;
+    }
     if let Some(cache) = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|local| {
@@ -4491,6 +4498,7 @@ fn ensure_v4_unicorn_cache(app: &AppHandle) {
             .map(|actual| actual.eq_ignore_ascii_case(V4_UNICORN_SHA256))
             .unwrap_or(false)
         {
+            VERIFIED.store(true, Ordering::Relaxed);
             return;
         }
         let source = app
@@ -4511,6 +4519,7 @@ fn ensure_v4_unicorn_cache(app: &AppHandle) {
         if let Some(parent) = cache.parent() {
             if fs::create_dir_all(parent).is_ok() && fs::copy(&source, &cache).is_ok() {
                 ipatool_debug_log("v4 unicorn: staged local runtime cache");
+                VERIFIED.store(true, Ordering::Relaxed);
             }
         }
         unblock_windows_file(&cache);
@@ -5415,8 +5424,11 @@ async fn prepare_apple_auth_helpers(tools: &ToolPaths) -> Result<(), String> {
     }
     if let Some(anisette) = tools.anisette.as_deref() {
         unblock_windows_file(Path::new(anisette));
+        // Служба нужна только anisette. Движкам v4/v5 (anisette = None) она
+        // для входа не нужна, а синхронный `sc start` на каждом входе
+        // блокировал поток и задерживал запуск движка.
+        ensure_apple_mobile_device_service();
     }
-    ensure_apple_mobile_device_service();
 
     #[cfg(target_os = "windows")]
     let sap_ready = ipatool_signs_store_requests(&tools.ipatool);
