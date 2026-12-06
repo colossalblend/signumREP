@@ -6,7 +6,7 @@
 
 import { forwardRef, useId, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { Minus, Plus } from "lucide-react";
-import { motion, AnimatePresence } from "motion/react";
+import { m as motion, AnimatePresence } from "motion/react";
 import { haptic } from "../../lib/telegram";
 import { springs } from "../../lib/motion";
 import "./field.css";

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { ArrowRight, ArrowUpRight, ChevronRight, KeyRound, LayoutGrid, Lock, MessageSquareCode, Plus, ShoppingBag, Users } from "lucide-react";
 import { api } from "../../api";
 import { AnimatedNumber, AppIcon, Glass, GlassButton, PageHeader, Skeleton, SkeletonRow, Sparkline, StarGlyph, StatusPill, useCurrency } from "../../components/ui";

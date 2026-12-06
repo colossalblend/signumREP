@@ -3,7 +3,7 @@
 // <Sparkline data={dashboard.sales_7d} tone="tangerine" height={44} />
 
 import { useId, useMemo } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { m as motion, useReducedMotion } from "motion/react";
 
 export type SparkTone = "tangerine" | "lime" | "grapefruit" | "sun" | "berry";
 

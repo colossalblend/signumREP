@@ -4,7 +4,7 @@
 // Или точечно: <motion.div {...rise(i)} />  (см. lib/motion.ts)
 
 import type { ReactNode } from "react";
-import { motion, useReducedMotion, type HTMLMotionProps } from "motion/react";
+import { m as motion, useReducedMotion, type HTMLMotionProps } from "motion/react";
 import { riseItem, staggerContainer } from "../../lib/motion";
 
 export interface StaggerProps extends Omit<HTMLMotionProps<"div">, "variants" | "initial" | "animate"> {

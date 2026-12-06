@@ -3,7 +3,7 @@
 // при отправке (и при закрытии шита). В логи и тосты не попадает.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { ArrowRight, Eye, EyeOff, Mail, ShieldCheck } from "lucide-react";
 import { api, errorMessage, type AppleAccount } from "../../../api";
 import { Field, GlassButton, Sheet, SuccessBurst } from "../../../components/ui";

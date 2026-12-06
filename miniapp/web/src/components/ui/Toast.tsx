@@ -4,7 +4,7 @@
 // toast.success("Код скопирован");  toast.error(errorMessage(e));  toast("Готово", { description: "…" });
 
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { AlertTriangle, Check, Info } from "lucide-react";
 import { haptic } from "../../lib/telegram";
 import { springs } from "../../lib/motion";

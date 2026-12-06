@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, m as motion } from "motion/react";
 import { ChevronRight, Flame, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../../api";
 import type { CatalogSortId } from "../../api/client";
@@ -19,7 +19,7 @@ import { useRenderProfile } from "../../lib/useRenderProfile";
 import { Rating } from "../shared/Rating";
 import { SellerStrip } from "./components/SellerStrip";
 import { SortMenu } from "./components/SortMenu";
-import { useDebounced } from "./lib";
+import { getCachedCatalog, setCachedCatalog, useDebounced } from "./lib";
 import "./buyer.css";
 import "./market.css";
 
@@ -43,7 +43,19 @@ export default function MarketPage() {
     Object.assign(saved, { query, category, seller, sort });
   }, [query, category, seller, sort]);
 
-  const { data, loading, error, reload } = useAsync((signal) => api.catalog.list({ query: q, category, seller, sort }, { signal }), [q, category, seller, sort]);
+  const cacheKey = JSON.stringify([q, category, seller ?? "", sort]);
+  // Каталог, показанный из кэша при монтировании (возврат «Назад»): строки не проигрывают
+  // входную «лесенку» заново — человек их уже видел.
+  const [fromCache] = useState(() => !!getCachedCatalog(cacheKey));
+  const { data, loading, error, reload } = useAsync(
+    (signal) =>
+      api.catalog.list({ query: q, category, seller, sort }, { signal }).then((r) => {
+        setCachedCatalog(JSON.stringify([q, category, seller ?? "", sort]), r);
+        return r;
+      }),
+    [q, category, seller, sort],
+    getCachedCatalog(cacheKey),
+  );
 
   // Лента продавцов и категории не должны мигать при смене фильтра: держим последние.
   const lastFull = useRef<CatalogResponse | undefined>(undefined);
@@ -218,7 +230,7 @@ export default function MarketPage() {
                 всего списка на каждый кадр — самая дорогая часть смены фильтра. */}
             <LayoutGroup>
               <Glass className={`list-group app-list ${loading ? "is-refreshing" : ""}`} radius="xl" refract={false}>
-                <AnimatePresence mode="popLayout" initial={!profile.lite}>
+                <AnimatePresence mode="popLayout" initial={!profile.lite && !fromCache}>
                   {rows.map((app, i) => (
                     <AppRow key={app.id} app={app} delay={profile.stagger(i)} lite={profile.lite} onOpen={() => navigate(`/app/${app.id}`)} />
                   ))}

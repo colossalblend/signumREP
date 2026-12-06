@@ -1,6 +1,6 @@
 // Переключатель «Продаю» / «Скрыто»: капсула с пружинным бегунком.
 
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { haptic } from "../../../lib/telegram";
 import { springs } from "../../../lib/motion";
 import "./seller.css";

@@ -8,7 +8,7 @@
   position: relative;
 }
 
-.app-page {
+.app-route {
   width: 100%;
   /* Только contain: style. layout/paint здесь нельзя: они делают страницу контейнером для
      position: fixed потомков, и компактная шапка (.page-bar) при прокрутке оказывалась

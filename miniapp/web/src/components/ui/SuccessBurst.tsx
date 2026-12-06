@@ -3,7 +3,7 @@
 // <SuccessBurst title="Оплачено" text="Можно устанавливать" />   (показывать условно: {paid && <SuccessBurst …/>})
 
 import { useEffect, useMemo, type ReactNode } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { m as motion, useReducedMotion } from "motion/react";
 import { haptic } from "../../lib/telegram";
 import "./burst.css";
 

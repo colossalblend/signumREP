@@ -3,7 +3,7 @@
 // и стираются при закрытии и сразу после отправки. В localStorage и в логи не попадают.
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { ArrowLeft, Bitcoin, Check, ChevronRight, ClipboardPaste, CreditCard, Plus, Smartphone, Trash2, TriangleAlert } from "lucide-react";
 import { api, errorMessage, newIdempotencyKey } from "../../../api";
 import type { CreatePayoutRequest, CryptoNetwork, PayoutMethod, PayoutOptions, PayoutRequest, SavedPayoutDestination, SbpBank } from "../../../api/types";

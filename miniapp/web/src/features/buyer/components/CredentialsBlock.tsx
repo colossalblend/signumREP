@@ -2,7 +2,7 @@
 // Раскрытие — один POST /orders/{id}/reveal за жизнь экрана; данные живут только в памяти
 // (никакого localStorage), стираются при уходе с экрана и после минуты в фоне.
 
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Eye, KeyRound, Lock, Mail } from "lucide-react";
 import type { Credentials } from "../../../api/types";
 import { Glass, GlassButton, SecretField } from "../../../components/ui";

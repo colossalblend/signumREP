@@ -3,7 +3,7 @@
 
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate, useRoutes } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { ClipboardList, ShieldCheck, Store, Briefcase, UserRound } from "lucide-react";
 import { isMockMode, outsideTelegram } from "../api";
 import { CurrencyProvider, supportsRefraction, TabBar, Toaster, type TabItem } from "../components/ui";
@@ -70,7 +70,7 @@ function Routes() {
       <AnimatePresence mode="popLayout" initial={false} custom={direction}>
         <motion.div
           key={location.pathname}
-          className="app-page"
+          className="app-route"
           custom={direction}
           variants={pageVariants}
           initial="initial"

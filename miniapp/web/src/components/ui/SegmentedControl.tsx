@@ -3,7 +3,7 @@
 // <SegmentedControl value={tab} onChange={setTab} options={[{ value: "all", label: "Все" }, …]} />
 
 import { useId, type ReactNode } from "react";
-import { LayoutGroup, motion } from "motion/react";
+import { LayoutGroup, m as motion } from "motion/react";
 import { haptic } from "../../lib/telegram";
 import { springs } from "../../lib/motion";
 import "./segmented.css";

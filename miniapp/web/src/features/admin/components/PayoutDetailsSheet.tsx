@@ -2,7 +2,7 @@
 // живут только в состоянии этого шита: прячутся через 60 с, при уходе приложения в фон и при закрытии.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { Check, Copy, EyeOff } from "lucide-react";
 import { api, errorMessage } from "../../../api";
 import type { AdminPayout, PayoutDetails } from "../../../api/types";

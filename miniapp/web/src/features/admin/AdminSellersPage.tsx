@@ -3,7 +3,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Check, ChevronRight, MessageCircle, Pause, Play, Star, X } from "lucide-react";
 import { api, type AdminSeller, type SellerAction, type SellerStatus } from "../../api";
 import { EmptyState, Glass, GlassButton, PageHeader, SegmentedControl, SellerAvatar, Sheet, Skeleton, SkeletonRow, TonePill } from "../../components/ui";

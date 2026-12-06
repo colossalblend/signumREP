@@ -2,7 +2,7 @@
 // продавец вводит 6 цифр со своего устройства. Опрос каждые 4 с.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Check, Clock, Send } from "lucide-react";
 import { api, errorMessage, type TwoFaRequest } from "../../api";
 import { EmptyState, Glass, GlassButton, PageHeader, Skeleton, toast } from "../../components/ui";

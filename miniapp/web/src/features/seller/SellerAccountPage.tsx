@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { EyeOff, KeyRound, Power, RefreshCw, Sparkles, Trash2, TriangleAlert } from "lucide-react";
 import { api, errorMessage, type AccountApp, type AppleAccount } from "../../api";
 import { AppIcon, EmptyState, Glass, GlassButton, PageHeader, SegmentedControl, Skeleton, SkeletonRow, toast, useCurrency } from "../../components/ui";

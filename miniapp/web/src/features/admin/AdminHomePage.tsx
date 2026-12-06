@@ -1,7 +1,7 @@
 // Админка (/admin): метрики площадки, разделы со счётчиками, последние события журнала.
 
 import { useNavigate } from "react-router-dom";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { AppWindow, ArrowRight, BadgeCheck, ClipboardList, HandCoins, History, KeyRound, ShieldAlert, Store, Users, UserPlus } from "lucide-react";
 import { api } from "../../api";
 import { Glass, ListRow, PageHeader, Skeleton, SkeletonRow, StatCard, TonePill } from "../../components/ui";

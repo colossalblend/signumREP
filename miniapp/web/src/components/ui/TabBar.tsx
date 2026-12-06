@@ -5,7 +5,7 @@
 
 import type { CSSProperties, ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { LayoutGroup, motion } from "motion/react";
+import { LayoutGroup, m as motion } from "motion/react";
 import { haptic } from "../../lib/telegram";
 import { springs } from "../../lib/motion";
 import "./tabbar.css";

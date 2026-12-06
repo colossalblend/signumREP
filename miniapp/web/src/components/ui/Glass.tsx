@@ -9,7 +9,7 @@
 // <Glass as="section" radius="xl" intensity="strong" tint="tangerine" interactive>…</Glass>
 
 import { forwardRef, useCallback, type CSSProperties, type ElementType, type HTMLAttributes, type PointerEvent, type ReactNode } from "react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import "./glass.css";
 
 export type GlassTint = "neutral" | "tangerine" | "grapefruit" | "lime" | "sun" | "plum" | "ink";

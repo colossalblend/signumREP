@@ -1,7 +1,34 @@
 // Мелкие помощники экранов покупателя.
 
 import { useEffect, useRef, useState } from "react";
-import type { OrderStatus } from "../../api/types";
+import type { CatalogApp, CatalogResponse, OrderStatus } from "../../api/types";
+
+// ───── Кэш каталога на время жизни вкладки ─────
+// Возврат «Назад» из приложения в Маркет раньше заново монтировал каталог со скелетоном:
+// мигание, сдвиг раскладки и полный рендер списка прямо во время анимации перехода.
+// Последние ответы держим в памяти — экран рисуется сразу, свежие данные догружаются тихо.
+
+const CATALOG_CACHE_LIMIT = 8;
+const catalogCache = new Map<string, CatalogResponse>();
+
+export function getCachedCatalog(key: string): CatalogResponse | undefined {
+  return catalogCache.get(key);
+}
+
+export function setCachedCatalog(key: string, value: CatalogResponse): void {
+  catalogCache.delete(key);
+  catalogCache.set(key, value);
+  if (catalogCache.size > CATALOG_CACHE_LIMIT) catalogCache.delete(catalogCache.keys().next().value!);
+  for (const app of value.items) appPreview.set(app.id, app);
+}
+
+// Карточка из каталога — чтобы экран приложения сразу показал иконку, название и
+// разработчика (и иконке было куда «прилететь»), пока грузятся предложения.
+const appPreview = new Map<string, CatalogApp>();
+
+export function getAppPreview(id: string): CatalogApp | undefined {
+  return appPreview.get(id);
+}
 
 /** Сравнение версий iOS: -1 / 0 / 1. */
 export function cmpVersion(a: string, b: string): number {
