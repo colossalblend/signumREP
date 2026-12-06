@@ -5060,6 +5060,7 @@ dependencies = [
  "isideload",
  "isideload-p12-keystore",
  "keyring",
+ "libc",
  "num-bigint",
  "num-traits",
  "pbkdf2 0.12.2",
