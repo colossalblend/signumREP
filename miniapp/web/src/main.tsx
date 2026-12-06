@@ -1,12 +1,26 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import "@fontsource/unbounded/600.css";
-import "@fontsource/unbounded/800.css";
-import "@fontsource/manrope/500.css";
-import "@fontsource/manrope/600.css";
-import "@fontsource/manrope/700.css";
-import "@fontsource/manrope/800.css";
+// Шрифты: только кириллица, латиница и latin-ext (там знак ₽). Греческий, вьетнамский и
+// cyrillic-ext в интерфейсе не встречаются — их @font-face только раздували CSS первого экрана.
+import "@fontsource/unbounded/cyrillic-600.css";
+import "@fontsource/unbounded/latin-600.css";
+import "@fontsource/unbounded/latin-ext-600.css";
+import "@fontsource/unbounded/cyrillic-800.css";
+import "@fontsource/unbounded/latin-800.css";
+import "@fontsource/unbounded/latin-ext-800.css";
+import "@fontsource/manrope/cyrillic-500.css";
+import "@fontsource/manrope/latin-500.css";
+import "@fontsource/manrope/latin-ext-500.css";
+import "@fontsource/manrope/cyrillic-600.css";
+import "@fontsource/manrope/latin-600.css";
+import "@fontsource/manrope/latin-ext-600.css";
+import "@fontsource/manrope/cyrillic-700.css";
+import "@fontsource/manrope/latin-700.css";
+import "@fontsource/manrope/latin-ext-700.css";
+import "@fontsource/manrope/cyrillic-800.css";
+import "@fontsource/manrope/latin-800.css";
+import "@fontsource/manrope/latin-ext-800.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
 
