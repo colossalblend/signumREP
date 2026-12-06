@@ -304,7 +304,7 @@ mod imp {
         let program_path = crate::windows_plain_path(Path::new(program));
         let mut command = std::process::Command::new(&program_path);
         command.args(&args);
-        crate::apply_ipatool_child_env(&mut command, program, &program_path);
+        crate::apply_ipatool_child_env(&mut command, program, &program_path, &args);
 
         let session = match unsafe { spawn_conpty(&command) } {
             Ok(session) => session,
