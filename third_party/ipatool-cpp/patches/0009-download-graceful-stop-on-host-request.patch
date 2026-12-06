@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Signum <signum@localhost>
+Date: Sun, 6 Dec 2026 14:00:00 +0000
+Subject: [PATCH] download: graceful stop on a host request (IPATOOL_STOP_FILE)
+
+The host cancelled a download by killing the process (TerminateJobObject
+on Windows, SIGKILL elsewhere). No cleanup ran: the chunk-queue temp file
+"<partial>.dl-<pid>-<rnd>" (preallocated to the full size, so its length
+says nothing about what was written) stayed behind, and no later run could
+resume from it — the name is unique per process and the file is never
+looked for again.
+
+With IPATOOL_STOP_FILE set, the engine watches that path (at most every
+200 ms). When the file appears, transfers are aborted, the verified prefix
+is handed over as "<partial>" exactly as after a network failure (patch
+0006: leading md5-verified chunks / part 0 of an equal split / the bytes
+already written by the single stream), the single-stream fallback is not
+started, and the download throws "Download stopped by request". The
+resume marker stays, so the next run continues from the prefix. Without
+the variable nothing changes.
+---
+diff --git a/http_client.cpp b/http_client.cpp
+--- a/http_client.cpp
++++ b/http_client.cpp
+@@ -207,12 +207,51 @@ static size_t file_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata
+     return written * size;
+ }
+ 
++// [Signum] Graceful stop requested by the host process. The host (Signum) sets
++// IPATOOL_STOP_FILE to a path and creates that file when the user cancels the
++// download. Killing the process instead (TerminateJobObject on Windows, SIGKILL
++// elsewhere) skipped every cleanup path: the chunk-queue temp file
++// "<partial>.dl-<pid>-<rnd>" — preallocated to the full size, so its length
++// says nothing about what was written — was left behind and no later run could
++// resume from it. On a requested stop the transfers are aborted, the verified
++// prefix is handed over as "<partial>" (the same path as a network failure, see
++// download_parallel) and the download throws "Download stopped by request".
++// Without the variable nothing changes. The file is looked at no more than
++// every 200 ms; once seen, the answer stays true for the rest of the process.
++static std::filesystem::path stop_file_path() {
++#if defined(_WIN32)
++    const wchar_t* v = _wgetenv(L"IPATOOL_STOP_FILE");   // wide: non-ASCII %TEMP%
++#else
++    const char* v = std::getenv("IPATOOL_STOP_FILE");
++#endif
++    return (v && *v) ? std::filesystem::path(v) : std::filesystem::path();
++}
++
++static bool stop_requested() {
++    static const std::filesystem::path path = stop_file_path();
++    if (path.empty()) return false;
++    static std::atomic<bool>    stopped{false};
++    static std::atomic<int64_t> lastCheckMs{-1000};
++    if (stopped.load(std::memory_order_relaxed)) return true;
++    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++    int64_t last = lastCheckMs.load(std::memory_order_relaxed);
++    if (now - last < 200 || !lastCheckMs.compare_exchange_strong(last, now)) return false;
++    std::error_code ec;
++    if (std::filesystem::exists(path, ec) && !ec) {
++        stopped.store(true);
++        return true;
++    }
++    return false;
++}
++
+ static int xferinfo_cb(void* userdata,
+                        curl_off_t dltotal, curl_off_t /*dlnow*/,
+                        curl_off_t /*ultotal*/, curl_off_t /*ulnow*/) {
+     auto* ds = reinterpret_cast<DownloadState*>(userdata);
+     if (dltotal > 0)
+         ds->total = ds->rangeStart + static_cast<int64_t>(dltotal);
++    if (stop_requested()) return 1;   // [Signum] host asked to stop; partial stays
+     return 0; // return non-zero to abort
+ }
+ 
+@@ -413,6 +452,10 @@ void HttpClient::download(const std::string& url,
+     int         failures     = 0;  // consecutive attempts without new bytes
+     std::string lastError;
+ 
++    // [Signum] A stop requested while the parallel attempt ran: don't start the
++    // single-stream fallback, the partial on disk is what the next run resumes.
++    if (stop_requested()) throw std::runtime_error("Download stopped by request");
++
+     for (;;) {
+         // ── Back-off before retry ────────────────────────────────────────
+         if (failures > DL_MAX_RETRIES) break;
+@@ -428,6 +471,7 @@ void HttpClient::download(const std::string& url,
+             for (int i = 0; i < delay; ++i) {
+                 if (progress && knownTotal > 0) progress(currentStart, knownTotal);
+                 std::this_thread::sleep_for(std::chrono::seconds(1));
++                if (stop_requested()) throw std::runtime_error("Download stopped by request");
+             }
+         }
+ 
+@@ -492,6 +536,11 @@ void HttpClient::download(const std::string& url,
+         currentStart = ds.rangeStart + ds.received;         // bytes now on disk
+         if (ds.received > 0) failures = 0;                  // progress resets the budget
+ 
++        // [Signum] Stopped by the host: the file is closed, its bytes are a
++        // prefix of the IPA that the next run resumes (resume marker is kept).
++        if (rc == CURLE_ABORTED_BY_CALLBACK && stop_requested())
++            throw std::runtime_error("Download stopped by request");
++
+         // ── HTTP-level outcome ───────────────────────────────────────────
+         if (code == 416 && currentStart > 0) {
+             // Nothing past our offset. Complete if the server's size equals what we
+@@ -858,11 +907,23 @@ bool HttpClient::download_parallel(const std::string& url,
+             return s > total ? total : s;
+         };
+         while (finished.load() < kParallelConns) {
++            if (stop_requested()) cancelled.store(true);   // [Signum] host stop
+             if (progress) progress(sum_progress(), total);
+             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+         }
+         for (auto& t : threads) t.join();
+ 
++        // [Signum] A host stop aborts the workers without an error of their own;
++        // record one so the verified prefix is kept below instead of the
++        // unfinished temp file being published as the IPA.
++        if (stop_requested()) {
++            int done = 0;
++            for (int i = 0; i < chunkCount; ++i) done += chunkDone[i].load() ? 1 : 0;
++            bool anyErr = false;
++            for (const auto& e : workerErr) anyErr = anyErr || !e.empty();
++            if (done < chunkCount && !anyErr) workerErr[0] = "stopped by request";
++        }
++
+         for (const auto& e : workerErr) {
+             if (!e.empty()) {
+                 // [Signum] Keep the leading run of md5-verified chunks as the
+@@ -1062,12 +1123,22 @@ bool HttpClient::download_parallel(const std::string& url,
+         return s;
+     };
+     while (finished.load() < kParallelConns) {
++        if (stop_requested()) cancelled.store(true);   // [Signum] host stop
+         if (progress) progress(sum_received(), total);
+         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+     }
+     for (auto& t : threads) t.join();
+     if (progress) progress(sum_received(), total);
+ 
++    // [Signum] Host stop: parts were aborted without an error of their own. Part 0
++    // was written sequentially from byte 0, so it is kept as the partial below
++    // (same rule as a transport failure).
++    if (stop_requested() && cancelled.load()) {
++        bool anyErr = false;
++        for (const auto& e : partErr) anyErr = anyErr || !e.empty();
++        if (!anyErr) partErr[0] = "range transfer failed: stopped by request";
++    }
++
+     for (const auto& e : partErr) {
+         if (!e.empty()) {
+             // [Signum] Part 0 is written sequentially from byte 0 of the file, so
+-- 
+2.43.0
+
