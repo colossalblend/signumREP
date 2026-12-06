@@ -1,7 +1,8 @@
 import { BatteryCharging, Cable, CheckCircle2, Download, HardDrive, List, LoaderCircle, RefreshCw, Search, ShieldCheck, Smartphone, Wifi, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { deviceModel, deviceDisplayName, deviceSubtitle } from "../lib/deviceNames";
+import AppDataBackups from "../components/AppDataBackups";
 import AppTransfer from "../components/AppTransfer";
 import DeviceWifiPanel from "../components/DeviceWifiPanel";
 import PageHeader from "../components/PageHeader";
@@ -27,6 +28,15 @@ function connectionIsWifi(connection?: string): boolean {
 
 export default function Devices() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Файл .signumapp / .imazingapp, открытый из системы (см. useOpenedFiles).
+  const importPath = searchParams.get("importAppData");
+  const clearImportPath = useCallback(() => {
+    setSearchParams(params => {
+      params.delete("importAppData");
+      return params;
+    }, { replace: true });
+  }, [setSearchParams]);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [selectedUdid, setSelectedUdid] = useState<string | null>(null);
   const [device, setDevice] = useState<DeviceInfo | null>(null);
@@ -182,7 +192,11 @@ export default function Devices() {
             <button className="btn-secondary" onClick={() => void trust()}><ShieldCheck size={16} />Доверять устройству</button>
           </div>
         </div>
-      ) : (
+      ) : null}
+      {!loading && devices.length === 0 && (
+        <AppDataBackups importPath={importPath} onImportPathHandled={clearImportPath} />
+      )}
+      {loading || devices.length === 0 ? null : (
         <>
           {devices.length > 1 && (
             <section className="panel mt-8 p-4">
@@ -250,6 +264,13 @@ export default function Devices() {
           {message && <p className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-xs text-slate-400">{message}</p>}
 
           <AppTransfer devices={devices} onRefresh={() => refreshDevices(false)} />
+
+          <AppDataBackups
+            udid={device && !device.udid.startsWith("demo") ? device.udid : null}
+            apps={apps}
+            importPath={importPath}
+            onImportPathHandled={clearImportPath}
+          />
 
           <section className="mt-8">
             <div className="mb-4 flex items-center justify-between gap-3">

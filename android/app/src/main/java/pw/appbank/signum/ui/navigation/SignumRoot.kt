@@ -126,10 +126,12 @@ import pw.appbank.signum.ui.screens.SettingsScreen
 import pw.appbank.signum.ui.screens.SigningScreen
 import pw.appbank.signum.ui.theme.SignumTheme
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import androidx.annotation.StringRes
 
 private data class Dest(
     val route: String,
-    val label: String,
+    @StringRes val label: Int,
     val icon: ImageVector,
     val selectedIcon: ImageVector,
 )
@@ -137,11 +139,11 @@ private data class Dest(
 // Подписи короткие и однотипные: в пять колонок длинное слово обрезалось.
 // Выбранная вкладка рисуется залитым значком — так её видно и без цвета.
 private val dests = listOf(
-    Dest("catalog", "Каталог", Icons.Outlined.Apps, Icons.Filled.Apps),
-    Dest("signing", "Файл", Icons.Outlined.FileOpen, Icons.Filled.FileOpen),
-    Dest("devices", "iPhone", Icons.Outlined.PhoneIphone, Icons.Filled.PhoneIphone),
-    Dest("account", "Аккаунт", Icons.Outlined.AccountCircle, Icons.Filled.AccountCircle),
-    Dest("installs", "Очередь", Icons.Outlined.Downloading, Icons.Filled.Downloading),
+    Dest("catalog", R.string.cat_katalog, Icons.Outlined.Apps, Icons.Filled.Apps),
+    Dest("signing", R.string.root_fayl, Icons.Outlined.FileOpen, Icons.Filled.FileOpen),
+    Dest("devices", R.string.root_iphone, Icons.Outlined.PhoneIphone, Icons.Filled.PhoneIphone),
+    Dest("account", R.string.acc_akkaunt, Icons.Outlined.AccountCircle, Icons.Filled.AccountCircle),
+    Dest("installs", R.string.root_ochered, Icons.Outlined.Downloading, Icons.Filled.Downloading),
 )
 
 private val tabRoutes: Set<String> = dests.map { it.route }.toSet()
@@ -440,7 +442,7 @@ private fun SignumTopBar(
                     .clip(RoundedCornerShape(6.dp))
                     .then(
                         if (busy) {
-                            Modifier.clickable(role = Role.Button, onClickLabel = "Открыть очередь", onClick = onQueue)
+                            Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.root_otkryt_ochered), onClick = onQueue)
                         } else {
                             Modifier
                         },
@@ -456,7 +458,7 @@ private fun SignumTopBar(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    if (busy) "В работе: $activeJobs" else "Готов · $APP_VERSION",
+                    if (busy) stringResource(R.string.root_v_rabote, activeJobs) else stringResource(R.string.root_gotov, APP_VERSION),
                     color = c.muted,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
@@ -467,6 +469,8 @@ private fun SignumTopBar(
             }
         }
         val btnShape = RoundedCornerShape(14.dp)
+        // Лямбда semantics — не @Composable: подпись берём заранее.
+        val settingsLabel = stringResource(R.string.about_nastroyki)
         Box(
             Modifier
                 .size(48.dp)
@@ -474,7 +478,7 @@ private fun SignumTopBar(
                 .background(if (inSettings) c.brand.copy(alpha = if (c.isDark) 0.2f else 0.12f) else c.inset)
                 .border(1.dp, if (inSettings) c.brand.copy(alpha = 0.4f) else c.border, btnShape)
                 .clickable(role = Role.Button, onClick = onSettings)
-                .semantics { contentDescription = "Настройки" },
+                .semantics { contentDescription = settingsLabel },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -555,6 +559,8 @@ private fun RowScope.BottomBarItem(
         label = "tab-bg",
     )
     val tint by animateColorAsState(if (selected) c.brandSoft else c.muted, spec, label = "tab-tint")
+    // Лямбда semantics — не @Composable: подпись берём заранее.
+    val badgeLabel = stringResource(R.string.root_v_rabote_badge, badge)
     Column(
         Modifier
             .weight(1f)
@@ -563,7 +569,7 @@ private fun RowScope.BottomBarItem(
             .background(bg)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .semantics(mergeDescendants = true) {
-                if (badge > 0) stateDescription = "в работе: $badge"
+                if (badge > 0) stateDescription = badgeLabel
             }
             .padding(vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -601,7 +607,7 @@ private fun RowScope.BottomBarItem(
         }
         Spacer(Modifier.height(3.dp))
         Text(
-            dest.label,
+            stringResource(dest.label),
             color = tint,
             fontSize = 11.sp,
             lineHeight = 14.sp,
@@ -665,12 +671,12 @@ private fun ClientOutdatedGate(
                     Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = c.danger, modifier = Modifier.size(30.dp))
                 }
                 Spacer(Modifier.height(16.dp))
-                Text("Приложение недоступно", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.root_prilozhenie_nedostupno), color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 Text(message, color = c.muted, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
                 val versions = listOfNotNull(
-                    minVersion?.takeIf { it.isNotBlank() }?.let { "Нужна версия $it или новее" },
-                    latestVersion?.takeIf { it.isNotBlank() }?.let { "Актуальная: $it" },
+                    minVersion?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.root_nuzhna_versiya_ili_novee, it) },
+                    latestVersion?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.root_aktualnaya, it) },
                 ).joinToString(" · ")
                 if (versions.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
@@ -678,7 +684,7 @@ private fun ClientOutdatedGate(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Управление приложением заблокировано, пока Signum не обновлён.",
+                    stringResource(R.string.root_upravlenie_prilozheniem_zablokirovano_poka),
                     color = c.muted.copy(alpha = 0.8f),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
@@ -687,7 +693,7 @@ private fun ClientOutdatedGate(
                 StatusLine(error, error = true)
                 Spacer(Modifier.height(16.dp))
                 PrimaryButton(
-                    if (busy && percent > 0f) "Загрузка… ${percent.toInt()}%" else "Обновить Signum",
+                    if (busy && percent > 0f) stringResource(R.string.root_zagruzka, percent.toInt()) else stringResource(R.string.root_obnovit_signum),
                     onClick = onUpdate,
                     loading = busy,
                     modifier = Modifier.fillMaxWidth(),
@@ -738,14 +744,14 @@ private fun UpdateBanner(
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (version.isBlank()) "Новая версия Signum" else "Signum $version",
+                    if (version.isBlank()) stringResource(R.string.root_novaya_versiya_signum) else "Signum $version",
                     color = c.text,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
                     lineHeight = 19.sp,
                 )
                 Text(
-                    if (mandatory) "Обязательное обновление" else "Доступно обновление",
+                    if (mandatory) stringResource(R.string.root_obyazatelnoe_obnovlenie) else stringResource(R.string.root_dostupno_obnovlenie),
                     color = if (mandatory) c.warning else c.muted,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -763,14 +769,14 @@ private fun UpdateBanner(
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             PrimaryButton(
-                if (busy) "Загрузка… ${percent.toInt()}%" else "Обновить",
+                if (busy) stringResource(R.string.root_zagruzka, percent.toInt()) else stringResource(R.string.dev_obnovit),
                 onClick = onAction,
                 loading = busy,
                 modifier = Modifier.weight(1f),
             )
             if (!mandatory && !busy) {
                 Spacer(Modifier.width(8.dp))
-                SecondaryButton("Позже", onClick = onDismiss)
+                SecondaryButton(stringResource(R.string.root_pozzhe), onClick = onDismiss)
             }
         }
     }
@@ -784,7 +790,7 @@ private fun UpdateBanner(
  * просто не появится, и выглядит это как «кнопка не работает».
  */
 private fun installApk(ctx: android.content.Context, file: java.io.File): String? {
-    if (!file.isFile) return "Файл обновления не найден. Повторите загрузку."
+    if (!file.isFile) return ctx.getString(R.string.root_fayl_obnovleniya_ne_nayden)
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
         !ctx.packageManager.canRequestPackageInstalls()
     ) {
@@ -795,12 +801,12 @@ private fun installApk(ctx: android.content.Context, file: java.io.File): String
                     android.net.Uri.parse("package:" + ctx.packageName),
                 ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-            "Разрешите установку из Signum и нажмите «Обновить» ещё раз."
-        }.getOrElse { "Разрешите установку приложений из Signum в настройках телефона." }
+            ctx.getString(R.string.root_razreshite_ustanovku_iz_signum)
+        }.getOrElse { ctx.getString(R.string.root_razreshite_ustanovku_prilozheniy_iz) }
     }
     val uri = runCatching {
         androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
-    }.getOrNull() ?: return "Не удалось открыть файл обновления."
+    }.getOrNull() ?: return ctx.getString(R.string.root_ne_udalos_otkryt_fayl)
     return runCatching {
         ctx.startActivity(
             android.content.Intent(android.content.Intent.ACTION_VIEW)
@@ -811,5 +817,5 @@ private fun installApk(ctx: android.content.Context, file: java.io.File): String
                 ),
         )
         null
-    }.getOrElse { "Не удалось запустить установку обновления." }
+    }.getOrElse { ctx.getString(R.string.root_ne_udalos_zapustit_ustanovku) }
 }

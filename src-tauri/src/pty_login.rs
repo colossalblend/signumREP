@@ -23,6 +23,10 @@ use std::time::{Duration, Instant};
 
 /// Общий лимит жизни сессии входа, включая ожидание кода от человека.
 const OVERALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// Первая запись в журнал о том, что вход ещё ждёт ответа движка.
+const FIRST_WAIT_REPORT: Duration = Duration::from_secs(20);
+/// Как часто повторяем эту запись.
+const WAIT_REPORT_EVERY: Duration = Duration::from_secs(60);
 /// Как часто опрашиваем вывод движка и канал с кодом.
 const POLL: Duration = Duration::from_millis(150);
 /// Движок молчит дольше этого до подсказки кода — считаем, что сессия на
@@ -31,8 +35,6 @@ const POLL: Duration = Duration::from_millis(150);
 const SILENCE_BEFORE_PROMPT: Duration = Duration::from_secs(45);
 /// После отправленного кода Apple отвечает за секунды; дольше — зависание.
 const SILENCE_AFTER_CODE: Duration = Duration::from_secs(90);
-/// Как часто пишем в журнал, что видно в выводе движка, пока вход идёт.
-const PROGRESS_LOG_EVERY: Duration = Duration::from_secs(10);
 /// Внутренняя пометка: сессия на PTY замолчала, нужен откат на трубы.
 const PTY_SILENT_MARKER: &str = "PTY_LOGIN_SILENT";
 /// После одного зависания PTY до перезапуска Signum входим без него.
@@ -172,18 +174,93 @@ where
     Some(out)
 }
 
+/// Текст из потока ConPTY/pty без управляющих последовательностей.
+///
+/// ConPTY в Windows не печатает текст «как есть», а перерисовывает экран:
+/// заголовок окна (OSC), скрытие курсора, позиционирование (`ESC[r;cH`),
+/// стирание (`ESC[nX`, `ESC[K`), а пробелы нередко заменяет сдвигом курсора
+/// (`ESC[nC`). Прежде вырезались только цвета (`ESC[..m`), и подсказка
+/// «Enter 2FA code:» могла не найтись — вход «висел» до общего лимита, хотя
+/// движок давно ждал код. Сдвиг курсора превращаем в пробелы, переход в
+/// позицию — в перевод строки, остальное выбрасываем.
+fn pty_plain_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            if c == '\u{7}' {
+                continue;
+            }
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            // CSI: ESC [ параметры промежуточные финальный
+            Some('[') => {
+                let mut params = String::new();
+                let mut fin = None;
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        fin = Some(next);
+                        break;
+                    }
+                    params.push(next);
+                }
+                match fin {
+                    Some('C') => {
+                        let n = params.parse::<usize>().unwrap_or(1).clamp(1, 512);
+                        out.extend(std::iter::repeat(' ').take(n));
+                    }
+                    Some('H') | Some('f') | Some('E') => out.push('\n'),
+                    _ => {}
+                }
+            }
+            // OSC: ESC ] … BEL  или  ESC ] … ESC \
+            Some(']') => {
+                while let Some(next) = chars.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\x1b' {
+                        if chars.peek() == Some(&'\\') {
+                            chars.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            // Двухсимвольные ESC-команды (ESC 7, ESC =, ESC ( B …).
+            Some('(') | Some(')') => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Строка без пробельных символов: подсказка может прийти разорванной
+/// переносом ConPTY или с лишними пробелами после сдвигов курсора.
+fn squash_whitespace(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
 /// По подсказке в выводе движка определяем, что он ждёт код из stdin.
 fn looks_like_2fa_prompt(lowered: &str) -> bool {
-    PROMPT_MARKERS.iter().any(|marker| lowered.contains(marker))
+    let text = squash_whitespace(lowered);
+    PROMPT_MARKERS
+        .iter()
+        .any(|marker| text.contains(&squash_whitespace(marker)))
 }
 
 /// Сколько раз движок уже спросил код. Если после отправленного кода
 /// подсказка появилась снова — код не принят, и движок ждёт другой из stdin:
 /// без этой проверки сессия висела бы до общего лимита (10 минут).
 fn prompt_count(lowered: &str) -> usize {
+    let text = squash_whitespace(lowered);
     PROMPT_MARKERS
         .iter()
-        .map(|marker| lowered.matches(marker).count())
+        .map(|marker| text.matches(&squash_whitespace(marker)).count())
         .sum()
 }
 
@@ -411,14 +488,30 @@ mod imp {
         let mut park_tx = Some(park_tx);
         let mut last_len = 0usize;
         let mut last_change = Instant::now();
-        let mut last_progress_log = Instant::now();
+        // Когда в следующий раз записать в журнал, что движок вывел, пока
+        // ждём. Без этого в журнале поддержки после «spawn ok» не было ничего,
+        // и по логу нельзя было понять, на чём вход стоит.
+        let mut next_report = FIRST_WAIT_REPORT;
 
         loop {
             // Свой флаг (новый вход, сброс стора) или «Отменить» в форме входа.
             if cancel.load(Ordering::Relaxed) || crate::active_login_cancelled() {
                 session.kill();
-                crate::ipatool_debug_log("pty-login cancelled");
+                crate::ipatool_debug_log(&format!(
+                    "pty-login cancelled elapsed_ms={} output={}",
+                    started.elapsed().as_millis(),
+                    diag_excerpt(&session, code_sent.as_deref(), &password)
+                ));
                 return Err("Вход отменён.".into());
+            }
+            if parked.is_none() && started.elapsed() >= next_report {
+                crate::ipatool_debug_log(&format!(
+                    "pty-login waiting elapsed_ms={} bytes={} output={}",
+                    started.elapsed().as_millis(),
+                    raw_len(&session),
+                    diag_excerpt(&session, code_sent.as_deref(), &password)
+                ));
+                next_report += WAIT_REPORT_EVERY;
             }
             if started.elapsed() >= OVERALL_TIMEOUT {
                 session.kill();
@@ -439,19 +532,6 @@ mod imp {
             if lowered.len() != last_len {
                 last_len = lowered.len();
                 last_change = Instant::now();
-            }
-            if last_progress_log.elapsed() >= PROGRESS_LOG_EVERY {
-                last_progress_log = Instant::now();
-                let text = masked_output(&session, code_sent.as_deref());
-                crate::ipatool_debug_log(&format!(
-                    "pty-login waiting elapsed_ms={} output_len={} silent_ms={} parked={} code_sent={} tail={}",
-                    started.elapsed().as_millis(),
-                    last_len,
-                    last_change.elapsed().as_millis(),
-                    parked.is_some(),
-                    code_sent.is_some(),
-                    crate::technical_excerpt(&text, 300)
-                ));
             }
             if parked.is_none() && last_change.elapsed() >= SILENCE_BEFORE_PROMPT && !session.finished() {
                 session.kill();
@@ -538,8 +618,27 @@ mod imp {
         String::from_utf8_lossy(&buffer).into_owned()
     }
 
+    fn raw_len(session: &PtySession) -> usize {
+        session
+            .buffer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    /// Вывод движка для журнала: без управляющих последовательностей,
+    /// пароль и код скрыты, длина ограничена.
+    fn diag_excerpt(session: &PtySession, code: Option<&str>, password: &str) -> String {
+        let mut text = pty_plain_text(&masked_output(session, code));
+        if !password.is_empty() {
+            text = text.replace(password, "[hidden]");
+        }
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        crate::technical_excerpt(&text, 600)
+    }
+
     fn lowered_output(session: &PtySession) -> String {
-        crate::strip_ansi(&raw_output(session)).to_ascii_lowercase()
+        pty_plain_text(&raw_output(session)).to_ascii_lowercase()
     }
 
     /// Вывод для журнала: пароль форматируется как обычно, введённый код
@@ -1204,6 +1303,30 @@ mod tests {
         assert_eq!(prompt_count(again), 2);
         assert_eq!(prompt_count("enter verification code: x enter 2fa code:"), 2);
         assert_eq!(prompt_count("success"), 0);
+    }
+
+    #[test]
+    fn conpty_redraw_sequences_do_not_hide_the_prompt() {
+        // Заголовок окна, скрытие курсора, позиционирование, сдвиг вместо пробела.
+        let raw = "\x1b[?9001h\x1b[?1004h\x1b]0;C:\\Signum\\ipatool.exe\x07\x1b[?25l\x1b[H\
+                   Enter\x1b[1C2FA\x1b[1Ccode:\x1b[K\x1b[?25h";
+        let lowered = pty_plain_text(raw).to_ascii_lowercase();
+        assert!(looks_like_2fa_prompt(&lowered), "{lowered:?}");
+        assert_eq!(prompt_count(&lowered), 1);
+        assert!(!lowered.contains("ipatool.exe"));
+    }
+
+    #[test]
+    fn prompt_split_by_conpty_wrap_is_recognized() {
+        let raw = "Logging in...\x1b[2;1HEnter 2FA\x1b[3;1H code: ";
+        let lowered = pty_plain_text(raw).to_ascii_lowercase();
+        assert!(looks_like_2fa_prompt(&lowered));
+    }
+
+    #[test]
+    fn erase_and_osc_with_st_terminator_are_dropped() {
+        let raw = "a\x1b[5Xb\x1b]0;title\x1b\\c\x1b(Bd";
+        assert_eq!(pty_plain_text(raw), "abcd");
     }
 
     #[test]

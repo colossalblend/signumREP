@@ -7,9 +7,11 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import pw.appbank.signum.data.api.Errors
+import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.data.models.API_BASES
 import pw.appbank.signum.data.api.SignumApi
 import pw.appbank.signum.data.apple.AnisetteClient
@@ -53,9 +55,14 @@ import pw.appbank.signum.data.models.SigningStatus
 import pw.appbank.signum.data.settings.SettingsStore
 import pw.appbank.signum.data.signing.IpaTweaks
 import java.io.File
+import com.appbank.signum.R
 
 class SignumEngine(context: Context) {
     private val app = context.applicationContext
+
+    /** Текст из strings.xml (контекст приложения — без утечки активности). */
+    fun str(@androidx.annotation.StringRes id: Int, vararg args: Any?): String =
+        if (args.isEmpty()) app.getString(id) else app.getString(id, *args)
     val settings = SettingsStore(app)
     private val api = SignumApi()
     private val gs = GrandSlamClient()
@@ -136,14 +143,14 @@ class SignumEngine(context: Context) {
         progress: (Float) -> Unit,
     ): java.io.File = withContext(Dispatchers.IO) {
         val raw = info.downloadUrl?.trim().orEmpty()
-        if (raw.isEmpty()) error("Сервер не дал ссылку на обновление.")
+        if (raw.isEmpty()) error(str(R.string.eng_server_ne_dal_ssylku))
         // Относительную ссылку пробуем на основном сервере, затем на запасном
         // (как api_download_urls на ПК). Абсолютная ссылка на свой сервер
         // остаётся первой. Чужие узлы по-прежнему отклоняются.
         val urls = API_BASES.mapNotNull { base -> base.trimEnd('/').toHttpUrl().resolve(raw) }
             .distinct()
-        if (urls.isEmpty()) error("Не удалось разобрать ссылку на обновление.")
-        if (urls.any { !Hx.isApiHost(it.host) }) error("Обновление предлагают с чужого адреса — отменено.")
+        if (urls.isEmpty()) error(str(R.string.eng_ne_udalos_razobrat_ssylku))
+        if (urls.any { !Hx.isApiHost(it.host) }) error(str(R.string.eng_obnovlenie_predlagayut_s_chuzhogo))
 
         val target = java.io.File(settings.updatesDir(), "Signum-${info.version ?: "new"}-${info.build ?: "new"}.apk")
         val client = Http.api.newBuilder()
@@ -163,7 +170,7 @@ class SignumEngine(context: Context) {
                 DiagLog.note("app", "обновление: ${url.host} недоступен, пробуем другой сервер")
             }
         }
-        if (!downloaded) throw lastError ?: IllegalStateException("Не удалось скачать обновление.")
+        if (!downloaded) throw lastError ?: IllegalStateException(str(R.string.vm_ne_udalos_skachat_obnovlenie))
         DiagLog.note("app", "обновление скачано: ${target.name}")
         target
     }
@@ -171,7 +178,7 @@ class SignumEngine(context: Context) {
     suspend fun login(email: String, password: String, code: String?): LoginResult =
         withContext(Dispatchers.IO) {
             DiagLog.note("app", "вход в Apple ID: код ${if (code.isNullOrBlank()) "не введён" else "введён"}")
-            viaEngine("auth login", { nativeLogin(email, password, code) }) {
+            viaEngine("auth login", { nativeLogin(email, password, code) }, { ensureActive() }) {
                 store.login(email, password, code)
             }
         }
@@ -180,8 +187,8 @@ class SignumEngine(context: Context) {
         if (!useNative()) return@withContext store.resendCode()
         // Новый код — новый вход без кода: прежний процесс, ждущий код, останавливаем.
         native.cancelPendingLogin()
-        val em = lastNativeLoginEmail ?: settings.activeEmail() ?: error("Сначала введите Apple ID и пароль.")
-        val pw = lastNativeLoginPassword ?: settings.loadPassword(em) ?: error("Введите пароль заново.")
+        val em = lastNativeLoginEmail ?: settings.activeEmail() ?: error(str(R.string.eng_snachala_vvedite_apple_id))
+        val pw = lastNativeLoginPassword ?: settings.loadPassword(em) ?: error(str(R.string.eng_vvedite_parol_zanovo))
         login(em, pw, null)
     }
 
@@ -202,8 +209,18 @@ class SignumEngine(context: Context) {
      * повторяем на Kotlin. Ответы Apple по существу (неверный пароль, нужна
      * лицензия, платное приложение, нужен код 2FA) и отмена задачи не
      * повторяются: Kotlin получил бы то же самое.
+     *
+     * [checkCancelled] бросает, если операцию отменили (задачу в очереди или
+     * корутину вызывающего). Отмена ≠ сбой движка: процесс могли остановить
+     * как раз из-за отмены, и его «ошибка» не должна запускать ту же работу
+     * заново на Kotlin. Поэтому перед откатом проверяем отмену.
      */
-    private inline fun <T> viaEngine(op: String, nativeCall: () -> T, kotlinCall: () -> T): T {
+    private inline fun <T> viaEngine(
+        op: String,
+        nativeCall: () -> T,
+        checkCancelled: () -> Unit = {},
+        kotlinCall: () -> T,
+    ): T {
         if (!useNative()) return kotlinCall()
         val failure: Exception = try {
             return nativeCall()
@@ -213,6 +230,7 @@ class SignumEngine(context: Context) {
         } catch (e: java.io.IOException) {
             e
         }
+        checkCancelled()
         val kind = (failure as? IpatoolOutput.IpatoolException)?.kind?.name ?: failure.javaClass.simpleName
         android.util.Log.w("SignumIpatool", "$op: нативный движок отказал ($kind), повтор на Kotlin", failure)
         DiagLog.note("engine", "ipatool $op: $kind: ${failure.message} — повтор на Kotlin-клиенте")
@@ -221,7 +239,7 @@ class SignumEngine(context: Context) {
 
     private fun nativeLogin(email: String, password: String, code: String?): LoginResult {
         val em = email.trim().lowercase()
-        if (em.isBlank() || password.isBlank()) error("Введите Apple ID и пароль")
+        if (em.isBlank() || password.isBlank()) error(str(R.string.eng_vvedite_apple_id_i))
         lastNativeLoginEmail = em
         lastNativeLoginPassword = password
         val outcome = try {
@@ -233,13 +251,13 @@ class SignumEngine(context: Context) {
             return LoginResult(
                 email = em,
                 needs2fa = true,
-                message = if (code.isNullOrBlank()) "Введите 6-значный код 2FA с доверенного устройства Apple."
-                else "Apple не принял код. Введите новый 6-значный код 2FA.",
+                message = if (code.isNullOrBlank()) str(R.string.eng_vvedite_6_znachnyy_kod)
+                else str(R.string.eng_apple_ne_prinyal_kod),
             )
         }
         return when (outcome) {
             IpatoolNativeEngine.LoginOutcome.NeedsCode ->
-                LoginResult(email = em, needs2fa = true, message = "Введите 6-значный код 2FA с доверенного устройства Apple.")
+                LoginResult(email = em, needs2fa = true, message = str(R.string.eng_vvedite_6_znachnyy_kod))
             is IpatoolNativeEngine.LoginOutcome.Success -> {
                 // Как Kotlin-вход: пароль (для тихого перелогина и истории
                 // покупок), аккаунт в списке и выбран активным. Kotlin-сессия
@@ -250,13 +268,13 @@ class SignumEngine(context: Context) {
                 settings.markAccountAdded(em)
                 settings.setActiveEmail(em)
                 store.restoreTokens()
-                val where = outcome.account.storefront.takeIf { it.isNotBlank() }?.let { " (витрина $it)" }.orEmpty()
-                LoginResult(email = em, message = "Apple ID добавлен и выбран для установок — нативный движок ipatool$where")
+                val where = outcome.account.storefront.takeIf { it.isNotBlank() }?.let { str(R.string.eng_vitrina, it) }.orEmpty()
+                LoginResult(email = em, message = str(R.string.eng_apple_id_dobavlen_i, where))
             }
         }
     }
 
-    private fun activeEmailOrFail(): String = settings.activeEmail() ?: error("Сначала войдите в Apple ID")
+    private fun activeEmailOrFail(): String = settings.activeEmail() ?: error(str(R.string.eng_snachala_voydite_v_apple))
 
     private fun nativeVersionDisplay(adamId: String, externalVersionId: String): String {
         val ext = externalVersionId.trim()
@@ -343,18 +361,18 @@ class SignumEngine(context: Context) {
         val adam = store.adamIdFromQuery(query)
         if (adam == null || hits.any { it.adamId == adam }) return@coroutineScope hits
         val owner = settings.activeEmail()
-            ?: error("Приложение не найдено в AppMagic и iTunes. Войдите в Apple ID, чтобы проверить покупки.")
-        val owned = withContext(Dispatchers.IO) { routedListVersionIds(adam, false).isNotEmpty() }
-        if (settings.activeEmail() != owner) error("Apple ID изменился. Повторите поиск.")
+            ?: error(str(R.string.eng_prilozhenie_ne_naydeno_v))
+        val owned = withContext(Dispatchers.IO) { routedListVersionIds(adam, false) { ensureActive() }.isNotEmpty() }
+        if (settings.activeEmail() != owner) error(str(R.string.eng_apple_id_izmenilsya_povtorite))
         if (!owned) return@coroutineScope hits
-        listOf(AppStoreSearchHit(adamId = adam, name = "Приложение $adam", foundOnAccount = true)) + hits
+        listOf(AppStoreSearchHit(adamId = adam, name = str(R.string.eng_prilozhenie, adam), foundOnAccount = true)) + hits
     }
 
     // ── Альтернативный способ: временный Apple ID банка ─────────────────
 
     suspend fun bankSendSms(bankKey: String, phone: String): Pair<BankOtp.Session, String> =
         withContext(Dispatchers.IO) {
-            val bank = BankOtp.Bank.parse(bankKey) ?: error("Неизвестный банк.")
+            val bank = BankOtp.Bank.parse(bankKey) ?: error(str(R.string.eng_neizvestnyy_bank))
             BankOtp.sendSms(bank, phone)
         }
 
@@ -368,28 +386,36 @@ class SignumEngine(context: Context) {
         withContext(Dispatchers.IO) { store.developerApps(artistId) }
 
     suspend fun listVersionIds(adamId: String, force: Boolean = false): List<String> =
-        withContext(Dispatchers.IO) { routedListVersionIds(adamId, force) }
+        withContext(Dispatchers.IO) { routedListVersionIds(adamId, force) { ensureActive() } }
 
-    private fun routedListVersionIds(adamId: String, force: Boolean): List<String> =
-        viaEngine("list-versions", { native.listVersionIds(activeEmailOrFail(), adamId, force) }) {
+    private fun routedListVersionIds(
+        adamId: String,
+        force: Boolean,
+        checkCancelled: () -> Unit = {},
+    ): List<String> =
+        viaEngine("list-versions", { native.listVersionIds(activeEmailOrFail(), adamId, force) }, checkCancelled) {
             store.listVersionIds(adamId, force)
         }
 
-    private fun routedVersionDisplay(adamId: String, externalVersionId: String): String =
-        viaEngine("get-version-metadata", { nativeVersionDisplay(adamId, externalVersionId) }) {
+    private fun routedVersionDisplay(
+        adamId: String,
+        externalVersionId: String,
+        checkCancelled: () -> Unit = {},
+    ): String =
+        viaEngine("get-version-metadata", { nativeVersionDisplay(adamId, externalVersionId) }, checkCancelled) {
             store.versionDisplay(adamId, externalVersionId)
         }
 
     suspend fun versionDisplay(adamId: String, externalVersionId: String): String =
-        withContext(Dispatchers.IO) { routedVersionDisplay(adamId, externalVersionId) }
+        withContext(Dispatchers.IO) { routedVersionDisplay(adamId, externalVersionId) { ensureActive() } }
 
     suspend fun listVersions(adamId: String, force: Boolean = false): List<AppStoreVersion> =
         withContext(Dispatchers.IO) {
             if (!useNative()) return@withContext store.listVersions(adamId, force)
-            val ids = routedListVersionIds(adamId, force)
+            val ids = routedListVersionIds(adamId, force) { ensureActive() }
             ids.mapIndexed { index, id ->
                 AppStoreVersion(
-                    version = runCatching { routedVersionDisplay(adamId, id) }.getOrDefault(id),
+                    version = suspendRunCatching { routedVersionDisplay(adamId, id) { ensureActive() } }.getOrDefault(id),
                     externalVersionId = id,
                     isLatest = index == 0,
                     alreadyOwned = true,
@@ -403,15 +429,15 @@ class SignumEngine(context: Context) {
         batchId: String?,
         force: Boolean,
     ): PurchaseHistoryResult = withContext(Dispatchers.IO) {
-        val email = settings.activeEmail() ?: error("Сначала войдите в Apple ID.")
+        val email = settings.activeEmail() ?: error(str(R.string.vm_snachala_voydite_v_apple_2))
         history.fetch(email, settings.loadPassword(email), code, loadMore, batchId, force)
     }
 
     /** «Попробовать без кода»: история через сессию App Store, без reportaproblem и 2FA. */
     suspend fun fetchHistoryViaLibrary(): PurchaseHistoryResult = withContext(Dispatchers.IO) {
-        val email = settings.activeEmail() ?: error("Сначала войдите в Apple ID.")
+        val email = settings.activeEmail() ?: error(str(R.string.vm_snachala_voydite_v_apple_2))
         val apps = store.listPurchasesViaLibrary()
-        if (apps.isEmpty()) error("Через библиотеку покупок не нашлось. Откройте историю с кодом подтверждения.")
+        if (apps.isEmpty()) error(str(R.string.eng_cherez_biblioteku_pokupok_ne))
         history.storeLibraryResult(email, apps)
     }
 
@@ -462,7 +488,7 @@ class SignumEngine(context: Context) {
 
     suspend fun resolveCatalogInstall(app: CatalogApp, deviceIos: String?): CatalogInstallOffer =
         withContext(Dispatchers.IO) {
-            val detail = runCatching { api.fetchCatalogAppDetail(app.id) }.getOrElse { error ->
+            val detail = suspendRunCatching { api.fetchCatalogAppDetail(app.id) }.getOrElse { error ->
                 if (!app.app_store_id.isNullOrBlank()) {
                     return@withContext resolveOffer(
                         appId = app.id,
@@ -520,17 +546,17 @@ class SignumEngine(context: Context) {
                 deviceIos = deviceIos,
             )
             if (picked == null) {
-                return@withContext base.copy(message = "В каталоге нет версий для установки")
+                return@withContext base.copy(message = str(R.string.eng_v_kataloge_net_versiy))
             }
             val offer = CatalogResolve.applyVersion(base, picked, deviceIos)
             when {
                 picked.inStore && storeCompatible != null ->
-                    offer.copy(message = "Доступна новая версия в App Store.")
+                    offer.copy(message = str(R.string.eng_dostupna_novaya_versiya_v))
                 picked.inStore -> offer
                 owned.any { it.identity == picked.identity } ->
-                    offer.copy(message = "Версия найдена в покупках Apple ID.")
+                    offer.copy(message = str(R.string.eng_versiya_naydena_v_pokupkah))
                 else -> offer.copy(
-                    message = "Версия из каталога. Если её нет в покупках Apple ID, установка не удастся.",
+                    message = str(R.string.eng_versiya_iz_kataloga_esli),
                 )
             }
         }
@@ -546,11 +572,11 @@ class SignumEngine(context: Context) {
         if (!authStatus().authenticated) {
             return@withContext AccountRestoreScan(
                 deviceIos = deviceIos,
-                message = "Сначала войдите в Apple ID на странице «Аккаунт».",
+                message = str(R.string.vm_snachala_voydite_v_apple),
             )
         }
         val owned = probeOwnedCatalogVersions(versions, force)
-        val installed = runCatching { devices.installedApps() }.getOrDefault(emptyList())
+        val installed = suspendRunCatching { devices.installedApps() }.getOrDefault(emptyList())
             .filter { !it.isPlaceholder }.associateBy { it.bundleId }
         val excludeId = exclude?.identity.orEmpty()
         val items = owned
@@ -563,10 +589,8 @@ class SignumEngine(context: Context) {
         val message = when {
             items.isNotEmpty() -> null
             owned.isEmpty() ->
-                "На этом Apple ID нет версий «$appTitle» в покупках.\n\n" +
-                    "Показаны только приложения, которые уже покупались на аккаунте. " +
-                    "Если покупали на другом Apple ID — войдите в него и нажмите «Обновить список»."
-            else -> "Других версий в покупках нет — на аккаунте только текущая."
+                str(R.string.eng_na_etom_apple_id, appTitle)
+            else -> str(R.string.eng_drugih_versiy_v_pokupkah)
         }
         AccountRestoreScan(deviceIos = deviceIos, items = items, message = message)
     }
@@ -578,9 +602,9 @@ class SignumEngine(context: Context) {
         versions.map { version ->
             async(Dispatchers.IO) {
                 if (!version.hasIdentity) return@async null
-                val owned = runCatching {
+                val owned = suspendRunCatching {
                     val adam = store.resolveAdamId(version.appStoreId, version.bundleId)
-                    adam != null && routedListVersionIds(adam, force).isNotEmpty()
+                    adam != null && routedListVersionIds(adam, force) { ensureActive() }.isNotEmpty()
                 }.getOrElse { error ->
                     val msg = error.message.orEmpty()
                     if (msg.contains("password token", true) || msg.contains("устарела")) throw error
@@ -612,12 +636,12 @@ class SignumEngine(context: Context) {
         val incompatible = !minIos.isNullOrBlank() && !deviceIos.isNullOrBlank() &&
             CatalogResolve.compareIos(deviceIos, minIos) < 0
         val msg = if (inStore) {
-            "Версия доступна в App Store и будет привязана к Apple ID перед установкой."
+            str(R.string.eng_versiya_dostupna_v_app)
         } else {
-            "Этой версии уже нет в App Store. Установить можно только если она уже есть в покупках Apple ID."
+            str(R.string.eng_etoy_versii_uzhe_net)
         }
         val iosNote = if (incompatible) {
-            " Телефон не поддерживает эту версию (нужна iOS $minIos, у вас $deviceIos)."
+            str(R.string.eng_telefon_ne_podderzhivaet_etu, minIos, deviceIos)
         } else ""
         return CatalogInstallOffer(
             appId = appId,
@@ -665,7 +689,7 @@ class SignumEngine(context: Context) {
             authenticated = auth.authenticated,
             email = auth.email,
             certReady = auth.authenticated,
-            message = if (auth.authenticated) "Apple ID готов" else "Войдите в Apple ID",
+            message = if (auth.authenticated) str(R.string.eng_apple_id_gotov) else str(R.string.eng_voydite_v_apple_id),
         )
     }
 
@@ -696,24 +720,33 @@ class SignumEngine(context: Context) {
         progress: (Float, String, String) -> Unit,
     ) {
         val adam = work.adamId?.trim().orEmpty()
-        if (adam.isEmpty()) error("Не удалось определить приложение. Выберите другую версию.")
-        if (settings.activeEmail() == null) error("Сначала войдите в Apple ID на странице «Аккаунт»")
+        if (adam.isEmpty()) error(str(R.string.eng_ne_udalos_opredelit_prilozhenie))
+        if (settings.activeEmail() == null) error(str(R.string.eng_snachala_voydite_v_apple_2))
         if (!work.install && !settings.canExportToDownloads()) {
-            error("Выберите доступную папку скачивания в настройках.")
+            error(str(R.string.eng_vyberite_dostupnuyu_papku_skachivaniya))
         }
         val dest = CatalogDownloadFiles.output(settings.cacheDir(), work.jobId)
         viaEngine(
             "download",
             {
-                progress(5f, "auth", "Нативный движок ipatool…")
-                native.download(activeEmailOrFail(), adam, dest, work.externalVersionId) { pct, msg ->
+                progress(5f, "auth", str(R.string.eng_nativnyy_dvizhok_ipatool))
+                native.download(
+                    activeEmailOrFail(), adam, dest, work.externalVersionId,
+                    // Отмену проверяем и между строками вывода: пока движок молчит
+                    // (покупка, запрос ссылки), прогресса нет, и без этого процесс
+                    // жил бы до первой строки PROGRESS.
+                    checkCancelled = { jobs.throwIfCancelled(work.jobId) },
+                ) { pct, msg ->
                     progress(pct, "download", msg)
                 }
             },
+            // Отменённую задачу не докачиваем на Kotlin, даже если процесс
+            // движка успел завершиться ошибкой.
+            { jobs.throwIfCancelled(work.jobId) },
         ) {
             // Частичный файл движка Kotlin-загрузке не нужен (у неё свой формат докачки).
             native.dropPartials(dest)
-            progress(5f, "auth", "Вход в App Store…")
+            progress(5f, "auth", str(R.string.eng_vhod_v_app_store))
             store.authenticate()
             store.purchaseAndDownload(
                 adamId = adam,
@@ -726,7 +759,7 @@ class SignumEngine(context: Context) {
         if (!work.install) {
             // Файл от App Store склеен дозаписью: без пересборки iPhone откажется
             // ставить его по ссылке.
-            progress(96f, "download", "Пересобираем файл…")
+            progress(96f, "download", str(R.string.eng_peresobiraem_fayl))
             IpaTweaks.repack(dest)
             jobs.throwIfCancelled(work.jobId)
             // Имя по названию и версии, а не по числовому adamId: файл уезжает
@@ -740,11 +773,11 @@ class SignumEngine(context: Context) {
             progress(
                 100f,
                 "done",
-                "Сохранено: $saved",
+                str(R.string.eng_sohraneno, saved),
             )
             return
         }
-        progress(71f, "device", "Подключаем iPhone…")
+        progress(71f, "device", str(R.string.eng_podklyuchaem_iphone))
         installOnPhone(dest, work.title) { pct, stage, msg -> progress(pct, stage, msg) }
         if (settings.load().installMethod != "server") {
             CatalogDownloadFiles.cleanup(dest)
@@ -765,7 +798,7 @@ class SignumEngine(context: Context) {
             "wifi" -> {
                 val host = s.wifiHost.trim()
                 if (host.isEmpty()) {
-                    error("Укажите IP iPhone в настройках: Настройки → Установка → Wi-Fi напрямую")
+                    error(str(R.string.eng_ukazhite_ip_iphone_v))
                 }
                 installer.install(ipa, InstallMethod.WifiDevice(host)) { pct, msg ->
                     onProgress(pct, "install", msg)
@@ -783,7 +816,7 @@ class SignumEngine(context: Context) {
                 onProgress(
                     100f,
                     "done",
-                    "Wi-Fi сервер: ${serving.url} — откройте ссылку на iPhone и нажмите «Установить»",
+                    str(R.string.eng_wi_fi_server_otkroyte, serving.url),
                 )
             }
             else -> installer.install(ipa) { pct, msg ->
@@ -802,17 +835,17 @@ class SignumEngine(context: Context) {
         progress: (Float, String, String) -> Unit,
     ) {
         val src = File(work.path)
-        if (!src.exists()) error("Файл IPA не найден")
+        if (!src.exists()) error(str(R.string.eng_fayl_ipa_ne_nayden))
         var ipa = src
         if (work.sign) {
-            progress(10f, "sign", "Готовим файл…")
+            progress(10f, "sign", str(R.string.eng_gotovim_fayl))
             val tweaked = File(settings.signedDir(), "signed-${src.name}")
             IpaTweaks.apply(src, tweaked, SignOptions())
             ipa = tweaked
-            progress(40f, "sign", "Файл готов. Ставим на iPhone…")
+            progress(40f, "sign", str(R.string.eng_fayl_gotov_stavim_na))
         }
         if (work.install) {
-            progress(55f, "install", "Установка…")
+            progress(55f, "install", str(R.string.eng_ustanovka))
             installOnPhone(ipa, src.nameWithoutExtension) { pct, stage, msg -> progress(pct, stage, msg) }
         }
     }

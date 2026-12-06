@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import pw.appbank.signum.data.api.DiagLog
 import pw.appbank.signum.data.api.Errors
+import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.data.catalog.CatalogResolve
 import pw.appbank.signum.data.catalog.CatalogSearch
 import pw.appbank.signum.data.catalog.StoreSearch
@@ -43,6 +44,8 @@ import pw.appbank.signum.data.models.PurchaseHistoryApp
 import pw.appbank.signum.data.models.HISTORY_SOURCE_LIBRARY
 import pw.appbank.signum.data.models.HISTORY_SOURCE_REPORTPROBLEM
 import pw.appbank.signum.data.models.SignOptions
+import com.appbank.signum.R
+import androidx.annotation.StringRes
 
 data class UiState(
     val settings: AppSettings = AppSettings(),
@@ -185,6 +188,12 @@ data class ActivationItemView(
 }
 
 class SignumViewModel(val engine: SignumEngine) : ViewModel() {
+    /**
+     * Текст из strings.xml. Состояние экрана хранит готовые строки (сообщения,
+     * подсказки), поэтому берём их через контекст приложения, а не UiText.
+     */
+    private fun str(@StringRes id: Int, vararg args: Any?): String = engine.str(id, *args)
+
     // Активации, которые ждут завершения установки. Объявлено ДО init: init
     // запускает showActivationAfterInstall(), и на Dispatchers.Main.immediate
     // тело корутины выполняется синхронно — поле к этому моменту уже должно
@@ -279,9 +288,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         return pw.appbank.signum.data.models.AppActivation(
             enabled = true,
             provider = full.provider,
-            title = full.title?.takeIf { it.isNotBlank() } ?: "Активация после установки",
+            title = full.title?.takeIf { it.isNotBlank() } ?: str(R.string.act_aktivatsiya_posle_ustanovki),
             message = item.hint?.takeIf { it.isNotBlank() } ?: full.message
-                ?: "Для входа в банк нужно активировать установленное приложение.",
+                ?: str(R.string.vm_dlya_vhoda_v_bank),
             items = listOf(item),
         )
     }
@@ -316,13 +325,13 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     async {
                         val tb = item.tb_id?.trim().orEmpty()
                         if (tb.isEmpty()) return@async staticActivationItem(item)
-                        runCatching { engine.fetchTbActivation(tb, force) }.fold(
+                        suspendRunCatching { engine.fetchTbActivation(tb, force) }.fold(
                             { live ->
                                 ActivationItemView(
                                     item = item,
                                     payload = live.payload,
                                     hint = item.hint?.takeIf { it.isNotBlank() } ?: live.hint?.takeIf { it.isNotBlank() }
-                                        ?: "Отсканируйте QR камерой iPhone. Код действует 10 минут, затем обновляется.",
+                                        ?: str(R.string.vm_otskaniruyte_qr_kameroy_iphone),
                                     // Без срока (0) код считаем бессрочным, иначе окно обновляло бы его без конца.
                                     expiresAt = if (live.expiresInSec > 0) System.currentTimeMillis() + live.expiresInSec * 1000L else null,
                                 )
@@ -331,7 +340,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                                 val base = staticActivationItem(item)
                                 base.copy(
                                     payload = if (force) "" else base.payload,
-                                    hint = "Не удалось сгенерировать QR: " + Errors.localize(e.message ?: "ошибка сети"),
+                                    hint = str(R.string.vm_ne_udalos_sgenerirovat_qr) + Errors.localize(e.message ?: str(R.string.vm_oshibka_seti)),
                                 )
                             },
                         )
@@ -350,9 +359,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     private fun staticActivationItem(item: pw.appbank.signum.data.models.AppActivationItem): ActivationItemView {
         val payload = (item.qr_payload ?: item.url ?: "").trim()
         val hint = item.hint?.trim()?.takeIf { it.isNotEmpty() } ?: if (item.mode == "in_app_scan") {
-            "Откройте приложение и отсканируйте QR внутри него (не через системную камеру iPhone)."
+            str(R.string.vm_otkroyte_prilozhenie_i_otskaniruyte)
         } else {
-            "Отсканируйте QR камерой iPhone — откроется приложение."
+            str(R.string.vm_otskaniruyte_qr_kameroy_iphone_2)
         }
         return ActivationItemView(item = item, payload = payload, hint = hint)
     }
@@ -372,7 +381,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 val email = engine.settings.activeEmail() ?: return@collect
                 val status = coroutineScope {
                     async(Dispatchers.IO) {
-                        runCatching { engine.region.restoreOriginal(email) }.getOrNull()
+                        suspendRunCatching { engine.region.restoreOriginal(email) }.getOrNull()
                     }.await()
                 }
                 _state.update {
@@ -380,7 +389,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                         regionPendingRestore = engine.region.pendingRestore(email) != null,
                         regionCode = status?.code ?: it.regionCode,
                         regionName = status?.name ?: it.regionName,
-                        regionNotice = status?.let { s -> "Страна магазина возвращена: ${s.name}." }
+                        regionNotice = status?.let { s -> str(R.string.vm_strana_magazina_vozvraschena, s.name) }
                             ?: it.regionNotice,
                     )
                 }
@@ -397,7 +406,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         viewModelScope.launch {
             val notes = coroutineScope {
                 async(Dispatchers.IO) {
-                    runCatching { engine.region.recoverInterruptedRegionChange() }
+                    suspendRunCatching { engine.region.recoverInterruptedRegionChange() }
                         .getOrDefault(emptyList())
                 }.await()
             }
@@ -417,7 +426,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun loadCatalog() {
         viewModelScope.launch {
             _state.update { it.copy(catalogLoading = true, catalogError = "") }
-            runCatching { engine.fetchCatalog() }
+            suspendRunCatching { engine.fetchCatalog() }
                 .onSuccess { feed ->
                     _state.update {
                         it.copy(
@@ -482,7 +491,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     _state.update {
                         it.copy(
                             storeSearching = false,
-                            storeSearchError = Errors.localize(e.message ?: "Не удалось выполнить поиск."),
+                            storeSearchError = Errors.localize(e.message ?: str(R.string.vm_ne_udalos_vypolnit_poisk)),
                         )
                     }
                 }
@@ -490,7 +499,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             }
             if (_state.value.search != q) return@launch
             _state.update { it.copy(storeHits = hits, storeSearching = false) }
-            val withIcons = runCatching { StoreSearch.fillIosIcons(hits) }.getOrNull() ?: return@launch
+            val withIcons = suspendRunCatching { StoreSearch.fillIosIcons(hits) }.getOrNull() ?: return@launch
             if (withIcons !== hits && _state.value.search == q) _state.update { it.copy(storeHits = withIcons) }
         }
     }
@@ -502,7 +511,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
      */
     private suspend fun ownedOnActiveAccount(adamId: String): Boolean {
         val owner = engine.settings.activeEmail() ?: return false
-        val owned = runCatching { engine.listVersionIds(adamId).isNotEmpty() }.getOrDefault(false)
+        val owned = suspendRunCatching { engine.listVersionIds(adamId).isNotEmpty() }.getOrDefault(false)
         return owned && engine.settings.activeEmail() == owner
     }
 
@@ -518,14 +527,14 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             )
         }
         viewModelScope.launch {
-            val result = runCatching { StoreSearch.developerApps(dev.artistId) }
+            val result = suspendRunCatching { StoreSearch.developerApps(dev.artistId) }
             if (_state.value.openedDeveloper?.artistId != dev.artistId) return@launch
             _state.update {
                 it.copy(
                     developerApps = result.getOrDefault(emptyList()),
                     developerLoading = false,
                     developerError = result.exceptionOrNull()
-                        ?.let { e -> Errors.localize(e.message ?: "Не удалось загрузить приложения разработчика.") }
+                        ?.let { e -> Errors.localize(e.message ?: str(R.string.vm_ne_udalos_zagruzit_prilozheniya)) }
                         .orEmpty(),
                 )
             }
@@ -565,7 +574,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         val state = _state.value
         if (state.developerPicked.isEmpty() || state.developerBatchBusy) return
         if (!engine.authStatus().authenticated) {
-            _state.update { it.copy(developerError = "Сначала войдите в Apple ID на странице «Аккаунт».") }
+            _state.update { it.copy(developerError = str(R.string.vm_snachala_voydite_v_apple)) }
             return
         }
         val chosen = state.developerApps.filter { it.adamId in state.developerPicked }
@@ -588,7 +597,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         }
         if (failed.size == chosen.size) {
             _state.update {
-                it.copy(developerBatchBusy = false, developerError = "Не удалось поставить в очередь ни одно приложение.")
+                it.copy(developerBatchBusy = false, developerError = str(R.string.vm_ne_udalos_postavit_v))
             }
             return
         }
@@ -597,7 +606,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 developerBatchBusy = false,
                 developerPicked = emptySet(),
                 developerError = if (failed.isEmpty()) "" else
-                    "Не удалось поставить в очередь: ${failed.joinToString(", ")}. Остальные скачиваются.",
+                    str(R.string.vm_ne_udalos_postavit_v_2, failed.joinToString(", ")),
             )
         }
         if (failed.isEmpty()) {
@@ -670,7 +679,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 )
             }
             val deviceIos = _state.value.selectedDevice?.productVersion
-            runCatching { engine.resolveCatalogInstall(app, deviceIos) }
+            suspendRunCatching { engine.resolveCatalogInstall(app, deviceIos) }
                 .onSuccess { offer ->
                     _state.update {
                         it.copy(
@@ -682,9 +691,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     probeRestore(offer, force = false)
                 }
                 .onFailure { e ->
-                    // runCatching ловит и отмену: без этой проверки «Отмена» в окне
-                    // загрузки тут же открывала окно ошибки «Не удалось подобрать версию».
-                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    // Отмена («Отмена» в окне загрузки) сюда не попадает — её пробрасывает
+                    // suspendRunCatching, иначе открывалось бы окно ошибки «Не удалось подобрать версию».
                     _state.update {
                         it.copy(offerLoading = false, offerError = Errors.localize(e.message ?: ""))
                     }
@@ -711,11 +719,11 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         val resolved = when {
             hit.foundOnAccount -> offer.copy(
                 source = "restore",
-                message = "Приложение найдено в покупках текущего Apple ID. Можно скачать IPA или установить на iPhone.",
+                message = str(R.string.vm_prilozhenie_naydeno_v_pokupkah),
             )
             gone -> offer.copy(
                 source = "restore",
-                message = "Этого приложения уже нет в App Store. Установить можно, только если оно есть в покупках этого Apple ID.",
+                message = str(R.string.vm_etogo_prilozheniya_uzhe_net),
             )
             else -> offer
         }
@@ -769,14 +777,14 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.versionFitBusy) return
         val deviceIos = _state.value.selectedDevice?.productVersion
         if (deviceIos.isNullOrBlank()) {
-            _state.update { it.copy(versionsError = "Подключите iPhone, чтобы подобрать версию.") }
+            _state.update { it.copy(versionsError = str(R.string.vm_podklyuchite_iphone_chtoby_podobrat)) }
             return
         }
         viewModelScope.launch {
             _state.update { it.copy(versionFitBusy = true, versionsError = "") }
             val fit = coroutineScope {
                 async(Dispatchers.IO) {
-                    runCatching { engine.store.findVersionForDevice(adam, deviceIos) }.getOrNull()
+                    suspendRunCatching { engine.store.findVersionForDevice(adam, deviceIos) }.getOrNull()
                 }.await()
             }
             if (_state.value.offer?.appStoreId != adam) return@launch
@@ -784,7 +792,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 _state.update {
                     it.copy(
                         versionFitBusy = false,
-                        versionsError = "Ни одна версия из покупок не запустится на iOS $deviceIos.",
+                        versionsError = str(R.string.vm_ni_odna_versiya_iz, deviceIos),
                     )
                 }
                 return@launch
@@ -841,11 +849,11 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         withInstallMethod(true) {
             viewModelScope.launch {
                 _state.update { it.copy(bulkBusy = true) }
-                val ok = runCatching { queueCatalogApp(app) }.getOrDefault(false)
+                val ok = suspendRunCatching { queueCatalogApp(app) }.getOrDefault(false)
                 _state.update {
                     it.copy(
                         bulkBusy = false,
-                        catalogError = if (ok) "" else "Не удалось поставить в очередь: ${app.title}",
+                        catalogError = if (ok) "" else str(R.string.vm_ne_udalos_postavit_v_3, app.title),
                     )
                 }
                 if (ok) onDone()
@@ -860,7 +868,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             viewModelScope.launch {
                 _state.update { it.copy(bulkBusy = true) }
                 var queued = 0
-                for (app in apps) if (runCatching { queueCatalogApp(app) }.getOrDefault(false)) queued++
+                for (app in apps) if (suspendRunCatching { queueCatalogApp(app) }.getOrDefault(false)) queued++
                 _state.update { it.copy(bulkBusy = false) }
                 if (queued > 0) onDone()
             }
@@ -872,14 +880,14 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     fun loadStoreRegion() {
         val email = engine.settings.activeEmail() ?: run {
-            _state.update { it.copy(regionMessage = "Сначала войдите в Apple ID.") }
+            _state.update { it.copy(regionMessage = str(R.string.vm_snachala_voydite_v_apple_2)) }
             return
         }
         if (_state.value.regionBusy) return
         viewModelScope.launch {
             _state.update { it.copy(regionBusy = true, regionMessage = "") }
             val status = coroutineScope {
-                async(Dispatchers.IO) { runCatching { engine.region.currentRegion(email) } }.await()
+                async(Dispatchers.IO) { suspendRunCatching { engine.region.currentRegion(email) } }.await()
             }
             _state.update {
                 it.copy(
@@ -901,7 +909,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
      */
     fun changeStoreRegion(iso3: String, temporary: Boolean = false) {
         val email = engine.settings.activeEmail() ?: run {
-            _state.update { it.copy(regionMessage = "Сначала войдите в Apple ID.") }
+            _state.update { it.copy(regionMessage = str(R.string.vm_snachala_voydite_v_apple_2)) }
             return
         }
         if (_state.value.regionBusy) return
@@ -909,7 +917,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             _state.update { it.copy(regionBusy = true, regionMessage = "") }
             val status = coroutineScope {
                 async(Dispatchers.IO) {
-                    runCatching {
+                    suspendRunCatching {
                         if (temporary) engine.region.switchTemporarily(email, iso3)
                         else engine.region.switchTo(email, iso3)
                     }
@@ -934,7 +942,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(regionBusy = true, regionMessage = "") }
             val status = coroutineScope {
-                async(Dispatchers.IO) { runCatching { engine.region.restoreOriginal(email) } }.await()
+                async(Dispatchers.IO) { suspendRunCatching { engine.region.restoreOriginal(email) } }.await()
             }
             _state.update {
                 it.copy(
@@ -971,7 +979,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         val ids = _state.value.selectedAppIds.toList()
         if (ids.isEmpty() || _state.value.bulkBusy) return
         if (!engine.authStatus().authenticated) {
-            _state.update { it.copy(catalogError = "Сначала войдите в Apple ID на странице «Аккаунт».") }
+            _state.update { it.copy(catalogError = str(R.string.vm_snachala_voydite_v_apple)) }
             return
         }
         withInstallMethod(true) {
@@ -981,7 +989,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 val failed = mutableListOf<String>()
                 for (appId in ids) {
                     val app = _state.value.catalog.firstOrNull { it.id == appId } ?: continue
-                    val ok = runCatching { queueCatalogApp(app) }.getOrDefault(false)
+                    val ok = suspendRunCatching { queueCatalogApp(app) }.getOrDefault(false)
                     if (ok) queued++ else failed += app.title
                 }
                 _state.update {
@@ -991,8 +999,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                         selectedAppIds = if (queued > 0) emptySet() else it.selectedAppIds,
                         catalogError = when {
                             failed.isEmpty() -> ""
-                            queued == 0 -> "Не удалось поставить в очередь: ${failed.joinToString(", ")}"
-                            else -> "Поставлено ${queued}. Не получилось: ${failed.joinToString(", ")}"
+                            queued == 0 -> str(R.string.vm_ne_udalos_postavit_v_3, failed.joinToString(", "))
+                            else -> str(R.string.vm_postavleno_ne_poluchilos, queued, failed.joinToString(", "))
                         },
                     )
                 }
@@ -1003,7 +1011,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     private suspend fun queueCatalogApp(app: CatalogApp): Boolean {
         val deviceIos = _state.value.selectedDevice?.productVersion
-        val offer = runCatching { engine.resolveCatalogInstall(app, deviceIos) }.getOrNull() ?: return false
+        val offer = suspendRunCatching { engine.resolveCatalogInstall(app, deviceIos) }.getOrNull() ?: return false
         val adam = offer.appStoreId?.trim().orEmpty()
         if (adam.isEmpty()) return false
         engine.enqueueInstall(
@@ -1095,9 +1103,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     fun bankAltSendSms(bankKey: String) {
         if (_state.value.bankAltBusy) return
-        _state.update { it.copy(bankAltBusy = true, bankAltMessage = "Отправляем SMS…") }
+        _state.update { it.copy(bankAltBusy = true, bankAltMessage = str(R.string.vm_otpravlyaem_sms)) }
         viewModelScope.launch {
-            runCatching { engine.bankSendSms(bankKey, _state.value.bankAltPhone) }
+            suspendRunCatching { engine.bankSendSms(bankKey, _state.value.bankAltPhone) }
                 .onSuccess { (session, msg) ->
                     bankSession = session
                     _state.update {
@@ -1106,7 +1114,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 }
                 .onFailure { e ->
                     _state.update {
-                        it.copy(bankAltBusy = false, bankAltMessage = Errors.localize(e.message ?: "Не удалось отправить SMS."))
+                        it.copy(bankAltBusy = false, bankAltMessage = Errors.localize(e.message ?: str(R.string.vm_ne_udalos_otpravit_sms)))
                     }
                 }
         }
@@ -1115,9 +1123,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun bankAltConfirm() {
         val session = bankSession ?: return
         if (_state.value.bankAltBusy) return
-        _state.update { it.copy(bankAltBusy = true, bankAltMessage = "Проверяем код…") }
+        _state.update { it.copy(bankAltBusy = true, bankAltMessage = str(R.string.vm_proveryaem_kod)) }
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 engine.bankValidate(session, _state.value.bankAltCode)
                 engine.bankCredentials(session)
             }
@@ -1129,13 +1137,13 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                             bankAltLogin = creds.login,
                             bankAltPassword = creds.password,
                             bankAltLink = creds.link.orEmpty(),
-                            bankAltMessage = "Эта учётная запись живёт около 30 минут.",
+                            bankAltMessage = str(R.string.vm_eta_uchetnaya_zapis_zhivet),
                         )
                     }
                 }
                 .onFailure { e ->
                     _state.update {
-                        it.copy(bankAltBusy = false, bankAltMessage = Errors.localize(e.message ?: "Не удалось получить учётную запись."))
+                        it.copy(bankAltBusy = false, bankAltMessage = Errors.localize(e.message ?: str(R.string.vm_ne_udalos_poluchit_uchetnuyu)))
                     }
                 }
         }
@@ -1195,12 +1203,12 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         val adam = offer.appStoreId?.trim().orEmpty()
         if (adam.isEmpty()) {
             _state.update {
-                it.copy(offerError = "Не удалось определить приложение. Выберите другую версию в списке.")
+                it.copy(offerError = str(R.string.vm_ne_udalos_opredelit_prilozhenie))
             }
             return false
         }
         if (!engine.authStatus().authenticated) {
-            _state.update { it.copy(offerError = "Сначала войдите в Apple ID на странице «Аккаунт».") }
+            _state.update { it.copy(offerError = str(R.string.vm_snachala_voydite_v_apple)) }
             return false
         }
         withInstallMethod(install) {
@@ -1247,7 +1255,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 it.copy(
                     versions = emptyList(),
                     versionsLoading = false,
-                    versionsError = "Войдите в Apple ID, чтобы увидеть версии с этой учётки.",
+                    versionsError = str(R.string.vm_voydite_v_apple_id),
                 )
             }
             return
@@ -1262,7 +1270,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     versionsIosPending = emptySet(),
                 )
             }
-            val ids = runCatching { engine.listVersionIds(adamId, force) }
+            val ids = suspendRunCatching { engine.listVersionIds(adamId, force) }
                 .onFailure { e ->
                     if (_state.value.offer?.appStoreId == adamId) {
                         _state.update {
@@ -1288,7 +1296,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             }
             // То, что уже знаем, показываем сразу: значение неизменно, и
             // повторный заход по тому же приложению рисуется без ожидания.
-            val knownIos = runCatching { engine.store.cachedVersionMinIos(adamId, ids) }
+            val knownIos = suspendRunCatching { engine.store.cachedVersionMinIos(adamId, ids) }
                 .getOrDefault(emptyMap())
             var current = ids.mapIndexed { index, id ->
                 AppStoreVersion(id, id, isLatest = index == 0, alreadyOwned = true, minIos = knownIos[id])
@@ -1332,7 +1340,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             val pendingIos = ids.filter { knownIos[it].isNullOrBlank() }.toSet()
             _state.update { it.copy(versionsLoading = false, versionsIosPending = pendingIos) }
             withContext(Dispatchers.IO) {
-                runCatching {
+                suspendRunCatching {
                     engine.store.versionMinIosBatch(adamId, ids) { ext, value ->
                         if (request == storeVersionsRequest && _state.value.offer?.appStoreId == adamId) {
                             _state.update { state -> state.copy(
@@ -1366,7 +1374,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             _state.update { it.copy(restoreLoading = true) }
             val selected = offer.catalogVersions.firstOrNull { it.appStoreId == offer.appStoreId && it.bundleId == offer.bundleId }
                 ?: offer.catalogVersions.firstOrNull { it.appStoreId == offer.appStoreId }
-            runCatching {
+            suspendRunCatching {
                 engine.probeAccountRestore(
                     appId = offer.appId,
                     appTitle = offer.appTitle,
@@ -1411,7 +1419,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(loginBusy = true, loginMessage = "") }
             val s = _state.value
-            runCatching { engine.login(s.loginEmail, s.loginPassword, s.loginCode.takeIf { it.length >= 6 }) }
+            suspendRunCatching { engine.login(s.loginEmail, s.loginPassword, s.loginCode.takeIf { it.length >= 6 }) }
                 .onFailure { e ->
                     android.util.Log.e("SignumLogin", e.message ?: e.javaClass.simpleName, e)
                 }
@@ -1436,7 +1444,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun resendLoginCode() {
         viewModelScope.launch {
             _state.update { it.copy(loginBusy = true) }
-            runCatching { engine.resendCode() }
+            suspendRunCatching { engine.resendCode() }
                 .onSuccess { r ->
                     _state.update { it.copy(loginBusy = false, loginMessage = r.message.orEmpty(), loginStep = "two_factor") }
                 }
@@ -1459,7 +1467,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 history2fa = "",
                 historyMessage = "",
                 historySelected = emptySet(),
-                loginMessage = "Вы вышли из Apple ID",
+                loginMessage = str(R.string.vm_vy_vyshli_iz_apple),
                 loginStep = "credentials",
             )
         }
@@ -1474,7 +1482,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             engine.cachedHistory()?.let { cached ->
                 if (!force) _state.update { it.copy(history = cached.apps, historySource = cached.source) }
             }
-            runCatching { engine.fetchHistory(_state.value.history2fa.takeIf { it.length >= 6 }, false, null, force) }
+            suspendRunCatching { engine.fetchHistory(_state.value.history2fa.takeIf { it.length >= 6 }, false, null, force) }
                 .onSuccess { r ->
                     _state.update {
                         // Запрос кода приходит с пустым списком — уже показанную
@@ -1509,7 +1517,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.historyLibraryLoading) return
         viewModelScope.launch {
             _state.update { it.copy(historyLibraryLoading = true, historyMessage = "") }
-            runCatching { engine.fetchHistoryViaLibrary() }
+            suspendRunCatching { engine.fetchHistoryViaLibrary() }
                 .onSuccess { r ->
                     _state.update {
                         it.copy(
@@ -1572,7 +1580,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 install = install,
             )
             _state.update {
-                it.copy(historyMessage = "«${item.name}» в очереди. Список можно не обновлять.")
+                it.copy(historyMessage = str(R.string.vm_v_ocheredi_spisok_mozhno, item.name))
             }
         }
     }
@@ -1600,9 +1608,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     historyBusy = false,
                     historySelected = emptySet(),
                     historyMessage = if (install) {
-                        "${items.size} в очереди установки. Список можно не обновлять."
+                        str(R.string.vm_v_ocheredi_ustanovki_spisok, items.size)
                     } else {
-                        "${items.size} в очереди загрузки. Список можно не обновлять."
+                        str(R.string.vm_v_ocheredi_zagruzki_spisok, items.size)
                     },
                 )
             }
@@ -1624,7 +1632,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     deviceMessage = if (keepMessage) it.deviceMessage else "",
                 )
             }
-            runCatching { engine.listDevices() }
+            suspendRunCatching { engine.listDevices() }
                 .onSuccess { list ->
                     val saved = engine.settingsFlow.value.selectedDeviceUdid
                     val selected = list.find { it.udid == saved } ?: list.firstOrNull()
@@ -1643,8 +1651,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun trust() {
         DiagLog.note("ui", "нажал «Доверять»")
         viewModelScope.launch {
-            _state.update { it.copy(deviceMessage = "Разблокируйте iPhone и нажмите «Доверять»…") }
-            runCatching { engine.trustDevice() }
+            _state.update { it.copy(deviceMessage = str(R.string.vm_razblokiruyte_iphone_i_nazhmite)) }
+            suspendRunCatching { engine.trustDevice() }
                 .onSuccess { msg ->
                     _state.update { it.copy(deviceMessage = msg) }
                     refreshDevices(keepMessage = true)
@@ -1658,7 +1666,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.installedLoading) return
         viewModelScope.launch {
             _state.update { it.copy(installedLoading = true) }
-            runCatching { engine.installedApps() }
+            suspendRunCatching { engine.installedApps() }
                 .onSuccess { apps -> _state.update { it.copy(installed = apps, installedLoading = false) } }
                 .onFailure { e ->
                     _state.update { it.copy(installedLoading = false, deviceMessage = Errors.localize(e.message ?: "")) }
@@ -1684,7 +1692,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 var ok = 0
                 for (app in apps) if (restoreOffloadedNow(app)) ok++
                 _state.update {
-                    it.copy(deviceMessage = "В очередь восстановления добавлено: $ok из ${apps.size}.")
+                    it.copy(deviceMessage = str(R.string.vm_v_ochered_vosstanovleniya_dobavleno, ok, apps.size))
                 }
             }
         }
@@ -1693,24 +1701,24 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     private suspend fun restoreOffloadedNow(app: InstalledApp): Boolean {
         val owner = engine.settings.activeEmail()
         val deviceIos = _state.value.selectedDevice?.productVersion
-        _state.update { it.copy(deviceMessage = "Проверяем покупку: ${app.name ?: app.bundleId}…") }
+        _state.update { it.copy(deviceMessage = str(R.string.vm_proveryaem_pokupku, app.name ?: app.bundleId)) }
         // resolveAdamId, versionMinIos и ownsListing ходят в сеть синхронно.
         // На главном потоке это NetworkOnMainThreadException: восстановление
         // сгруженного приложения не работало никогда, всегда падало с ошибкой.
         return withContext(Dispatchers.IO) {
-            runCatching {
-                if (owner.isNullOrBlank()) error("Сначала войдите в Apple ID на странице «Аккаунт».")
-                if (deviceIos.isNullOrBlank()) error("Не удалось определить версию iOS устройства.")
+            suspendRunCatching {
+                if (owner.isNullOrBlank()) error(str(R.string.vm_snachala_voydite_v_apple))
+                if (deviceIos.isNullOrBlank()) error(str(R.string.vm_ne_udalos_opredelit_versiyu))
                 val adamId = app.appStoreId ?: engine.store.resolveAdamId(null, app.bundleId)
-                    ?: error("Не удалось определить App Store ID сгруженного приложения.")
+                    ?: error(str(R.string.vm_ne_udalos_opredelit_app))
                 val ownerBefore = engine.settings.activeEmail()
                 val versions = engine.listVersionIds(adamId)
                 val compatible = versions.firstNotNullOfOrNull { externalId ->
                     val minimum = engine.store.versionMinIos(adamId, externalId) ?: return@firstNotNullOfOrNull null
                     if (CatalogResolve.compareIos(deviceIos, minimum) >= 0) externalId to minimum else null
-                } ?: error("В покупках нет версии, совместимой с iOS $deviceIos.")
-                if (engine.settings.activeEmail() != ownerBefore) error("Apple ID изменился. Повторите попытку.")
-                if (!engine.store.ownsListing(adamId, app.bundleId)) error("Этого приложения нет в покупках активного Apple ID.")
+                } ?: error(str(R.string.vm_v_pokupkah_net_versii, deviceIos))
+                if (engine.settings.activeEmail() != ownerBefore) error(str(R.string.vm_apple_id_izmenilsya_povtorite))
+                if (!engine.store.ownsListing(adamId, app.bundleId)) error(str(R.string.vm_etogo_prilozheniya_net_v))
                 engine.enqueueInstall(
                     title = app.name ?: app.bundleId,
                     adamId = adamId,
@@ -1722,9 +1730,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     install = true,
                 )
             }.onSuccess {
-                _state.update { it.copy(deviceMessage = "${app.name ?: app.bundleId} добавлено в очередь восстановления.") }
+                _state.update { it.copy(deviceMessage = str(R.string.vm_dobavleno_v_ochered_vosstanovleniya, app.name ?: app.bundleId)) }
             }.onFailure { error ->
-                _state.update { it.copy(deviceMessage = Errors.localize(error.message ?: "Не удалось восстановить приложение.")) }
+                _state.update { it.copy(deviceMessage = Errors.localize(error.message ?: str(R.string.vm_ne_udalos_vosstanovit_prilozhenie))) }
             }.isSuccess
         }
     }
@@ -1736,7 +1744,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     fun requestUsb() {
         val msg = runCatching { engine.requestUsb() }.getOrElse { e ->
-            Errors.localize(e.message ?: "Не удалось запросить доступ к iPhone")
+            Errors.localize(e.message ?: str(R.string.vm_ne_udalos_zaprosit_dostup))
         }
         _state.update { it.copy(deviceMessage = msg) }
         refreshDevices()
@@ -1749,7 +1757,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun queueLocal(path: String, sign: Boolean, install: Boolean) {
         withInstallMethod(install) {
             engine.enqueueLocal(path, sign, install)
-            _state.update { it.copy(signMessage = "Добавлено в очередь") }
+            _state.update { it.copy(signMessage = str(R.string.vm_dobavleno_v_ochered)) }
         }
     }
 
@@ -1761,7 +1769,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
      */
     private fun checkOta() {
         viewModelScope.launch {
-            val info = runCatching { engine.fetchOta() }.getOrNull() ?: return@launch
+            val info = suspendRunCatching { engine.fetchOta() }.getOrNull() ?: return@launch
             // Устаревший клиент закрываем окном обновления всегда — даже при
             // выключенной автопроверке: сервер его всё равно не примет.
             if (!info.clientSupported) {
@@ -1770,7 +1778,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                         ota = info,
                         clientOutdated = pw.appbank.signum.data.api.ClientOutdated(
                             message = info.notes?.trim()?.takeIf { n -> n.isNotEmpty() }
-                                ?: "Эта версия Signum устарела. Обновите приложение.",
+                                ?: str(R.string.vm_eta_versiya_signum_ustarela),
                             minClientVersion = info.minClientVersion,
                         ),
                     )
@@ -1790,9 +1798,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun downloadOta() {
         val info = _state.value.ota ?: return
         if (_state.value.otaBusy) return
-        _state.update { it.copy(otaBusy = true, otaPercent = 0f, otaMessage = "Загрузка…") }
+        _state.update { it.copy(otaBusy = true, otaPercent = 0f, otaMessage = str(R.string.vm_zagruzka)) }
         viewModelScope.launch {
-            runCatching { engine.downloadUpdate(info) { pct -> _state.update { s -> s.copy(otaPercent = pct) } } }
+            suspendRunCatching { engine.downloadUpdate(info) { pct -> _state.update { s -> s.copy(otaPercent = pct) } } }
                 .onSuccess { file ->
                     _state.update {
                         it.copy(otaBusy = false, otaPercent = 100f, otaFile = file.absolutePath, otaMessage = "")
@@ -1800,7 +1808,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 }
                 .onFailure { e ->
                     _state.update {
-                        it.copy(otaBusy = false, otaMessage = Errors.localize(e.message ?: "Не удалось скачать обновление."))
+                        it.copy(otaBusy = false, otaMessage = Errors.localize(e.message ?: str(R.string.vm_ne_udalos_skachat_obnovlenie)))
                     }
                 }
         }
@@ -1819,12 +1827,12 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         }
         viewModelScope.launch {
             _state.update { it.copy(otaChecking = true, otaMessage = "") }
-            val info = runCatching { engine.fetchOta() }.getOrNull()
+            val info = suspendRunCatching { engine.fetchOta() }.getOrNull()
             if (info == null || info.downloadUrl.isNullOrBlank()) {
                 _state.update {
                     it.copy(
                         otaChecking = false,
-                        otaMessage = "Ссылка на обновление недоступна. Скачайте новую версию на сайте appbank.pw.",
+                        otaMessage = str(R.string.vm_ssylka_na_obnovlenie_nedostupna),
                     )
                 }
                 return@launch
@@ -1846,7 +1854,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     fun setDiagRecording(on: Boolean) {
         if (on) DiagLog.start() else DiagLog.stop()
-        _state.update { it.copy(diagRecording = on, diagMessage = if (on) "Запись идёт. Повторите проблему и нажмите «Отправить отчёт»." else "Запись остановлена.") }
+        _state.update { it.copy(diagRecording = on, diagMessage = if (on) str(R.string.vm_zapis_idet_povtorite_problemu) else str(R.string.vm_zapis_ostanovlena)) }
     }
 
     fun setDiagAuto(on: Boolean) {
@@ -1855,22 +1863,22 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             it.copy(
                 diagAuto = on,
                 diagRecording = DiagLog.isActive(),
-                diagMessage = if (on) "" else "Журнал больше не отправляется.",
+                diagMessage = if (on) "" else str(R.string.vm_zhurnal_bolshe_ne_otpravlyaetsya),
             )
         }
     }
 
     fun sendDiagReport() {
         if (_state.value.diagBusy) return
-        _state.update { it.copy(diagBusy = true, diagMessage = "Отправляем…") }
+        _state.update { it.copy(diagBusy = true, diagMessage = str(R.string.vm_otpravlyaem)) }
         viewModelScope.launch {
-            val outcome = runCatching { withContext(Dispatchers.IO) { DiagLog.send() } }
+            val outcome = suspendRunCatching { withContext(Dispatchers.IO) { DiagLog.send() } }
             _state.update {
                 it.copy(
                     diagBusy = false,
                     diagMessage = outcome.fold(
-                        { "Отчёт отправлен. Спасибо — по нему видно, что пошло не так." },
-                        { e -> Errors.localize(e.message ?: "Не удалось отправить отчёт.") },
+                        { str(R.string.vm_otchet_otpravlen_spasibo_po) },
+                        { e -> Errors.localize(e.message ?: str(R.string.vm_ne_udalos_otpravit_otchet)) },
                     ),
                 )
             }
@@ -1887,7 +1895,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 historyNextBatchId = null,
                 historySelected = emptySet(),
                 historyMessage = "",
-                loginMessage = "Выбран Apple ID $email",
+                loginMessage = str(R.string.vm_vybran_apple_id, email),
             )
         }
         loadCatalog()
@@ -1902,14 +1910,14 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 historyHasMore = false,
                 historyNextBatchId = null,
                 historySelected = emptySet(),
-                loginMessage = "Apple ID $email убран",
+                loginMessage = str(R.string.vm_apple_id_ubran, email),
             )
         }
     }
 
     fun clearDiagLog() {
         DiagLog.clear()
-        _state.update { it.copy(diagMessage = "Запись очищена.") }
+        _state.update { it.copy(diagMessage = str(R.string.vm_zapis_ochischena)) }
     }
 
     fun saveSettings(s: AppSettings) = engine.saveSettings(s)
@@ -1948,7 +1956,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             loginPassword = "",
             loginCode = "",
             loginStep = "credentials",
-            loginMessage = "Введите пароль Apple ID $email",
+            loginMessage = str(R.string.vm_vvedite_parol_apple_id, email),
         )
     }
 
@@ -1986,7 +1994,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                             history = merged,
                             historyHasMore = r.hasMore && !r.nextBatchId.isNullOrBlank() && r.nextBatchId != batch,
                             historyNextBatchId = r.nextBatchId,
-                            historyMessage = "Загружено покупок: ${merged.size}",
+                            historyMessage = str(R.string.vm_zagruzheno_pokupok, merged.size),
                         )
                     }
                     pages++
@@ -2016,17 +2024,17 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.signBusy) return
         val previous = _state.value.signPath
         viewModelScope.launch {
-            _state.update { it.copy(signBusy = true, signMessage = "Копируем файл…", signMeta = null) }
+            _state.update { it.copy(signBusy = true, signMessage = str(R.string.vm_kopiruem_fayl), signMeta = null) }
             val outcome = withContext(Dispatchers.IO) {
-                runCatching {
+                suspendRunCatching {
                     val name = queryDisplayName(ctx, uri)
                     val dest = java.io.File(ctx.cacheDir, "picked/${System.currentTimeMillis()}-${name.ifBlank { "app.ipa" }}")
                     dest.parentFile?.mkdirs()
-                    val input = ctx.contentResolver.openInputStream(uri) ?: error("Не удалось открыть файл")
+                    val input = ctx.contentResolver.openInputStream(uri) ?: error(str(R.string.vm_ne_udalos_otkryt_fayl))
                     input.use { src -> dest.outputStream().use { src.copyTo(it, 256 * 1024) } }
                     val meta = runCatching { pw.appbank.signum.data.signing.IpaTweaks.metadata(dest) }.getOrElse {
                         dest.delete()
-                        error("Это не IPA-файл или он повреждён.")
+                        error(str(R.string.vm_eto_ne_ipa_fayl))
                     }
                     if (previous.isNotBlank() && previous != dest.absolutePath && previous.contains("/picked")) {
                         runCatching { java.io.File(previous).delete() }
@@ -2037,7 +2045,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             outcome.onSuccess { (file, meta) ->
                 _state.update { it.copy(signBusy = false, signPath = file.absolutePath, signMeta = meta, signMessage = "") }
             }.onFailure { e ->
-                _state.update { it.copy(signBusy = false, signMessage = Errors.localize(e.message ?: "Не удалось прочитать файл")) }
+                _state.update { it.copy(signBusy = false, signMessage = Errors.localize(e.message ?: str(R.string.vm_ne_udalos_prochitat_fayl))) }
             }
         }
     }
@@ -2063,7 +2071,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.otaChecking) return
         viewModelScope.launch {
             _state.update { it.copy(otaChecking = true, otaCheckMessage = "") }
-            val result = runCatching { engine.fetchOta() }
+            val result = suspendRunCatching { engine.fetchOta() }
             _state.update { st ->
                 result.fold(
                     { info ->
@@ -2073,17 +2081,17 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                                 ota = info,
                                 clientOutdated = pw.appbank.signum.data.api.ClientOutdated(
                                     message = info.notes?.trim()?.takeIf { n -> n.isNotEmpty() }
-                                        ?: "Эта версия Signum устарела. Обновите приложение.",
+                                        ?: str(R.string.vm_eta_versiya_signum_ustarela),
                                     minClientVersion = info.minClientVersion,
                                 ),
                             )
                         } else if (info.hasUpdate && !info.downloadUrl.isNullOrBlank()) {
-                            st.copy(otaChecking = false, ota = info, otaCheckMessage = "Доступна версия ${info.version.orEmpty()}".trim())
+                            st.copy(otaChecking = false, ota = info, otaCheckMessage = str(R.string.vm_dostupna_versiya, info.version.orEmpty()).trim())
                         } else {
-                            st.copy(otaChecking = false, otaCheckMessage = "Установлена последняя версия")
+                            st.copy(otaChecking = false, otaCheckMessage = str(R.string.vm_ustanovlena_poslednyaya_versiya))
                         }
                     },
-                    { e -> st.copy(otaChecking = false, otaCheckMessage = Errors.localize(e.message ?: "Не удалось проверить обновления")) },
+                    { e -> st.copy(otaChecking = false, otaCheckMessage = Errors.localize(e.message ?: str(R.string.vm_ne_udalos_proverit_obnovleniya))) },
                 )
             }
         }

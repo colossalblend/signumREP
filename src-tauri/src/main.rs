@@ -9,6 +9,7 @@ mod auto_resign;
 mod apple_store;
 mod app_transfer;
 mod app_data_backup;
+mod file_open;
 mod auth_cache;
 mod child_guard;
 mod bank_creds_page;
@@ -11833,13 +11834,17 @@ fn format_process_error(program: &str, code: i32, text: &str) -> String {
     // Same bundle id, different signing identity: iOS refuses to overwrite it,
     // and the raw "BundleIDConflictWithOtherIdentifier" told the user nothing.
     if lowered.contains("bundleidconflictwithotheridentifier") {
-        return "На iPhone уже стоит приложение с таким же идентификатором, но подписанное другим сертификатом. Удалите его с телефона и повторите установку."
+        return "На iPhone уже стоит приложение с таким же идентификатором, но подписанное другим сертификатом. \
+                Чтобы поставить эту сборку, его придётся удалить с телефона — удаление сотрёт данные приложения. \
+                Сначала сохраните их: «Устройства» → «Резервные копии данных», затем удалите приложение и повторите установку."
             .into();
     }
     if lowered.contains("applicationalreadyinstalled")
         || lowered.contains("already installed")
     {
-        return "Такое приложение уже установлено на iPhone. Удалите его и повторите установку."
+        return "Такое приложение уже установлено на iPhone, и iOS не ставит эту сборку поверх. \
+                Удаление сотрёт данные приложения — если они нужны, сначала сохраните их: \
+                «Устройства» → «Резервные копии данных», затем удалите приложение и повторите установку."
             .into();
     }
     if lowered.contains("devicelocked") || lowered.contains("mismatchedapplicationidentifierentitlement")
@@ -16213,7 +16218,7 @@ async fn enqueue_placeholder_restore_locked(
         temporary_us_region: false,
         temporary_region: None,
     };
-    enqueue_catalog_install_inner(app.clone(), state, input).await
+    enqueue_catalog_install_inner(app.clone(), state, input, None).await
 }
 
 /// Restore one or more apps that iOS has offloaded. Their app records are
@@ -16979,6 +16984,52 @@ mod process_deadline_tests {
     }
 }
 
+/// Сколько ждать, пока движок сам остановит загрузку после «Отменить».
+/// Движок без патча 0009 сигнал не видит — тогда после паузы его убиваем, как раньше.
+const DOWNLOAD_STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Файл-сигнал мягкой остановки `ipatool download` (ipatool-cpp, патч 0009):
+/// `<-o>.stop` рядом с итоговым IPA. Только для движка v5 и только для загрузки.
+fn download_stop_file(program: &str, args: &[String]) -> Option<PathBuf> {
+    if !is_cpp_ipatool(program) || !args.iter().any(|arg| arg == "download") {
+        return None;
+    }
+    let index = args.iter().position(|arg| arg == "-o")?;
+    let output = args.get(index + 1).filter(|value| !value.trim().is_empty())?;
+    let mut name = PathBuf::from(output).into_os_string();
+    name.push(".stop");
+    Some(PathBuf::from(name))
+}
+
+/// Владелец файла-сигнала: убирает его до запуска и после выхода движка.
+struct DownloadStopSignal(Option<PathBuf>);
+
+impl DownloadStopSignal {
+    fn prepare(path: Option<PathBuf>) -> Self {
+        if let Some(path) = &path {
+            let _ = fs::remove_file(path);
+        }
+        Self(path)
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.0.as_deref()
+    }
+
+    /// Создать файл-сигнал. false — сигнала нет (не загрузка) или записать не вышло.
+    fn request(&self) -> bool {
+        self.0.as_ref().is_some_and(|path| fs::write(path, b"stop").is_ok())
+    }
+}
+
+impl Drop for DownloadStopSignal {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 async fn run_process_inner(
     program: &str,
     args: &[String],
@@ -17026,6 +17077,12 @@ async fn run_process_inner(
     #[cfg(not(unix))]
     let mut command = Command::new(&program_path);
     apply_ipatool_child_env(command.as_std_mut(), program, &program_path, args);
+    // Файл-сигнал мягкой остановки загрузки (патч 0009 ipatool-cpp): старый
+    // файл от прошлого запуска убираем до старта, иначе движок остановился бы сразу.
+    let stop_signal = DownloadStopSignal::prepare(download_stop_file(program, args));
+    if let Some(path) = stop_signal.path() {
+        command.env("IPATOOL_STOP_FILE", path);
+    }
     // If the Tauri task is cancelled or the application closes, do not
     // leave ipatool/anisette running and locking bundled executables.
     command
@@ -17121,8 +17178,21 @@ async fn run_process_inner(
         if let Some(progress) = progress.as_ref() {
             let state = progress.app.state::<AppState>();
             if is_job_cancelled(&state, &progress.job_id) {
+                // Сначала просим движок остановиться сам: тогда скачанный
+                // проверенный кусок остаётся как download.ipa.tmp и «Повторить»
+                // докачивает его. Убитый сразу движок оставлял только
+                // download.ipa.tmp.dl-* — их следующий запуск не подхватывает.
+                if stop_signal.request() {
+                    let deadline = Instant::now() + DOWNLOAD_STOP_GRACE;
+                    while Instant::now() < deadline {
+                        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
                 child_guard::terminate(&job);
-            let _ = child.kill().await;
+                let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
                 return Err("Загрузка отменена".into());
             }
@@ -18328,6 +18398,9 @@ fn cleanup_catalog_download(job_id: &str, ipa: &Path) {
         // Only remove an empty job directory, never recursively delete temp.
         let _ = fs::remove_dir(parent.unwrap_or(dir.as_path()));
     }
+    // Задача выполнена — «Повторить» уже не будет: остатки движка в папке
+    // задачи (маркер докачки, .dl-*, .pack) тоже не нужны.
+    discard_catalog_download(job_id, false);
     // A failed first attempt may have left an empty staging dir in %TEMP%.
     let _ = fs::remove_dir(dir);
 }
@@ -18358,12 +18431,208 @@ fn discard_catalog_download(job_id: &str, keep_partial: bool) {
                 if keep && (name == "download.ipa.tmp" || name == "download.ipa.tmp.resume") {
                     continue;
                 }
-                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                    let _ = fs::remove_file(entry.path());
-                }
+                // Файлы, а также .parts-* движка (папка) — без перехода по ссылкам.
+                remove_path_no_follow(&entry.path());
             }
         }
         let _ = fs::remove_dir(&dir);
+    }
+}
+
+/// Временные файлы движка, которые никогда не докачиваются:
+/// `download.ipa.tmp.dl-<pid>-<rnd>` (очередь чанков, файл сразу полного
+/// размера — по длине не понять, что в нём записано), `download.ipa.tmp.parts-*`
+/// (равное деление), `.pack` (сборка итогового IPA), `.stop` (сигнал остановки).
+/// Имя `.dl-*` уникально для процесса: следующий запуск его не ищет, поэтому
+/// после убитого движка такие файлы только копились (по размеру всего IPA).
+fn is_engine_scratch_name(name: &str) -> bool {
+    name.starts_with("download.ipa.tmp.dl-")
+        || name.starts_with("download.ipa.tmp.parts-")
+        || name == "download.ipa.pack"
+        || name == "download.ipa.stop"
+}
+
+/// Перед запуском движка убрать из папки задачи его осиротевшие временные
+/// файлы (см. `is_engine_scratch_name`). Докачиваемый `download.ipa.tmp` и его
+/// маркер `.resume` не трогаются.
+fn remove_engine_scratch(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(is_engine_scratch_name) {
+            remove_path_no_follow(&entry.path());
+        }
+    }
+}
+
+/// Удалить файл или папку, не переходя по символическим ссылкам и точкам
+/// соединения: ссылка удаляется сама, цель остаётся. Глубина ограничена.
+fn remove_path_no_follow(path: &Path) {
+    fn remove(path: &Path, depth: u8) {
+        let Ok(meta) = fs::symlink_metadata(path) else { return; };
+        let kind = meta.file_type();
+        if kind.is_symlink() {
+            // На Windows ссылка на папку удаляется как папка.
+            if fs::remove_file(path).is_err() {
+                let _ = fs::remove_dir(path);
+            }
+        } else if kind.is_dir() {
+            if depth == 0 {
+                return;
+            }
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    remove(&entry.path(), depth - 1);
+                }
+            }
+            let _ = fs::remove_dir(path);
+        } else {
+            remove_file_retrying(path);
+        }
+    }
+    remove(path, 6);
+}
+
+/// На Windows файл, который только что писал убитый движок, ещё может держать
+/// антивирус (Defender проверяет свежие файлы) — удаление падает с нарушением
+/// совместного доступа. Несколько коротких повторов; что не ушло — уберёт
+/// фоновая уборка при следующем запуске.
+fn remove_file_retrying(path: &Path) {
+    #[cfg(windows)]
+    const ATTEMPTS: u32 = 5;
+    #[cfg(not(windows))]
+    const ATTEMPTS: u32 = 1;
+    for attempt in 0..ATTEMPTS {
+        match fs::remove_file(path) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt + 1 < ATTEMPTS => {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Сколько хранить недокачанный IPA упавшей или отменённой задачи, которую
+/// ещё можно повторить.
+const STALE_DOWNLOAD_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Как задача из списка использует свою папку загрузки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DownloadDirUse {
+    /// В очереди или идёт — папку не трогаем.
+    Active,
+    /// Упала или отменена, но «Повторить» докачает — храним до срока.
+    Retryable,
+}
+
+/// Номер задачи из имени папки `signum-<uuid>`. Остальные папки Signum во
+/// временном каталоге (`signum-copy-<uuid>`, `signum-resign-…`) сюда не подходят:
+/// после префикса должен стоять ровно UUID.
+fn download_dir_job_id(name: &str) -> Option<&str> {
+    let id = name.strip_prefix("signum-")?;
+    (id.len() == 36 && Uuid::parse_str(id).is_ok()).then_some(id)
+}
+
+/// Время последней записи в папку загрузки (сама папка и файлы в ней).
+fn download_dir_last_write(dir: &Path) -> Option<SystemTime> {
+    let mut newest = fs::symlink_metadata(dir).and_then(|meta| meta.modified()).ok();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Ok(time) = entry.metadata().and_then(|meta| meta.modified()) {
+                newest = Some(newest.map_or(time, |current| current.max(time)));
+            }
+        }
+    }
+    newest
+}
+
+/// Убрать папки загрузки `signum-<задача>` в `roots`, которые больше не нужны:
+/// задачи нет в списке (удалена, завершена, Signum перезапускали) — сразу;
+/// задачу можно повторить — когда папка не менялась дольше `max_age`.
+/// Только каталоги с нашим именем прямо внутри `roots`; ссылки не трогаются.
+/// Возвращает число удалённых папок.
+fn sweep_stale_download_dirs(
+    roots: &[PathBuf],
+    jobs: &HashMap<String, DownloadDirUse>,
+    max_age: Duration,
+    now: SystemTime,
+) -> usize {
+    let mut removed = 0;
+    for root in roots {
+        let Ok(entries) = fs::read_dir(root) else { continue; };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(job_id) = name.to_str().and_then(download_dir_job_id) else { continue; };
+            let path = entry.path();
+            // symlink_metadata: ссылка с нашим именем — не наша папка.
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            let keep = match jobs.get(job_id) {
+                Some(DownloadDirUse::Active) => true,
+                Some(DownloadDirUse::Retryable) => download_dir_last_write(&path)
+                    .and_then(|time| now.duration_since(time).ok())
+                    .is_none_or(|age| age < max_age),
+                None => false,
+            };
+            if keep {
+                continue;
+            }
+            remove_path_no_follow(&path);
+            if !path.exists() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+/// Где лежат папки загрузки задач: %TEMP% и запасная папка Signum (Windows).
+fn catalog_download_roots() -> Vec<PathBuf> {
+    let probe = Uuid::nil().to_string();
+    catalog_download_temp_dir(&probe)
+        .ok()
+        .into_iter()
+        .chain(catalog_download_fallback_dir(&probe))
+        .filter_map(|dir| dir.parent().map(Path::to_path_buf))
+        .collect()
+}
+
+/// Фоновая уборка папок загрузки: через полминуты после запуска (старт не
+/// задерживает, задачи из прошлого сеанса к этому времени уже в списке) и
+/// потом раз в 6 часов — так срок хранения соблюдается и в долгом сеансе.
+async fn stale_download_dirs_janitor(app: AppHandle) {
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    loop {
+        let mut jobs: HashMap<String, DownloadDirUse> = HashMap::new();
+        for record in load_cache(&app).pending_jobs {
+            jobs.insert(record.id, DownloadDirUse::Active);
+        }
+        for job in app.state::<AppState>().jobs.lock().await.values() {
+            let usage = match job.status {
+                JobStatus::Queued | JobStatus::Running => Some(DownloadDirUse::Active),
+                JobStatus::Failed | JobStatus::Cancelled if job.retryable => {
+                    Some(DownloadDirUse::Retryable)
+                }
+                _ => None,
+            };
+            if let Some(usage) = usage {
+                // Active из кэша очереди сильнее.
+                jobs.entry(job.id.clone()).or_insert(usage);
+            }
+        }
+        let roots = catalog_download_roots();
+        let removed = tokio::task::spawn_blocking(move || {
+            sweep_stale_download_dirs(&roots, &jobs, STALE_DOWNLOAD_MAX_AGE, SystemTime::now())
+        })
+        .await
+        .unwrap_or(0);
+        if removed > 0 {
+            diag_log::note("queue", &format!("убраны временные папки загрузки: {removed}"));
+        }
+        tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
     }
 }
 
@@ -18599,6 +18868,12 @@ async fn download_catalog_ipa_inner(
     let staging_dir = catalog_download_temp_dir(job_id)?;
     fs::create_dir_all(&staging_dir).map_err(|error| format!("Не удалось создать папку загрузки: {error}"))?;
     let output_path = staging_dir.join("download.ipa");
+    // «Повторить» после отмены или сбоя: недокачанный download.ipa.tmp движок
+    // продолжит, а его осиротевшие .dl-*/.parts-*/.pack не продолжит никогда.
+    remove_engine_scratch(&staging_dir);
+    if let Some(fallback) = catalog_download_fallback_dir(job_id) {
+        remove_engine_scratch(&fallback);
+    }
 
     // Replace app.store.* with real bundle via iTunes when possible (UI + cache).
     let mut input_owned = input.clone();
@@ -18834,6 +19109,8 @@ async fn download_catalog_ipa_inner(
             }
             ensure_not_cancelled(&state, job_id)?;
             let _ = fs::create_dir_all(&staging_dir);
+            // Движок мог быть убит по таймауту бездействия — его .dl-* не нужен.
+            remove_engine_scratch(&staging_dir);
             download_result = run_ipatool_download_attempt(
                 app, job_id, &tools.ipatool, &args, &watch_dirs, input,
                 session_start_bytes, progress_from, progress_to,
@@ -19329,34 +19606,165 @@ async fn process_catalog(
     }
     require_auth(app)?;
     ensure_not_cancelled(&state, job_id)?;
+    // Откат с сохранением данных: копия данных — до загрузки и установки.
+    // Не удалась — старую версию не ставим вовсе.
+    let rollback = app_data_backup::rollback_plan(app, job_id);
+    let rollback_udid = match (&rollback, device.as_ref()) {
+        (Some(_), None) => {
+            return Err(app_data_backup::plan::backup_failed_message(
+                "Сохранение данных работает только при установке с этого компьютера \
+                 (кабель или Wi‑Fi), а сейчас выбрана установка через сервер.",
+            ))
+        }
+        (Some(_), Some(dev)) => {
+            let udid = dev.udid.clone();
+            update_job(app, job_id, "backup_data", 1.0, "Сохраняем данные приложения", JobStatus::Running, None)
+                .await;
+            let (progress, progress_task) = rollback_job_progress(app, job_id, 1.0, 30.0);
+            let step = app_data_backup::rollback_backup_step(
+                app,
+                job_id,
+                &udid,
+                input.app_store_id.clone(),
+                progress,
+                job_cancel_flag(&state, job_id),
+            )
+            .await;
+            let _ = progress_task.await;
+            step.map_err(|e| {
+                if is_job_cancelled(&state, job_id) {
+                    "Установка отменена".to_string()
+                } else {
+                    app_data_backup::plan::backup_failed_message(&e)
+                }
+            })?;
+            ensure_not_cancelled(&state, job_id)?;
+            Some(udid)
+        }
+        _ => None,
+    };
+    let (download_to, install_from, install_to) = if rollback_udid.is_some() {
+        (78.0, 78.0, 86.0)
+    } else {
+        (85.0, 85.0, 96.0)
+    };
+    let download_from = if rollback_udid.is_some() { 31.0 } else { 3.0 };
     let _guard = lock_ipatool(&state.ipatool_lock, "загрузки приложения").await;
     ensure_active_ipatool_session(app).await?;
     let guard = begin_temporary_region(app, job_id, input, 1.0).await?;
     let operation = async {
-        let ipa =
-            download_catalog_ipa_inner(app, job_id, &guard.operation_input, 3.0, 85.0).await?;
+        let ipa = download_catalog_ipa_inner(
+            app,
+            job_id,
+            &guard.operation_input,
+            download_from,
+            download_to,
+        )
+        .await?;
         update_job(
             app,
             job_id,
             "install",
-            85.0,
+            install_from,
             "Установка на iPhone",
             JobStatus::Running,
             None,
         )
         .await;
-        install_ipa(app, job_id, &ipa, 85.0, 96.0).await?;
+        install_ipa(app, job_id, &ipa, install_from, install_to)
+            .await
+            .map_err(|e| match rollback_udid {
+                Some(_) => app_data_backup::plan::install_error_message(&e, true),
+                None => e,
+            })?;
         cleanup_catalog_download(job_id, &ipa);
         Ok(())
     }
     .await;
     if operation.is_err() {
         let resumable = take_resumable_download(job_id);
-        discard_catalog_download(job_id, resumable && !is_job_cancelled(&state, job_id));
+        // Отменённую загрузку тоже оставляем для «Повторить»: движок с патчем
+        // 0009 останавливается сам и кладёт проверенный кусок в download.ipa.tmp.
+        // Не понадобится — уберут «Очистить» или фоновая уборка.
+        discard_catalog_download(job_id, resumable || is_job_cancelled(&state, job_id));
     }
     let restore = finish_temporary_region(app, job_id, &guard, 97.0).await;
     clear_account_version_cache(&state);
-    combine_region_outcome(operation, restore, "Приложение установлено на iPhone")
+    drop(_guard);
+    let Some(udid) = rollback_udid else {
+        return combine_region_outcome(operation, restore, "Приложение установлено на iPhone");
+    };
+    if operation.is_err() {
+        return combine_region_outcome(operation, restore, "Приложение установлено на iPhone");
+    }
+    // Старая версия стоит — возвращаем данные из копии.
+    update_job(app, job_id, "restore_data", 87.0, "Возвращаем данные приложения", JobStatus::Running, None).await;
+    let (progress, progress_task) = rollback_job_progress(app, job_id, 87.0, 99.0);
+    let step = app_data_backup::rollback_restore_step(
+        app,
+        job_id,
+        &udid,
+        progress,
+        job_cancel_flag(&state, job_id),
+    )
+    .await;
+    let _ = progress_task.await;
+    step.map_err(|e| {
+        if is_job_cancelled(&state, job_id) {
+            app_data_backup::plan::restore_failed_message("восстановление отменено.")
+        } else {
+            app_data_backup::plan::restore_failed_message(&e)
+        }
+    })?;
+    app_data_backup::finish_rollback(app, job_id);
+    combine_region_outcome(
+        Ok(()),
+        restore,
+        "Старая версия установлена, данные приложения возвращены. iPhone перезагрузится.",
+    )
+}
+
+/// Флаг отмены задачи (тот же, что выставляет «Отменить»).
+fn job_cancel_flag(state: &AppState, job_id: &str) -> Arc<AtomicBool> {
+    state
+        .cancel_flags
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(job_id.to_string())
+        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+        .clone()
+}
+
+/// Прогресс копии/восстановления данных → прогресс задачи в отрезке `from..to`.
+/// Обновления идут по порядку через одну задачу; её нужно дождаться
+/// (`JoinHandle`), когда шаг закончился, — иначе запоздалое «в работе»
+/// перезапишет итог задачи.
+fn rollback_job_progress(
+    app: &AppHandle,
+    job_id: &str,
+    from: f64,
+    to: f64,
+) -> (app_data_backup::ops::Progress, tauri::async_runtime::JoinHandle<()>) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, f64, String)>();
+    let app = app.clone();
+    let job_id = job_id.to_string();
+    let handle = tauri::async_runtime::spawn(async move {
+        while let Some((phase, percent, message)) = rx.recv().await {
+            update_job(&app, &job_id, &phase, percent, &message, JobStatus::Running, None).await;
+        }
+    });
+    let progress: app_data_backup::ops::Progress = Arc::new(move |phase: &str, percent: f64, message: &str| {
+        let phase = match phase {
+            "restore" | "prepare" => "restore_data",
+            _ => "backup_data",
+        };
+        let _ = tx.send((
+            phase.to_string(),
+            app_data_backup::ops::scale(percent, from, to),
+            message.to_string(),
+        ));
+    });
+    (progress, handle)
 }
 
 async fn process_catalog_export(
@@ -19429,7 +19837,10 @@ async fn process_catalog_export(
     .await;
     if operation.is_err() {
         let resumable = take_resumable_download(job_id);
-        discard_catalog_download(job_id, resumable && !is_job_cancelled(&state, job_id));
+        // Отменённую загрузку тоже оставляем для «Повторить»: движок с патчем
+        // 0009 останавливается сам и кладёт проверенный кусок в download.ipa.tmp.
+        // Не понадобится — уберут «Очистить» или фоновая уборка.
+        discard_catalog_download(job_id, resumable || is_job_cancelled(&state, job_id));
     }
     let restore = finish_temporary_region(app, job_id, &region, 97.0).await;
     combine_region_outcome(operation, restore, "Файл сохранён")
@@ -20546,6 +20957,7 @@ async fn enqueue_catalog_install_inner(
     app: AppHandle,
     state: &AppState,
     input: CatalogInstallInput,
+    rollback: Option<app_data_backup::RollbackRequest>,
 ) -> Result<String, String> {
     let mut input = normalize_catalog_install_input(input)?;
     require_confirmed_catalog_ownership(&input)?;
@@ -20567,6 +20979,21 @@ async fn enqueue_catalog_install_inner(
         retryable: true,
         retry_payload: Some(RetryPayload::Catalog(input.clone())),
     };
+    let mut job = job;
+    if let Some(request) = rollback {
+        if request.preserve_data {
+            job.subtitle = format!("{} · откат с сохранением данных", job.subtitle);
+        }
+        // План — до постановки в очередь: исполнитель может взять задачу сразу.
+        app_data_backup::register_rollback(
+            &app,
+            &id,
+            &input.bundle_id,
+            &input.title,
+            input.version.clone(),
+            request,
+        )?;
+    }
     state.jobs.lock().await.insert(id.clone(), job.clone());
     register_cancel_flag(&state, &id);
     persist_pending_job(
@@ -20600,7 +21027,25 @@ async fn enqueue_catalog_install(
     state: State<'_, AppState>,
     input: CatalogInstallInput,
 ) -> Result<String, String> {
-    enqueue_catalog_install_inner(app, state.inner(), input).await
+    enqueue_catalog_install_inner(app, state.inner(), input, None).await
+}
+
+/// Откат на выбранную версию. С `preserve_data`: копия данных приложения →
+/// установка старой версии поверх → возврат данных. Параметры отката живут
+/// отдельно от `CatalogInstallInput` (см. `app_data_backup::plan`).
+#[tauri::command]
+async fn enqueue_catalog_rollback(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CatalogInstallInput,
+    rollback: app_data_backup::RollbackRequest,
+) -> Result<String, String> {
+    if input.version.as_deref().map(str::trim).unwrap_or("").is_empty()
+        && input.external_version_id.as_deref().map(str::trim).unwrap_or("").is_empty()
+    {
+        return Err("Выберите версию, на которую откатиться.".into());
+    }
+    enqueue_catalog_install_inner(app, state.inner(), input, Some(rollback)).await
 }
 
 #[tauri::command]
@@ -21075,7 +21520,7 @@ async fn clear_finished_install_jobs(state: State<'_, AppState>) -> Result<usize
     let before = jobs.len();
     jobs.retain(|id, job| {
         let keep = matches!(job.status, JobStatus::Queued | JobStatus::Running);
-        if !keep && matches!(job.status, JobStatus::Failed) {
+        if !keep && matches!(job.status, JobStatus::Failed | JobStatus::Cancelled) {
             // «Повторить» больше не будет — недокачанный IPA не нужен.
             discard_catalog_download(id, false);
         }
@@ -21087,6 +21532,13 @@ async fn clear_finished_install_jobs(state: State<'_, AppState>) -> Result<usize
 async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>) {
     let mut cache = load_cache(&app);
     let records = std::mem::take(&mut cache.pending_jobs);
+    // Данные приложений: временные файлы прошлого запуска и планы отката
+    // задач, которых больше нет в очереди.
+    app_data_backup::cleanup_on_startup(&app);
+    if let Ok(root) = app_data_backup::root_dir(&app) {
+        let alive: HashSet<String> = records.iter().map(|r| r.id.clone()).collect();
+        app_data_backup::plan::retain(&root, |id| alive.contains(id));
+    }
     // Сначала записываем счётчик возобновлений и убираем то, что сами не
     // запустим: если Signum упадёт на этой задаче, при следующем запуске она
     // не пойдёт по кругу.
@@ -21895,6 +22347,7 @@ async fn enqueue_catalog_installs(
                 temporary_us_region: false,
                 temporary_region: None,
             },
+            None,
         )
         .await;
         match queued {
@@ -24875,6 +25328,129 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_download_gets_a_stop_file_next_to_the_output() {
+        let args: Vec<String> = ["--keychain-passphrase", "k", "download", "-o", "/t/signum-x/download.ipa", "-i", "1"]
+            .iter().map(|v| v.to_string()).collect();
+        assert_eq!(
+            super::download_stop_file("/tools/ipatool-v5-1.3.7-signum.1", &args),
+            Some(std::path::PathBuf::from("/t/signum-x/download.ipa.stop"))
+        );
+        // Не движок v5 или не загрузка — сигнала нет (старые движки его не знают).
+        assert_eq!(super::download_stop_file("/tools/ipatool-v4", &args), None);
+        let login: Vec<String> = ["auth", "login", "-o", "x"].iter().map(|v| v.to_string()).collect();
+        assert_eq!(super::download_stop_file("/tools/v5/ipatool", &login), None);
+        let no_output: Vec<String> = ["download", "-i", "1"].iter().map(|v| v.to_string()).collect();
+        assert_eq!(super::download_stop_file("/tools/v5/ipatool", &no_output), None);
+
+        let dir = std::env::temp_dir().join(format!("signum-stop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let stop = dir.join("download.ipa.stop");
+        std::fs::write(&stop, b"old").unwrap();
+        {
+            // Файл от прошлого запуска убирается до старта движка.
+            let signal = super::DownloadStopSignal::prepare(Some(stop.clone()));
+            assert!(!stop.exists());
+            assert!(signal.request());
+            assert!(stop.exists());
+        }
+        // И после выхода движка.
+        assert!(!stop.exists());
+        assert!(!super::DownloadStopSignal::prepare(None).request());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn engine_scratch_is_removed_but_resumable_partial_stays() {
+        let dir = std::env::temp_dir().join(format!("signum-scratch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        for name in [
+            "download.ipa.tmp",
+            "download.ipa.tmp.resume",
+            "download.ipa.tmp.dl-4242-00ff00ff00ff00ff",
+            "download.ipa.pack",
+            "download.ipa.stop",
+            "other.txt",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let parts = dir.join("download.ipa.tmp.parts-4242-0123456789abcdef");
+        std::fs::create_dir(&parts).unwrap();
+        std::fs::write(parts.join("0"), b"x").unwrap();
+        super::remove_engine_scratch(&dir);
+        assert!(dir.join("download.ipa.tmp").exists());
+        assert!(dir.join("download.ipa.tmp.resume").exists());
+        assert!(dir.join("other.txt").exists());
+        assert!(!dir.join("download.ipa.tmp.dl-4242-00ff00ff00ff00ff").exists());
+        assert!(!dir.join("download.ipa.pack").exists());
+        assert!(!dir.join("download.ipa.stop").exists());
+        assert!(!parts.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stale_download_dirs_are_swept_only_when_unused() {
+        use super::DownloadDirUse;
+        use std::collections::HashMap;
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!("signum-sweep-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let make = |id: &str| {
+            let dir = root.join(format!("signum-{id}"));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("download.ipa.tmp"), b"partial").unwrap();
+            dir
+        };
+        let orphan = uuid::Uuid::new_v4().to_string();
+        let active = uuid::Uuid::new_v4().to_string();
+        let retry = uuid::Uuid::new_v4().to_string();
+        let orphan_dir = make(&orphan);
+        let active_dir = make(&active);
+        let retry_dir = make(&retry);
+        // Чужие для уборки имена: другие папки Signum и не-UUID.
+        let other_dir = root.join(format!("signum-copy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&other_dir).unwrap();
+        let short_dir = root.join("signum-12345");
+        std::fs::create_dir(&short_dir).unwrap();
+        // Файл с нашим именем — не папка загрузки.
+        let file_named = root.join(format!("signum-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&file_named, b"x").unwrap();
+
+        let mut jobs = HashMap::new();
+        jobs.insert(active.clone(), DownloadDirUse::Active);
+        jobs.insert(retry.clone(), DownloadDirUse::Retryable);
+        let week = Duration::from_secs(7 * 24 * 60 * 60);
+        let roots = vec![root.clone()];
+
+        let removed = super::sweep_stale_download_dirs(&roots, &jobs, week, std::time::SystemTime::now());
+        assert_eq!(removed, 1);
+        assert!(!orphan_dir.exists());
+        assert!(active_dir.exists() && retry_dir.exists());
+        assert!(other_dir.exists() && short_dir.exists() && file_named.exists());
+
+        // Через 8 дней повторяемая задача теряет кусок, идущая — нет.
+        let later = std::time::SystemTime::now() + Duration::from_secs(8 * 24 * 60 * 60);
+        assert_eq!(super::sweep_stale_download_dirs(&roots, &jobs, week, later), 1);
+        assert!(!retry_dir.exists());
+        assert!(active_dir.exists());
+
+        // Ссылка с нашим именем не удаляется и не ведёт уборку в чужую папку.
+        #[cfg(unix)]
+        {
+            let target = root.join("target");
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("keep.txt"), b"x").unwrap();
+            let link = root.join(format!("signum-{}", uuid::Uuid::new_v4()));
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert_eq!(super::sweep_stale_download_dirs(&roots, &HashMap::new(), week, later), 1);
+            assert!(link.exists() && target.join("keep.txt").exists());
+            assert!(!active_dir.exists());
+        }
+        assert_eq!(super::download_dir_job_id(&format!("signum-{active}")), Some(active.as_str()));
+        assert_eq!(super::download_dir_job_id("signum-ota-test-1-2.exe"), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn completed_ipa_resolves_history_without_filename_or_bundle_match() {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!("signum-resolve-{}", uuid::Uuid::new_v4()));
@@ -25574,7 +26150,10 @@ Download error: storefront blocked";
         let _detailed = with_detailed_errors(false);
         let raw = "ERROR: Install failed. Got error \"BundleIDConflictWithOtherIdentifier\" with code 0x00";
         let message = format_process_error("ideviceinstaller.exe", 128, raw);
-        assert!(message.contains("Удалите его с телефона"));
+        assert!(message.contains("удалить с телефона"));
+        // Совет удалить приложение всегда с предупреждением о данных.
+        assert!(message.contains("сотрёт данные"));
+        assert!(message.contains("Резервные копии данных"));
         assert!(!message.contains("BundleIDConflict"));
         // The plain "already installed" case keeps its own wording.
         assert!(
@@ -26324,6 +26903,7 @@ fn main() {
         bank_otp: Arc::new(bank_otp::BankOtpStore::default()),
         tool_update_lock: Arc::new(Mutex::new(())),
     };
+    file_open::capture_startup_args();
     let mut builder = tauri::Builder::default();
     // Первым среди плагинов — так требует сам плагин.
     //
@@ -26341,6 +26921,8 @@ fn main() {
                 return;
             }
             show_window(app);
+            // Двойной щелчок по .signumapp / .signum при открытом Signum.
+            file_open::push(app, file_open::paths_from_args(&argv));
         }));
     }
     builder
@@ -26422,6 +27004,7 @@ fn main() {
             tauri::async_runtime::spawn(auto_resign::scheduler(handle.clone()));
             tauri::async_runtime::spawn(history_session_keepalive(handle.clone()));
             tauri::async_runtime::spawn(recover_temporary_region(handle.clone()));
+            tauri::async_runtime::spawn(stale_download_dirs_janitor(handle.clone()));
             tauri::async_runtime::spawn(startup_managed_tool_update(handle.clone()));
             tauri::async_runtime::spawn(startup_vc_redist_check(handle.clone()));
             tauri::async_runtime::spawn(startup_ota_check(handle));
@@ -26513,6 +27096,18 @@ fn main() {
             list_installed_apps,
             enqueue_placeholder_restore,
             enqueue_catalog_install,
+            enqueue_catalog_rollback,
+            app_data_backup::list_app_data_backups,
+            app_data_backup::delete_app_data_backup,
+            app_data_backup::clear_app_data_device_cache,
+            app_data_backup::get_app_data_backup_status,
+            app_data_backup::backup_app_data,
+            app_data_backup::restore_app_data_backup,
+            app_data_backup::export_app_data_backup,
+            app_data_backup::inspect_app_data_file,
+            app_data_backup::import_app_data_file,
+            app_data_backup::cancel_app_data_operation,
+            file_open::take_opened_files,
             enqueue_catalog_export,
             enqueue_open_exports_folder,
             get_exports_dir,
@@ -26558,10 +27153,22 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running Signum")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                diag_log::on_exit(app);
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { .. } => diag_log::on_exit(app),
+            // macOS: файл открыт из Finder (аргументов запуска там нет).
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let paths: Vec<PathBuf> = urls
+                    .iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .filter(|p| file_open::is_openable(p))
+                    .collect();
+                if !paths.is_empty() {
+                    show_window(app);
+                }
+                file_open::push(app, paths);
             }
+            _ => {}
         });
 }
 

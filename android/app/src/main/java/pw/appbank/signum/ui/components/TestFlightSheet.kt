@@ -39,6 +39,8 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import pw.appbank.signum.ui.theme.signumColors
+import androidx.compose.ui.res.stringResource
+import com.appbank.signum.R
 
 /**
  * Установка приложения, которое раздаётся через TestFlight.
@@ -71,7 +73,7 @@ fun TestFlightSheet(
         ) {
             Text(title, color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(2.dp))
-            Text("Установка через TestFlight", color = c.muted, fontSize = 12.sp)
+            Text(stringResource(R.string.tf_ustanovka_cherez_testflight), color = c.muted, fontSize = 12.sp)
 
             if (testFlightOnPhone == false) {
                 Spacer(Modifier.height(12.dp))
@@ -83,8 +85,7 @@ fun TestFlightSheet(
                         .padding(10.dp),
                 ) {
                     Text(
-                        "На iPhone нет TestFlight. Установите его из App Store — это бесплатное " +
-                            "приложение Apple, без него приглашение не откроется.",
+                        stringResource(R.string.tf_na_iphone_net_testflight),
                         color = c.warning,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -102,16 +103,16 @@ fun TestFlightSheet(
                         .padding(12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Image(qr, contentDescription = "QR-код приглашения TestFlight", Modifier.size(230.dp))
+                    Image(qr, contentDescription = stringResource(R.string.tf_qr_kod_priglasheniya_testflight), Modifier.size(230.dp))
                 }
             }
 
             Spacer(Modifier.height(14.dp))
             listOf(
-                "Наведите камеру iPhone на этот код.",
-                "Откройте всплывшую ссылку — запустится TestFlight.",
-                "Нажмите «Принять», затем «Установить».",
-                "Готово — $title появится на экране «Домой».",
+                stringResource(R.string.tf_navedite_kameru_iphone_na),
+                stringResource(R.string.tf_otkroyte_vsplyvshuyu_ssylku_zapustitsya),
+                stringResource(R.string.tf_nazhmite_prinyat_zatem_ustanovit),
+                stringResource(R.string.tf_gotovo_poyavitsya_na_ekrane, title),
             ).forEachIndexed { index, step ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                     Text(
@@ -131,18 +132,18 @@ fun TestFlightSheet(
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SecondaryButton(
-                    "Копировать",
+                    stringResource(R.string.inst_kopirovat),
                     onClick = { copyToClipboard(ctx, title, inviteUrl) },
                     modifier = Modifier.weight(1f),
                 )
                 SecondaryButton(
-                    "Поделиться",
+                    stringResource(R.string.tf_podelitsya),
                     onClick = { shareLink(ctx, inviteUrl) },
                     modifier = Modifier.weight(1f),
                 )
             }
             Spacer(Modifier.height(8.dp))
-            SecondaryButton("Закрыть", onClick = onClose, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.cat_zakryt), onClick = onClose, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -157,7 +158,7 @@ private fun shareLink(ctx: Context, url: String) {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, url)
     }
-    runCatching { ctx.startActivity(Intent.createChooser(intent, "Отправить ссылку")) }
+    runCatching { ctx.startActivity(Intent.createChooser(intent, ctx.getString(R.string.tf_otpravit_ssylku))) }
 }
 
 /**

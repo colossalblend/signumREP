@@ -23,6 +23,7 @@ import TourOverlay from "./tour/TourOverlay";
 import Signing2faGate from "./Signing2faGate";
 import AutoResignBanner from "./AutoResignBanner";
 import UpdateBanners from "./UpdateBanners";
+import { useOpenedFiles } from "../lib/openedFiles";
 
 const nav = [
   ["/", "Каталог", LayoutGrid, "nav-catalog"],
@@ -107,6 +108,7 @@ export default function Layout() {
   // Ctrl/Cmd+K — поиск с любого экрана: переходим в Каталог и ставим фокус
   // в строку поиска, как только она появится.
   const navigate = useNavigate();
+  useOpenedFiles(navigate);
   useEffect(() => {
     let frame = 0;
     const onKey = (e: KeyboardEvent) => {
