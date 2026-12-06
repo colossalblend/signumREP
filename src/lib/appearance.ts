@@ -71,6 +71,8 @@ export function accentVars(design: Design, resolved: ResolvedTheme, accent: stri
     Object.assign(vars, {
       "--brand-300": text,
       "--brand-400": fill,
+      "--brand-600": fill,
+      "--brand-grad-soft": fill,
       "--brand-500": fill,
       "--accent-fill": fill,
       "--brand-grad-from": fill,
@@ -84,6 +86,7 @@ export function accentVars(design: Design, resolved: ResolvedTheme, accent: stri
       "--brand-500": fill,
       "--brand-600": fill,
       "--brand-ink": text,
+      "--brand-grad-soft": fill,
       "--brand-ink-soft": text,
       "--brand-ink-lilac": text,
       "--accent-fill": fill,

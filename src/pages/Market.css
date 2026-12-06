@@ -102,7 +102,7 @@ html.light .market-feature-sellers { background: rgba(255, 255, 255, 0.7); }
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: var(--app-bg);
+  background: var(--surface-page, var(--app-bg));
   border-bottom: 1px solid var(--app-border);
   box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.55);
   opacity: 0;

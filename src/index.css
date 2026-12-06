@@ -98,6 +98,8 @@ html.dark {
 
   /* Семантические поверхности (основной дизайн, тёмная тема). */
   --surface-card: var(--app-surface);
+  /* Непрозрачный фон под содержимым страницы (липкие панели и т. п.). */
+  --surface-page: var(--app-bg);
   --surface-flyout: #161d2c;
   --surface-dialog: #131a27;
   --stroke-card: var(--app-border);
