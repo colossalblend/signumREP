@@ -383,6 +383,13 @@ struct AppSettings {
     /// and talks to Apple without being asked.
     #[serde(default)]
     auto_resign_before_expiry: bool,
+    /// Дизайн интерфейса: "default" (основной) или "win11" (Windows 11 / Fluent 2).
+    /// Пустая строка в старых файлах настроек — основной.
+    #[serde(default)]
+    design: String,
+    /// Акцентный цвет "#rrggbb"; пустая строка — фирменный цвет Signum.
+    #[serde(default)]
+    accent: String,
 }
 
 /// Последняя успешно определённая страна App Store для конкретного Apple ID.
@@ -5675,6 +5682,8 @@ fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
         favorite_app_ids: Vec::new(),
         frozen_app_ids: Vec::new(),
         auto_resign_before_expiry: false,
+        design: String::new(),
+        accent: String::new(),
     })
 }
 
@@ -5820,6 +5829,8 @@ fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
             settings.exports_dir = default_signum_exports_dir()?.to_string_lossy().into_owned();
         }
         settings.theme = normalize_theme(&settings.theme);
+        settings.design = normalize_design(&settings.design);
+        settings.accent = normalize_accent(&settings.accent);
         migrate_ipatool_settings(&raw, &mut settings)?;
         if sanitize_saved_device_udid(&mut settings) {
             let _ = fs::write(&path, serde_json::to_string_pretty(&settings).unwrap_or_default());
@@ -5830,6 +5841,23 @@ fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
         let settings = default_settings(app)?;
         DETAILED_ERRORS_ENABLED.store(settings.detailed_errors, Ordering::Relaxed);
         Ok(settings)
+    }
+}
+
+fn normalize_design(design: &str) -> String {
+    match design.trim().to_lowercase().as_str() {
+        "win11" => "win11".into(),
+        _ => "default".into(),
+    }
+}
+
+/// "#rrggbb" в нижнем регистре или пустая строка (фирменный цвет).
+fn normalize_accent(accent: &str) -> String {
+    let hex = accent.trim().trim_start_matches('#');
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{}", hex.to_lowercase())
+    } else {
+        String::new()
     }
 }
 
@@ -5889,6 +5917,8 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
         settings.exports_dir = default_signum_exports_dir()?.to_string_lossy().into_owned();
     }
     settings.theme = normalize_theme(&settings.theme);
+    settings.design = normalize_design(&settings.design);
+    settings.accent = normalize_accent(&settings.accent);
     settings.ipatool_keychain_mode =
         normalize_ipatool_keychain_mode(&settings.ipatool_keychain_mode);
     settings.ipatool_engine = normalize_ipatool_engine(&settings.ipatool_engine);
@@ -9406,6 +9436,8 @@ async fn fetch_purchase_history(
         favorite_app_ids: Vec::new(),
         frozen_app_ids: Vec::new(),
         auto_resign_before_expiry: false,
+        design: String::new(),
+        accent: String::new(),
         })
     });
     let keep_session = settings.keep_history_session;

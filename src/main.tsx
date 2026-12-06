@@ -4,6 +4,8 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import UninstallApp from "./pages/Uninstall";
 import "./index.css";
+import "./styles/win11.css";
+import "./styles/personalization.css";
 
    
                                                                           

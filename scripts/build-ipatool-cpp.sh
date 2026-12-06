@@ -3,6 +3,8 @@
 #
 #   scripts/build-ipatool-cpp.sh [--static|--dynamic] [--arch arm64|x86_64]
 #                                [--out DIR] [--jobs N] [-- <доп. аргументы cmake>]
+#   scripts/build-ipatool-cpp.sh --android arm64-v8a|x86_64 [--ndk DIR] [--api N]
+#                                [--install-jnilibs] [--out DIR] [-- <доп. аргументы cmake>]
 #
 # Что делает:
 #   1. копирует third_party/ipatool-cpp/upstream (дерево тега как есть) в
@@ -25,6 +27,16 @@
 #                  libmbedtls-dev nlohmann-json3-dev libunicorn-dev zlib1g-dev
 #           Бинарь зависит от .so системы — для поставки не годится.
 #
+# --android ABI — кросс-сборка NDK (r27+; патч 0007, проект upstream/android):
+#           все зависимости из исходников тем же тулчейном, один PIE-исполняемый
+#           файл со статическим libc++. NDK: --ndk, иначе $ANDROID_NDK_HOME,
+#           $ANDROID_NDK_ROOT или $ANDROID_NDK_LATEST_HOME. API по умолчанию 26.
+#           Нужны cmake, ninja или make, python3. Без сети — исходники
+#           зависимостей через `-- -DIPATOOL_DEPS_DIR=<каталог>` (см. android/CMakeLists.txt).
+#           --install-jnilibs кладёт результат в
+#           android/app/src/main/jniLibs/<ABI>/libipatool.so (в git не попадает):
+#           Signum запускает его из nativeLibraryDir (android/ENGINE.md).
+#
 # Windows: см. .github/workflows/build-ipatool-cpp.yml (MSVC + vcpkg).
 set -euo pipefail
 
@@ -34,6 +46,10 @@ WORK="$ROOT/build/ipatool-cpp"
 OUT="$WORK/out"
 MODE=static
 ARCH=""
+ANDROID_ABI=""
+ANDROID_API=26
+NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-}}}"
+INSTALL_JNILIBS=0
 JOBS="$( (command -v nproc >/dev/null && nproc) || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 EXTRA=()
 
@@ -42,10 +58,14 @@ while [[ $# -gt 0 ]]; do
     --static)  MODE=static ;;
     --dynamic) MODE=dynamic ;;
     --arch)    ARCH="$2"; shift ;;
+    --android) MODE=android; ANDROID_ABI="$2"; shift ;;
+    --ndk)     NDK="$2"; shift ;;
+    --api)     ANDROID_API="$2"; shift ;;
+    --install-jnilibs) INSTALL_JNILIBS=1 ;;
     --out)     OUT="$2"; shift ;;
     --jobs)    JOBS="$2"; shift ;;
     --)        shift; EXTRA=("$@"); break ;;
-    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -74,6 +94,43 @@ for p in "$VENDOR"/patches/*.patch; do
 done
 shopt -u nullglob
 
+VERSION="$(grep -m1 -E 'project\(ipatool VERSION' "$SRC/CMakeLists.txt" \
+           | sed -E 's/.*VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+
+if [[ "$MODE" == android ]]; then
+  case "$ANDROID_ABI" in
+    arm64-v8a) SUFFIX=android-arm64 ;;
+    x86_64)    SUFFIX=android-x86_64 ;;
+    *) echo "--android: ABI arm64-v8a или x86_64, получено «$ANDROID_ABI»" >&2; exit 2 ;;
+  esac
+  [[ -n "$NDK" && -f "$NDK/build/cmake/android.toolchain.cmake" ]] || {
+    echo "не найден Android NDK: укажите --ndk DIR или ANDROID_NDK_HOME" >&2; exit 1; }
+  [[ -f "$SRC/android/CMakeLists.txt" ]] || { echo "нет $SRC/android/CMakeLists.txt (патч 0007)" >&2; exit 1; }
+  BLD="$WORK/build-android-$ANDROID_ABI"
+  GEN=(); command -v ninja >/dev/null 2>&1 && GEN=(-G Ninja)
+  echo "==> cmake configure (android $ANDROID_ABI, API $ANDROID_API, NDK $NDK)"
+  cmake -S "$SRC/android" -B "$BLD" ${GEN[@]+"${GEN[@]}"} -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+        -DANDROID_ABI="$ANDROID_ABI" -DANDROID_PLATFORM="android-$ANDROID_API" \
+        -DANDROID_STL=c++_static ${EXTRA[@]+"${EXTRA[@]}"}
+  echo "==> cmake build (-j$JOBS)"
+  cmake --build "$BLD" --parallel "$JOBS"
+  NAME="ipatool-cpp-${VERSION}-signum-${SUFFIX}"
+  cp "$BLD/ipatool" "$OUT/$NAME"
+  chmod +x "$OUT/$NAME"
+  if [[ "$INSTALL_JNILIBS" == 1 ]]; then
+    JNI="$ROOT/android/app/src/main/jniLibs/$ANDROID_ABI"
+    mkdir -p "$JNI"
+    cp "$BLD/ipatool" "$JNI/libipatool.so"
+    echo "==> jniLibs: $JNI/libipatool.so"
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then SUM="$(sha256sum "$OUT/$NAME" | cut -d' ' -f1)"
+  else SUM="$(shasum -a 256 "$OUT/$NAME" | cut -d' ' -f1)"; fi
+  echo "==> готово: $OUT/$NAME"
+  echo "    sha256 $SUM"
+  exit 0
+fi
+
 ARGS=(-S "$SRC" -B "$BLD" -DCMAKE_BUILD_TYPE=Release)
 [[ "$MODE" == static ]] && ARGS+=(-DSTATIC_BUILD=ON) || ARGS+=(-DSTATIC_BUILD=OFF)
 
@@ -97,8 +154,6 @@ cmake "${ARGS[@]}" ${EXTRA[@]+"${EXTRA[@]}"}
 echo "==> cmake build (-j$JOBS)"
 cmake --build "$BLD" --parallel "$JOBS"
 
-VERSION="$(grep -m1 -E 'project\(ipatool VERSION' "$SRC/CMakeLists.txt" \
-           | sed -E 's/.*VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
 NAME="ipatool-cpp-${VERSION}-signum-${SUFFIX}"
 [[ "$MODE" == dynamic ]] && NAME="${NAME}-dynamic"
 cp "$BLD/ipatool" "$OUT/$NAME"

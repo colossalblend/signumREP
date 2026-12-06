@@ -571,6 +571,11 @@ export interface AppSettings {
 
   /** Как устанавливать приложения на iPhone: usb | wifi | server. */
   install_method?: "usb" | "wifi" | "server";
+
+  /** Дизайн интерфейса: основной или Windows 11 (Fluent 2). Пусто — основной. */
+  design?: "default" | "win11" | "";
+  /** Акцентный цвет «#rrggbb»; пусто — фирменный цвет Signum. */
+  accent?: string;
 }
 
 export interface InstallServerState {
