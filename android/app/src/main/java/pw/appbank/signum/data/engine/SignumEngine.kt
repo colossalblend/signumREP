@@ -58,6 +58,10 @@ import java.io.File
 
 class SignumEngine(context: Context) {
     private val app = context.applicationContext
+
+    /** Текст из strings.xml (контекст приложения — без утечки активности). */
+    fun str(@androidx.annotation.StringRes id: Int, vararg args: Any?): String =
+        if (args.isEmpty()) app.getString(id) else app.getString(id, *args)
     val settings = SettingsStore(app)
     private val api = SignumApi()
     private val gs = GrandSlamClient()
