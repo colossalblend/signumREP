@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.sp
 import pw.appbank.signum.data.models.DeviceInfo
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
+import com.appbank.signum.R
 
 /**
  * Красивый выбор способа установки на iPhone: USB/Wi-Fi или Wi-Fi сервер.

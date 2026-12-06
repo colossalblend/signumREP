@@ -123,7 +123,7 @@ import pw.appbank.signum.ui.components.rememberCopyText
 import pw.appbank.signum.ui.theme.SignumColors
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
+import com.appbank.signum.R
 
 /**
  * Каталог — витрина Signum: баннеры, поиск, разделы карточек, результаты

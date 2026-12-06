@@ -127,7 +127,6 @@ import pw.appbank.signum.ui.screens.SigningScreen
 import pw.appbank.signum.ui.theme.SignumTheme
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
 import androidx.annotation.StringRes
 
 private data class Dest(

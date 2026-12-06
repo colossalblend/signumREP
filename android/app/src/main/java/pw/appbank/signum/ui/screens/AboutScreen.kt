@@ -57,7 +57,6 @@ import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
 import androidx.annotation.StringRes
 
 private const val TELEGRAM_URL = "https://t.me/appbankRU"

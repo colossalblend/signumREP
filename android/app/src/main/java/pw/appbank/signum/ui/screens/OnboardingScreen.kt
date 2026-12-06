@@ -69,7 +69,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
+import com.appbank.signum.R
 import androidx.annotation.StringRes
 
 private data class OnbSlide(
