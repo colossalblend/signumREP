@@ -32,7 +32,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command as StdCommand, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex as StdMutex, OnceLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -3743,6 +3743,7 @@ fn start_background_refresh(app: &AppHandle) {
             }
             let state = app.state::<AppState>();
             let Ok(_tool_guard) = state.ipatool_lock.try_lock() else { continue; };
+            let _holder = mark_ipatool_holder("обновления KBSync", false);
             if state.jobs.lock().await.values().any(|job| matches!(job.status, JobStatus::Queued | JobStatus::Running)) {
                 continue;
             }
@@ -3815,6 +3816,7 @@ fn warm_kbsync_cache(app: &AppHandle, email: &str) {
         if !load_settings(&app).map(|s| s.background_enabled).unwrap_or(false) { return; }
         let state = app.state::<AppState>();
         let Ok(_tool_guard) = state.ipatool_lock.try_lock() else { return; };
+        let _holder = mark_ipatool_holder("обновления KBSync", false);
         warm_kbsync_now(&app, &email, KbsyncWarm::RefreshIfStale).await;
     });
 }
@@ -7499,7 +7501,7 @@ async fn resolve_app_store_versions_labels(
     // cookie-банку, параллельные записи портят сессию.
     for id in ids.into_iter().filter(|id| !labels.contains_key(id)).collect::<Vec<_>>() {
         let state = app.state::<AppState>();
-        let _guard = state.ipatool_lock.lock().await;
+        let _guard = lock_ipatool_background(&state.ipatool_lock, "подписей версий").await?;
         let actual = ensure_active_ipatool_session(&app).await?;
         if actual != expected { return Err("Apple ID изменился. Откройте приложение заново.".into()); }
         let found = ipatool_version_labels(&app, &adam_id, std::slice::from_ref(&id)).await;
@@ -7546,7 +7548,7 @@ async fn resolve_app_store_versions_ios(
     if !pending.is_empty() {
         {
             let state = app.state::<AppState>();
-            let _guard = state.ipatool_lock.lock().await;
+            let _guard = lock_ipatool(&state.ipatool_lock, "загрузки сессии Apple ID").await;
             if !apple_store::load_session(&expected).is_some_and(|session| session.is_ready()) {
                 if let Ok(IpatoolKeychain::Passphrase(passphrase)) = resolve_ipatool_keychain(&app) {
                     apple_store::load_ipatool_session(&expected, &passphrase);
@@ -7572,7 +7574,7 @@ async fn resolve_app_store_versions_ios(
     for ext in ids {
         if known.contains_key(&ext) { continue; }
         let state = app.state::<AppState>();
-        let _guard = state.ipatool_lock.lock().await;
+        let _guard = lock_ipatool_background(&state.ipatool_lock, "проверки минимальной iOS").await?;
         if active_account_email(&app).as_deref() != Some(expected.as_str()) {
             return Err("Apple ID изменился. Откройте приложение заново.".into());
         }
@@ -7618,7 +7620,7 @@ async fn find_app_store_version_for_device(
         return Err("Войдите в Apple ID, чтобы подобрать версию".into());
     };
 
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool_background(&state.ipatool_lock, "подбора версии под iPhone").await?;
     let _ = ensure_active_ipatool_session(&app).await;
 
     let list = {
@@ -7714,7 +7716,7 @@ async fn fetch_app_store_versions(
             }
         }
     }
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool_background(&state.ipatool_lock, "загрузки списка версий").await?;
     ensure_active_ipatool_session(&app).await?;
     if DEMO_MODE {
         if adam_id == HAPP_APP_STORE_ID {
@@ -7953,7 +7955,7 @@ fn ipatool_session_looks_broken() -> bool {
 async fn find_app_id_on_current_account(app: &AppHandle, app_store_id: &str) -> Result<bool, String> {
     require_auth(app).map_err(|_| "Приложение не найдено в AppMagic и iTunes. Войдите в Apple ID, чтобы проверить его в покупках.".to_string())?;
     let state = app.state::<AppState>();
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool_background(&state.ipatool_lock, "проверки покупок").await?;
     ensure_active_ipatool_session(app).await?;
     probe_version_on_account_for_catalog_version(app, "", Some(app_store_id), &JsonValue::Null)
         .await
@@ -8996,7 +8998,7 @@ async fn probe_account_restore_catalog(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AccountRestoreScan, String> {
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool_background(&state.ipatool_lock, "проверки восстановления").await?;
     probe_account_restore_catalog_inner(&app).await
 }
 
@@ -9271,7 +9273,7 @@ async fn fetch_purchase_history(
         .filter(|s| !s.is_empty());
 
     // Serialize with ipatool ops so we don't hammer Apple from two places.
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool_background(&state.ipatool_lock, "обновления истории покупок").await?;
 
     // ---- Explicit resend of history 2FA (user button only) ----
     if resend && two_factor.is_none() {
@@ -10006,7 +10008,7 @@ async fn recover_temporary_region(app: AppHandle) {
         return;
     };
     let state = app.state::<AppState>();
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "возврата региона").await;
     if apple_region::restore_temporary_region(&record.email, &record.original)
         .await
         .is_ok()
@@ -10044,7 +10046,7 @@ async fn get_store_region(
         .map(|s| s.chars().filter(|c| c.is_ascii_digit()).collect::<String>())
         .filter(|s| s.len() >= 6);
     if input.resend_code.unwrap_or(false) {
-        let _guard = state.ipatool_lock.lock().await;
+        let _guard = lock_ipatool(&state.ipatool_lock, "проверки региона").await;
         resend_region_code(&state, &email).await?;
         return Ok(apple_region::StoreRegionStatus {
             country_code: String::new(),
@@ -10066,7 +10068,7 @@ async fn get_store_region(
             }
         }
     }
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool_background(&state.ipatool_lock, "проверки региона").await?;
     match apple_region::load_store_region(
         &email,
         input.password.as_deref(),
@@ -10132,7 +10134,7 @@ async fn change_store_region(
         .map(|s| s.chars().filter(|c| c.is_ascii_digit()).collect::<String>())
         .filter(|s| s.len() >= 6);
     if input.resend_code.unwrap_or(false) {
-        let _guard = state.ipatool_lock.lock().await;
+        let _guard = lock_ipatool(&state.ipatool_lock, "смены региона").await;
         resend_region_code(&state, &email).await?;
         return Ok(apple_region::ChangeRegionResult {
             ok: false,
@@ -10156,7 +10158,7 @@ async fn change_store_region(
             }
         }
     }
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "смены региона").await;
     match apple_region::apply_store_region(
         &email,
         &country,
@@ -10504,7 +10506,7 @@ async fn probe_account_restore_for_app(
     if app_id.is_empty() {
         return Err("Не указано приложение каталога".into());
     }
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool_background(&state.ipatool_lock, "проверки восстановления").await?;
     ensure_active_ipatool_session(&app).await?;
 
     let device_ios = get_device_info_inner(&app)
@@ -10684,7 +10686,7 @@ async fn resolve_catalog_install(
     if app_id.is_empty() {
         return Err("Не указано приложение каталога".into());
     }
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "подготовки установки").await;
     ensure_active_ipatool_session(&app).await?;
     let (info, versions) = fetch_catalog_versions(&app, &app_id).await?;
     let device_ios = get_device_info_inner(&app)
@@ -12948,10 +12950,382 @@ fn take_login_retry(reason: &str) -> bool {
     granted
 }
 
+// ── Вход в приоритете над фоновыми задачами ipatool ─────────────────────────
+//
+// Все движки делят один ipatool_lock. Раньше вход вставал в его очередь за
+// подписями версий, обновлением покупок, лицензией «заранее» — и ждал минутами
+// без единого слова в интерфейсе. Теперь:
+// * каждый держатель замка помечает себя (что именно сейчас идёт) — вход
+//   показывает «Ждём завершения …»;
+// * фоновые держатели (yields = true) уступают: новые не берут замок, пока
+//   вход ждёт, а уже запущенный ими движок run_process_inner прерывает;
+// * загрузки, покупки и смена региона не прерываются — их только называем.
+
+/// Ответ фоновой задачи, уступившей замок входу.
+pub(crate) const YIELDED_TO_LOGIN: &str =
+    "Отложено: идёт вход в Apple ID. Повторите после входа.";
+
+/// Текст ошибки отменённого входа (кнопка «Отменить»).
+pub(crate) const LOGIN_CANCELLED_TEXT: &str = "Вход отменён.";
+
+static IPATOOL_HOLDER: StdMutex<Option<(u64, &'static str, bool)>> = StdMutex::new(None);
+static IPATOOL_HOLDER_SEQ: AtomicU64 = AtomicU64::new(0);
+static LOGIN_PRIORITY_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Пометка «замок ipatool держит такая-то задача». Снимает только свою.
+struct IpatoolHolderMark(u64);
+
+fn mark_ipatool_holder(label: &'static str, yields: bool) -> IpatoolHolderMark {
+    let id = IPATOOL_HOLDER_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    if let Ok(mut slot) = IPATOOL_HOLDER.lock() {
+        *slot = Some((id, label, yields));
+    }
+    IpatoolHolderMark(id)
+}
+
+impl Drop for IpatoolHolderMark {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = IPATOOL_HOLDER.lock() {
+            if (*slot).is_some_and(|(id, _, _)| id == self.0) {
+                *slot = None;
+            }
+        }
+    }
+}
+
+fn ipatool_holder() -> Option<(&'static str, bool)> {
+    IPATOOL_HOLDER
+        .lock()
+        .ok()
+        .and_then(|slot| (*slot).map(|(_, label, yields)| (label, yields)))
+}
+
+/// Замок ipatool вместе с пометкой держателя. Пометка снимается раньше замка
+/// (порядок полей), поэтому следующий держатель её не теряет.
+struct IpatoolLease<'a> {
+    _mark: IpatoolHolderMark,
+    _guard: tokio::sync::MutexGuard<'a, ()>,
+}
+
+/// Замок для работы, которую не прерываем (загрузка, покупка, регион):
+/// вход её дождётся, но покажет, чего ждёт.
+async fn lock_ipatool<'a>(lock: &'a Mutex<()>, label: &'static str) -> IpatoolLease<'a> {
+    let guard = lock.lock().await;
+    IpatoolLease {
+        _mark: mark_ipatool_holder(label, false),
+        _guard: guard,
+    }
+}
+
+/// Замок для фоновой работы, которая уступает входу: пока вход ждёт замок,
+/// новая не начинается, а начатый ею движок прерывается.
+async fn lock_ipatool_background<'a>(
+    lock: &'a Mutex<()>,
+    label: &'static str,
+) -> Result<IpatoolLease<'a>, String> {
+    if login_priority_requested() {
+        return Err(YIELDED_TO_LOGIN.into());
+    }
+    let guard = lock.lock().await;
+    // Встали в очередь раньше входа — всё равно пропускаем его вперёд.
+    if login_priority_requested() {
+        return Err(YIELDED_TO_LOGIN.into());
+    }
+    Ok(IpatoolLease {
+        _mark: mark_ipatool_holder(label, true),
+        _guard: guard,
+    })
+}
+
+fn login_priority_requested() -> bool {
+    LOGIN_PRIORITY_REQUESTS.load(Ordering::SeqCst) > 0
+}
+
+/// Пока живёт — фоновые держатели замка уступают входу.
+struct LoginPriorityGuard;
+
+impl LoginPriorityGuard {
+    fn new() -> Self {
+        LOGIN_PRIORITY_REQUESTS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for LoginPriorityGuard {
+    fn drop(&mut self) {
+        LOGIN_PRIORITY_REQUESTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Движок, запущенный фоновым держателем замка, пока вход ждёт, —
+/// прерываем. Сам вход (`auth login`) не трогаем никогда.
+fn should_yield_process_to_login(program: &str, args: &[String]) -> bool {
+    login_priority_requested()
+        && ipatool_holder().is_some_and(|(_, yields)| yields)
+        && is_ipatool_engine_binary(program)
+        && !is_login_command(args)
+}
+
+fn is_login_command(args: &[String]) -> bool {
+    args.windows(2)
+        .any(|pair| pair[0] == "auth" && pair[1] == "login")
+}
+
+// ── Отмена входа ─────────────────────────────────────────────────────────────
+
+/// Номер последнего запроса входа; отмена гасит все запросы до него включительно.
+static LOGIN_SEQ: AtomicU64 = AtomicU64::new(0);
+static LOGIN_CANCELLED_UPTO: AtomicU64 = AtomicU64::new(0);
+/// Запрос входа, который сейчас держит замок (0 — никакой).
+static LOGIN_ACTIVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn begin_login_request() -> u64 {
+    LOGIN_SEQ.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn login_request_cancelled(seq: u64) -> bool {
+    seq != 0 && LOGIN_CANCELLED_UPTO.load(Ordering::SeqCst) >= seq
+}
+
+/// Вход, который сейчас выполняется, отменён кнопкой «Отменить».
+pub(crate) fn active_login_cancelled() -> bool {
+    login_request_cancelled(LOGIN_ACTIVE_SEQ.load(Ordering::SeqCst))
+}
+
+struct ActiveLoginMark;
+
+impl ActiveLoginMark {
+    fn new(seq: u64) -> Self {
+        LOGIN_ACTIVE_SEQ.store(seq, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ActiveLoginMark {
+    fn drop(&mut self) {
+        LOGIN_ACTIVE_SEQ.store(0, Ordering::SeqCst);
+    }
+}
+
+fn is_login_cancelled_error(error: &str) -> bool {
+    error == LOGIN_CANCELLED_TEXT
+}
+
+/// «Отменить» в форме входа: гасит ожидание замка, убивает движок входа
+/// (трубы и псевдотерминал) и живую сессию на подсказке кода.
+#[tauri::command]
+fn cancel_apple_login() {
+    LOGIN_CANCELLED_UPTO.fetch_max(LOGIN_SEQ.load(Ordering::SeqCst), Ordering::SeqCst);
+    pty_login::cancel_parked("user cancel");
+    ipatool_debug_log("login cancel requested by user");
+}
+
+fn emit_login_waiting(app: &AppHandle, label: Option<&str>) {
+    let _ = app.emit(
+        "login-progress",
+        serde_json::json!({ "waiting": label.map(|label| format!("Ждём завершения {label}…")) }),
+    );
+}
+
+/// Замок ipatool для входа. Если его держат — говорим, кого ждём, и даём
+/// отменить ожидание. Фоновые держатели к этому моменту уже уступают
+/// (LoginPriorityGuard создан до вызова).
+async fn wait_ipatool_lock_for_login<'a>(
+    app: &AppHandle,
+    lock: &'a Mutex<()>,
+    seq: u64,
+) -> Result<IpatoolLease<'a>, String> {
+    if let Ok(guard) = lock.try_lock() {
+        return Ok(IpatoolLease {
+            _mark: mark_ipatool_holder("входа в Apple ID", false),
+            _guard: guard,
+        });
+    }
+    let started = Instant::now();
+    let mut announced: Option<&'static str> = None;
+    let acquire = lock.lock();
+    tokio::pin!(acquire);
+    loop {
+        tokio::select! {
+            guard = &mut acquire => {
+                if announced.is_some() {
+                    emit_login_waiting(app, None);
+                }
+                ipatool_debug_log(&format!(
+                    "login waited for ipatool lock elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ));
+                return Ok(IpatoolLease {
+                    _mark: mark_ipatool_holder("входа в Apple ID", false),
+                    _guard: guard,
+                });
+            }
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                if login_request_cancelled(seq) {
+                    if announced.is_some() {
+                        emit_login_waiting(app, None);
+                    }
+                    ipatool_debug_log("login cancelled while waiting for ipatool lock");
+                    return Err(LOGIN_CANCELLED_TEXT.into());
+                }
+                let label = ipatool_holder()
+                    .map(|(label, _)| label)
+                    .unwrap_or("другой операции с Apple ID");
+                if announced != Some(label) {
+                    ipatool_debug_log(&format!("login waits for ipatool lock holder={label}"));
+                    announced = Some(label);
+                    emit_login_waiting(app, Some(label));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod login_priority_tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn login_retry_budget_is_one_per_login() {
+        reset_login_retry_budget();
+        assert!(take_login_retry("test first"));
+        assert!(!take_login_retry("test second"));
+        assert!(!take_login_retry("test third"));
+        reset_login_retry_budget();
+        assert!(take_login_retry("test after reset"));
+    }
+
+    #[test]
+    fn apple_answers_and_cancel_are_never_retried() {
+        assert!(apple_answered_on_credentials("SIGNUM_2FA_REQUIRED: Apple запросил код"));
+        assert!(apple_answered_on_credentials("Неверный пароль Apple ID"));
+        assert!(apple_answered_on_credentials("login failed: incorrect password"));
+        assert!(apple_answered_on_credentials("Login error: something went wrong (status=301)"));
+        assert!(apple_answered_on_credentials("gsa 2fa: invalid code"));
+        assert!(apple_answered_on_credentials(LOGIN_CANCELLED_TEXT));
+        // Локальные сбои — повтор допустим.
+        assert!(!apple_answered_on_credentials("open cookies.lock: resource temporarily unavailable"));
+        assert!(!apple_answered_on_credentials(""));
+    }
+
+    #[test]
+    fn local_auth_commands_skip_proxy() {
+        assert!(is_local_auth_command("/x/ipatool", &args(&["auth", "info"])));
+        assert!(is_local_auth_command("/x/ipatool-v5", &args(&["--keychain-passphrase", "k", "auth", "revoke"])));
+        assert!(!is_local_auth_command("/x/ipatool", &args(&["auth", "login"])));
+        assert!(!is_local_auth_command("/x/ipatool", &args(&["download", "-b", "auth"])));
+        assert!(!is_local_auth_command("/x/ipatool", &args(&["info", "auth"])));
+        assert!(!is_local_auth_command("/x/ipatool", &args(&[])));
+    }
+
+    #[test]
+    fn next_engine_hint() {
+        let order = args(&["v5", "v4", "v3"]);
+        assert_eq!(next_login_engine(&order, "v5").as_deref(), Some("v4"));
+        assert_eq!(next_login_engine(&order, "v4").as_deref(), Some("v3"));
+        assert_eq!(next_login_engine(&order, "v3"), None);
+        assert_eq!(next_login_engine(&order, "v9"), None);
+        assert_eq!(next_login_engine(&[], "v5"), None);
+        let key = next_engine_hint_key("a@b.c");
+        assert_ne!(key, "a@b.c");
+        assert!(key.starts_with("a@b.c"));
+    }
+
+    #[test]
+    fn login_command_is_detected() {
+        assert!(is_login_command(&args(&["--keychain-passphrase", "k", "auth", "login", "-e", "a"])));
+        assert!(!is_login_command(&args(&["auth", "info"])));
+        assert!(!is_login_command(&args(&["login"])));
+    }
+
+    #[test]
+    fn apple_answer_is_kept_next_to_the_hint() {
+        let hint = format!("{APPLE_UNAVAILABLE_MARKER} Нажмите «Войти» ещё раз.");
+        let shown = with_apple_answer(&hint, "Login error: something went wrong (status=301)");
+        assert!(shown.starts_with(&hint));
+        assert!(shown.contains("Ответ Apple: Login error: something went wrong (status=301)"));
+        // Маркеры из ответа не протекают в текст.
+        let shown = with_apple_answer("Подсказка", "SIGNUM_APPLE_UNAVAILABLE: ответ сервера 404");
+        assert!(shown.ends_with("Ответ Apple: ответ сервера 404"));
+        assert_eq!(with_apple_answer("Подсказка", "  "), "Подсказка");
+        let long = "x".repeat(5000);
+        assert!(with_apple_answer("П", &long).chars().count() < 700);
+    }
+
+    // Глобальные счётчики отмены и приоритета — в одном тесте, без гонок.
+    #[test]
+    fn cancel_priority_and_holder_marks() {
+        let first = begin_login_request();
+        let second = begin_login_request();
+        assert!(second > first);
+        assert!(!login_request_cancelled(0));
+        assert!(!login_request_cancelled(second));
+        cancel_apple_login();
+        assert!(login_request_cancelled(first));
+        assert!(login_request_cancelled(second));
+        let third = begin_login_request();
+        assert!(!login_request_cancelled(third), "новый вход после отмены не отменён");
+        {
+            let _active = ActiveLoginMark::new(second);
+            assert!(active_login_cancelled());
+        }
+        assert!(!active_login_cancelled());
+        {
+            let _active = ActiveLoginMark::new(third);
+            assert!(!active_login_cancelled());
+        }
+
+        assert!(!login_priority_requested());
+        {
+            let _priority = LoginPriorityGuard::new();
+            assert!(login_priority_requested());
+            let _holder = mark_ipatool_holder("подписей версий", true);
+            assert_eq!(ipatool_holder(), Some(("подписей версий", true)));
+            assert!(should_yield_process_to_login("/x/ipatool", &args(&["download"])));
+            assert!(!should_yield_process_to_login("/x/ipatool", &args(&["auth", "login"])));
+            assert!(!should_yield_process_to_login("/x/ideviceinstaller", &args(&["-i"])));
+        }
+        assert!(!login_priority_requested());
+        assert_eq!(ipatool_holder(), None);
+
+        // Старая пометка не стирает новую.
+        let old = mark_ipatool_holder("загрузки приложения", false);
+        let new = mark_ipatool_holder("покупки", false);
+        drop(old);
+        assert_eq!(ipatool_holder(), Some(("покупки", false)));
+        assert!(!should_yield_process_to_login("/x/ipatool", &args(&["download"])));
+        drop(new);
+        assert_eq!(ipatool_holder(), None);
+
+        // Фоновый замок уступает, пока вход ждёт; остальная работа — нет.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let lock = Mutex::new(());
+            assert!(lock_ipatool_background(&lock, "проверки").await.is_ok());
+            let _priority = LoginPriorityGuard::new();
+            let refused = lock_ipatool_background(&lock, "проверки").await;
+            assert_eq!(refused.err().as_deref(), Some(YIELDED_TO_LOGIN));
+            let _lease = lock_ipatool(&lock, "загрузки приложения").await;
+            assert_eq!(ipatool_holder(), Some(("загрузки приложения", false)));
+        });
+        assert!(!login_priority_requested());
+        assert_eq!(ipatool_holder(), None);
+    }
+}
+
 /// Apple уже ответил про сами учётные данные или код: повтор с тем же паролем
 /// ничего не изменит и только добавит попытку входа.
 fn apple_answered_on_credentials(error: &str) -> bool {
-    error.starts_with("SIGNUM_2FA_REQUIRED")
+    // Отменённый человеком вход тоже не повторяем.
+    is_login_cancelled_error(error)
+        || error.starts_with("SIGNUM_2FA_REQUIRED")
         || is_two_factor_error(error)
         || is_fatal_account_error(error)
         || is_invalid_2fa_code_error(error)
@@ -13191,6 +13565,9 @@ async fn login_catalog_with_fallback(
         ipatool_session_diag()
     ));
     for (index, (engine, tools)) in candidates.iter().enumerate() {
+        if active_login_cancelled() {
+            return Err(LOGIN_CANCELLED_TEXT.into());
+        }
         V6_RUNTIME_SELECTED.store(engine == "v6", Ordering::Relaxed);
         refresh_v6_identity(app, Some(email));
         let _v6_runtime_guard = V6LoginRuntimeGuard(app.clone());
@@ -13218,7 +13595,11 @@ async fn login_catalog_with_fallback(
                 "prepare failed engine={engine} elapsed_ms={}: {error}",
                 prepare_started.elapsed().as_millis()
             ));
-            last_error = error;
+            // Ответ Apple предыдущему движку важнее локального сбоя
+            // подготовки запасного: показываем его.
+            if !apple_answered_on_credentials(&last_error) {
+                last_error = error;
+            }
             continue;
         }
         ipatool_debug_log(&format!(
@@ -13445,8 +13826,11 @@ async fn login_catalog_with_fallback(
                                 email,
                                 &format!("fallback=on-retry engine={next}"),
                             );
-                            return Err(format!(
-                                "{APPLE_UNAVAILABLE_MARKER} Apple не принял вход этим способом. Нажмите «Войти» ещё раз — Signum войдёт другим способом."
+                            return Err(with_apple_answer(
+                                &format!(
+                                    "{APPLE_UNAVAILABLE_MARKER} Apple не принял вход этим способом. Нажмите «Войти» ещё раз — Signum войдёт другим способом."
+                                ),
+                                &error,
                             ));
                         }
                     }
@@ -13464,8 +13848,11 @@ async fn login_catalog_with_fallback(
                                 email,
                                 &format!("fallback=on-resend engine={next}"),
                             );
-                            return Err(format!(
-                                "{APPLE_UNAVAILABLE_MARKER} Apple не принял вход этим способом. Нажмите «Запросить новый код» — Signum войдёт другим способом, и Apple пришлёт новый код."
+                            return Err(with_apple_answer(
+                                &format!(
+                                    "{APPLE_UNAVAILABLE_MARKER} Apple не принял вход этим способом. Нажмите «Запросить новый код» — Signum войдёт другим способом, и Apple пришлёт новый код."
+                                ),
+                                &error,
                             ));
                         }
                     }
@@ -13541,7 +13928,18 @@ async fn login_apple(
     let _ = history_secrets::store_history_password(&email, &store_pw);
 
     let _kbsync_cancel = KbsyncCancelGuard::new();
-    let _guard = state.ipatool_lock.lock().await;
+    // Вход не стоит в очереди за фоном: фоновые держатели замка уступают,
+    // остальных называем в форме («Ждём завершения …»), ожидание отменяемо.
+    let login_seq = begin_login_request();
+    let _login_priority = LoginPriorityGuard::new();
+    let _guard = match wait_ipatool_lock_for_login(&app, &state.ipatool_lock, login_seq).await {
+        Ok(guard) => guard,
+        Err(error) => {
+            auth_stage("catalog-login", &email, "cancelled-before-start");
+            return Err(error);
+        }
+    };
+    let _active_login = ActiveLoginMark::new(login_seq);
     reset_login_retry_budget();
     // Проверку обновлений движка здесь больше не ждём: это сетевой запрос к
     // tools.php (до 20 с таймаута, а при новой версии — ещё и скачивание),
@@ -13600,6 +13998,12 @@ async fn login_apple(
         }
         other => other,
     };
+    if let Err(error) = &login_result {
+        if is_login_cancelled_error(error) || login_request_cancelled(login_seq) {
+            auth_stage("catalog-login", &email, "cancelled");
+            return Err(LOGIN_CANCELLED_TEXT.into());
+        }
+    }
     return match login_result {
         Ok(account) => {
             // Signed in with an alias (another address or the phone number):
@@ -14180,7 +14584,7 @@ async fn switch_apple_account(
         return Err("Укажите Apple ID".into());
     }
     let _kbsync_cancel = KbsyncCancelGuard::new();
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "смены аккаунта").await;
     cleanup_stale_cookie_lock(false);
     if active_account_email(&app).as_deref() == Some(email.as_str()) {
         return Ok(());
@@ -14271,7 +14675,7 @@ async fn remove_apple_account(
     input: AccountEmailInput,
 ) -> Result<(), String> {
     let _kbsync_cancel = KbsyncCancelGuard::new();
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "удаления аккаунта").await;
     clear_account_version_cache(&state);
     remove_apple_account_inner(&app, &input.email).await
 }
@@ -14288,7 +14692,7 @@ async fn logout_apple(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         clear_active_auth_state(&app);
         return Ok(());
     };
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "выхода из аккаунта").await;
     clear_account_version_cache(&state);
     if let Ok(mut slot) = state.region_2fa_pending.lock() {
         *slot = None;
@@ -14364,6 +14768,18 @@ fn is_engine_specific_opaque_auth_error(error: &str) -> bool {
 /// нажатию человека (после ответа Apple, который переживает другой движок).
 fn next_engine_hint_key(email: &str) -> String {
     format!("{email}#next-login-engine")
+}
+
+/// Подсказка Signum плюс настоящий ответ Apple: подсказка не должна прятать,
+/// что именно ответил сервер (статус, текст ошибки).
+fn with_apple_answer(hint: &str, apple_error: &str) -> String {
+    let answer = strip_internal_error_markers(apple_error);
+    let answer = answer.trim();
+    if answer.is_empty() || hint.contains(answer) {
+        return hint.to_string();
+    }
+    let excerpt: String = answer.chars().take(600).collect();
+    format!("{hint}\n\nОтвет Apple: {excerpt}")
 }
 
 fn next_login_engine(order: &[String], current: &str) -> Option<String> {
@@ -15589,7 +16005,7 @@ async fn enqueue_placeholder_restore(
     let device = get_device_info_inner(&app).await?;
     let device_ios = device.product_version.as_deref()
         .ok_or_else(|| "Не удалось определить версию iOS устройства.".to_string())?;
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "восстановления приложений").await;
     ensure_active_ipatool_session(&app).await?;
     let mut result = CatalogInstallManyResult { job_ids: Vec::new(), skipped: Vec::new() };
     for item in input.items {
@@ -16377,7 +16793,26 @@ async fn run_process_inner(
     let started = Instant::now();
     let watch_install_complete = is_ideviceinstaller_install_command(program, args);
     let mut install_complete_since: Option<Instant> = None;
+    let login_command = is_login_command(args);
     let status = loop {
+        // «Отменить» в форме входа: движок входа убиваем сразу, а не ждём
+        // до 180 с его таймаута — и замок ipatool освобождается.
+        if login_command && active_login_cancelled() {
+            let _ = child.kill().await;
+            drain_killed_child_output(&mut out_task, &mut err_task).await;
+            ipatool_debug_log("login process killed: cancelled by user");
+            return Err(LOGIN_CANCELLED_TEXT.into());
+        }
+        // Вход ждёт замок, а его держит фоновая задача — её движок уступает.
+        if should_yield_process_to_login(program, args) {
+            let _ = child.kill().await;
+            drain_killed_child_output(&mut out_task, &mut err_task).await;
+            ipatool_debug_log(&format!(
+                "background ipatool yielded to login args=[{}]",
+                redact_cmd_args(args)
+            ));
+            return Err(YIELDED_TO_LOGIN.into());
+        }
         if args.iter().any(|arg| arg == "kbsync") && kbsync_cancel_requested() {
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
@@ -16387,6 +16822,7 @@ async fn run_process_inner(
             let state = progress.app.state::<AppState>();
             if is_job_cancelled(&state, &progress.job_id) {
                 let _ = child.kill().await;
+                drain_killed_child_output(&mut out_task, &mut err_task).await;
                 return Err("Загрузка отменена".into());
             }
         }
@@ -16437,7 +16873,10 @@ async fn run_process_inner(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let _ = tokio::join!(out_task, err_task);
+    // Процесс вышел, но конец трубы мог унаследовать порождённый им помощник
+    // (anisette, kbsync): тогда EOF не придёт, пока жив помощник, а мы держали
+    // бы ipatool_lock. Дочитываем с ограничением, как после kill.
+    drain_killed_child_output(&mut out_task, &mut err_task).await;
     let text = output.lock().unwrap().join("\n");
     let diagnostic_text = if args.iter().any(|arg| arg == "kbsync") {
         redact_kbsync_output(&text)
@@ -17047,7 +17486,7 @@ async fn purchase_app_only(
     };
 
     // Тот же замок, что у загрузок: два ipatool разом ломают файл сессии.
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "покупки").await;
     let tools = resolve_tool_paths(&app)?;
     let keychain = resolve_ipatool_keychain(&app)?;
     diag_log::note("ui", &format!("покупка без скачивания: {name}"));
@@ -17184,7 +17623,7 @@ async fn prefetch_app_license(
         temporary_us_region: false,
         temporary_region: None,
     };
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool_background(&state.ipatool_lock, "получения лицензии").await?;
     if active_account_email(&app).as_deref() != Some(email.as_str()) {
         return Err("Apple ID изменился. Откройте приложение заново.".into());
     }
@@ -17333,7 +17772,7 @@ async fn purchase_apps_on_accounts(
             restore_error: None,
         });
     }
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "покупки").await;
     require_auth(&app)?;
     ensure_active_ipatool_session(&app).await?;
     let original = active_account_email(&app)
@@ -18487,7 +18926,7 @@ async fn process_catalog(
     }
     require_auth(app)?;
     ensure_not_cancelled(&state, job_id)?;
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "загрузки приложения").await;
     ensure_active_ipatool_session(app).await?;
     let guard = begin_temporary_region(app, job_id, input, 1.0).await?;
     let operation = async {
@@ -18524,7 +18963,7 @@ async fn process_catalog_export(
     let state = app.state::<AppState>();
     require_auth(app)?;
     ensure_not_cancelled(&state, job_id)?;
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "экспорта IPA").await;
     ensure_active_ipatool_session(app).await?;
     // A file download needs the same storefront as an install: an app that is
     // not sold where the account lives cannot be acquired without borrowing one.
@@ -20488,7 +20927,7 @@ async fn background_auto_purchase_store_item(
         .to_string();
 
     let state = app.state::<AppState>();
-    let _guard = state.ipatool_lock.lock().await;
+    let _guard = lock_ipatool(&state.ipatool_lock, "автопокупки").await;
     ensure_active_ipatool_session(app).await?;
 
     let input = CatalogInstallInput {
@@ -25188,6 +25627,7 @@ fn main() {
             get_store_region,
             change_store_region,
             login_apple,
+            cancel_apple_login,
             logout_apple,
             switch_apple_account,
             remove_apple_account,

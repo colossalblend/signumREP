@@ -1,11 +1,12 @@
 import { LoaderCircle, X } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 
 export type LoginKind = "credentials" | "code" | "resend";
 
 /**
- * Что, скорее всего, происходит сейчас. Бэкенд не сообщает этапы входа, поэтому
- * ориентируемся по времени: подключение и проверка пароля обычно укладываются
+ * Что, скорее всего, происходит сейчас. Бэкенд сообщает только ожидание
+ * занятого ipatool (событие login-progress), остальное — по времени: подключение и проверка пароля обычно укладываются
  * в несколько секунд, а дальше Apple чаще всего ждёт подтверждения на iPhone.
  */
 function stageText(kind: LoginKind, seconds: number): string {
@@ -40,9 +41,20 @@ export default function LoginProgress({
   onCancel?: () => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
+  // Вход ждёт замок, занятый другой операцией: бэкенд называет её
+  // («Ждём завершения загрузки приложения…»), null — ожидание кончилось.
+  const [waiting, setWaiting] = useState<string | null>(null);
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
+  }, []);
+  useEffect(() => {
+    const unlisten = listen<{ waiting: string | null }>("login-progress", ({ payload }) => {
+      setWaiting(payload?.waiting ?? null);
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
   }, []);
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
   const slow = kind === "credentials" && seconds >= 25;
@@ -56,7 +68,7 @@ export default function LoginProgress({
       }`}
     >
       <LoaderCircle size={16} className="shrink-0 animate-spin text-brand-400" />
-      <span className="min-w-0 flex-1">{stageText(kind, seconds)}</span>
+      <span className="min-w-0 flex-1">{waiting ?? stageText(kind, seconds)}</span>
       <span className="shrink-0 tabular-nums text-slate-500" aria-label={`Прошло ${seconds} с`}>
         {formatElapsed(seconds)}
       </span>

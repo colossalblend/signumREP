@@ -794,7 +794,9 @@ export default function Account() {
       return;
     }
 
-    await load();
+    // Список аккаунтов обновляем в фоне: форма закрывается сразу после
+    // ответа Apple, а не после проверки сессий всех аккаунтов.
+    void load();
     setHistoryPasswordSaved(true);
 
                                                                                  
@@ -873,11 +875,12 @@ export default function Account() {
     }
   }
 
-  /** Перестать ждать ответ Apple. Отдельной команды отмены у бэкенда нет,
-   *  поэтому запрос доживает в фоне, а его результат здесь игнорируется. */
+  /** Перестать ждать ответ Apple. Бэкенд убивает движок входа и снимает
+   *  ожидание замка; опоздавший ответ здесь всё равно игнорируется. */
   function cancelLogin(notify = true) {
     logUi("отменил ожидание входа");
     ++loginRequestRef.current;
+    void command("cancel_apple_login").catch(() => undefined);
     setBusy(false);
     setLoginWait(null);
     if (notify) {
