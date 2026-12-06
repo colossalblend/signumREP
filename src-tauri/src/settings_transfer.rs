@@ -38,7 +38,6 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
-use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -54,22 +53,15 @@ use crate::{AppCache, AppSettings, AppState, JobStatus};
 
 const MAGIC: &[u8; 7] = b"SIGNUM\x01";
 const FORMAT_VERSION: u8 = 1;
-const KDF_ARGON2ID: u8 = 1;
-const CIPHER_AES256_GCM: u8 = 1;
-const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
-const TAG_LEN: usize = 16;
+const TAG_LEN: usize = transfer_crypto::TAG_LEN;
 
-/// Параметры Argon2id по умолчанию: 64 МиБ, 3 прохода, 1 поток.
-pub const DEFAULT_M_COST_KIB: u32 = 64 * 1024;
-pub const DEFAULT_T_COST: u32 = 3;
-pub const DEFAULT_P_COST: u32 = 1;
+// Argon2id, заголовок и его разбор — общие с `.signumapp` (transfer_crypto).
+pub use crate::transfer_crypto::{
+    KdfParams,
+};
+use crate::transfer_crypto::{self, HeaderError, ParsedHeader};
 
-/// Чужой файл не должен заставить нас выделить гигабайты памяти или крутить
-/// KDF минутами.
-const MAX_M_COST_KIB: u32 = 1024 * 1024;
-const MAX_T_COST: u32 = 16;
-const MAX_P_COST: u32 = 8;
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_PLAIN_BYTES: u64 = 1024 * 1024 * 1024;
 /// Один файл из `~/.ipatool` или папки аккаунтов; больше — не сессия.
@@ -78,132 +70,36 @@ const MAX_EXPORTED_FILE: u64 = 32 * 1024 * 1024;
 pub const MIN_PASSWORD_CHARS: usize = 8;
 const WRONG_PASSWORD: &str = "Неверный пароль или файл повреждён";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KdfParams {
-    pub m_cost_kib: u32,
-    pub t_cost: u32,
-    pub p_cost: u32,
-}
-
-impl Default for KdfParams {
-    fn default() -> Self {
-        Self {
-            m_cost_kib: DEFAULT_M_COST_KIB,
-            t_cost: DEFAULT_T_COST,
-            p_cost: DEFAULT_P_COST,
-        }
-    }
-}
-
 fn header_len() -> usize {
-    MAGIC.len() + 1 + 1 + 4 * 3 + 1 + 1 + SALT_LEN + 1 + NONCE_LEN
+    transfer_crypto::header_len(MAGIC.len(), NONCE_LEN)
 }
 
-fn build_header(params: KdfParams, salt: &[u8; SALT_LEN], nonce: &[u8; NONCE_LEN]) -> Vec<u8> {
-    let mut header = Vec::with_capacity(header_len());
-    header.extend_from_slice(MAGIC);
-    header.push(FORMAT_VERSION);
-    header.push(KDF_ARGON2ID);
-    header.extend_from_slice(&params.m_cost_kib.to_le_bytes());
-    header.extend_from_slice(&params.t_cost.to_le_bytes());
-    header.extend_from_slice(&params.p_cost.to_le_bytes());
-    header.push(CIPHER_AES256_GCM);
-    header.push(SALT_LEN as u8);
-    header.extend_from_slice(salt);
-    header.push(NONCE_LEN as u8);
-    header.extend_from_slice(nonce);
-    header
-}
-
-struct ParsedHeader<'a> {
-    header: &'a [u8],
-    params: KdfParams,
-    salt: &'a [u8],
-    nonce: &'a [u8],
-    ciphertext: &'a [u8],
-}
-
-fn read_u32(raw: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]])
+fn build_header(params: KdfParams, salt: &[u8; transfer_crypto::SALT_LEN], nonce: &[u8; NONCE_LEN]) -> Vec<u8> {
+    transfer_crypto::build_header(MAGIC, FORMAT_VERSION, params, salt, nonce)
 }
 
 fn parse_header(blob: &[u8]) -> Result<ParsedHeader<'_>, String> {
-    if blob.len() < MAGIC.len() || &blob[..MAGIC.len()] != MAGIC {
-        return Err("Это не файл настроек Signum.".into());
-    }
-    if blob.len() < header_len() + TAG_LEN {
+    if blob.len() >= MAGIC.len() && &blob[..MAGIC.len()] == MAGIC && blob.len() < header_len() + TAG_LEN {
         return Err(WRONG_PASSWORD.into());
     }
-    let mut at = MAGIC.len();
-    let version = blob[at];
-    at += 1;
-    if version != FORMAT_VERSION {
-        return Err(if version > FORMAT_VERSION {
-            "Файл создан более новой версией Signum. Обновите приложение.".into()
-        } else {
-            "Неизвестная версия файла настроек Signum.".into()
-        });
-    }
-    if blob[at] != KDF_ARGON2ID {
-        return Err("Файл настроек Signum зашифрован неизвестным способом.".into());
-    }
-    at += 1;
-    let params = KdfParams {
-        m_cost_kib: read_u32(blob, at),
-        t_cost: read_u32(blob, at + 4),
-        p_cost: read_u32(blob, at + 8),
-    };
-    at += 12;
-    if params.m_cost_kib > MAX_M_COST_KIB
-        || params.t_cost == 0
-        || params.t_cost > MAX_T_COST
-        || params.p_cost == 0
-        || params.p_cost > MAX_P_COST
-    {
-        return Err(WRONG_PASSWORD.into());
-    }
-    if blob[at] != CIPHER_AES256_GCM {
-        return Err("Файл настроек Signum зашифрован неизвестным способом.".into());
-    }
-    at += 1;
-    if blob[at] as usize != SALT_LEN {
-        return Err(WRONG_PASSWORD.into());
-    }
-    at += 1;
-    let salt = &blob[at..at + SALT_LEN];
-    at += SALT_LEN;
-    if blob[at] as usize != NONCE_LEN {
-        return Err(WRONG_PASSWORD.into());
-    }
-    at += 1;
-    let nonce = &blob[at..at + NONCE_LEN];
-    at += NONCE_LEN;
-    Ok(ParsedHeader {
-        header: &blob[..at],
-        params,
-        salt,
-        nonce,
-        ciphertext: &blob[at..],
+    transfer_crypto::parse_header(blob, MAGIC, FORMAT_VERSION, NONCE_LEN).map_err(|e| match e {
+        HeaderError::Foreign => "Это не файл настроек Signum.".to_string(),
+        HeaderError::NewerVersion => "Файл создан более новой версией Signum. Обновите приложение.".to_string(),
+        HeaderError::UnknownVersion => "Неизвестная версия файла настроек Signum.".to_string(),
+        HeaderError::UnknownAlgorithm => "Файл настроек Signum зашифрован неизвестным способом.".to_string(),
+        HeaderError::Corrupt => WRONG_PASSWORD.to_string(),
     })
 }
 
 fn derive_key(password: &str, salt: &[u8], params: KdfParams) -> Result<Zeroizing<[u8; 32]>, String> {
-    let argon_params = Params::new(params.m_cost_kib, params.t_cost, params.p_cost, Some(32))
-        .map_err(|_| WRONG_PASSWORD.to_string())?;
-    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params);
-    let mut key = Zeroizing::new([0u8; 32]);
-    argon
-        .hash_password_into(password.as_bytes(), salt, &mut key[..])
-        .map_err(|e| format!("Не удалось получить ключ из пароля: {e}"))?;
-    Ok(key)
+    transfer_crypto::derive_key(password, salt, params, WRONG_PASSWORD)
 }
 
 /// Сжать и зашифровать открытый текст. `params` — параметры Argon2id
 /// (в приложении всегда `KdfParams::default()`, в тестах облегчённые).
 pub fn seal(plain: &[u8], password: &str, params: KdfParams) -> Result<Vec<u8>, String> {
-    let mut salt = [0u8; SALT_LEN];
+    let salt = transfer_crypto::random_salt();
     let mut nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut salt);
     OsRng.fill_bytes(&mut nonce);
     let header = build_header(params, &salt, &nonce);
 
@@ -247,7 +143,7 @@ pub fn open(blob: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>, String> {
             .decrypt(
                 Nonce::from_slice(parsed.nonce),
                 Payload {
-                    msg: parsed.ciphertext,
+                    msg: parsed.body,
                     aad: parsed.header,
                 },
             )
