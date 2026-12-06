@@ -982,6 +982,11 @@ struct ProcessProgress {
     to: f64,
     last_raw: Arc<StdMutex<f64>>,
     known_total_bytes: Arc<StdMutex<Option<u64>>>,
+    /// Когда процесс в последний раз подал признак жизни: строка в выводе или
+    /// рост скачиваемого файла.
+    last_activity: Arc<StdMutex<Instant>>,
+    /// Таймаут процесса считается от последней активности, а не от запуска.
+    idle_timeout: bool,
 }
 
 impl ProcessProgress {
@@ -994,7 +999,30 @@ impl ProcessProgress {
             to,
             last_raw: Arc::new(StdMutex::new(0.0)),
             known_total_bytes: Arc::new(StdMutex::new(None)),
+            last_activity: Arc::new(StdMutex::new(Instant::now())),
+            idle_timeout: false,
         }
+    }
+
+    /// Таймаут процесса — по бездействию. IPA_Downloader вообще не ограничивает
+    /// загрузку по времени; абсолютные 15 минут убивали здоровый движок на
+    /// большом IPA и медленной сети прямо посреди скачивания.
+    fn with_idle_timeout(mut self) -> Self {
+        self.idle_timeout = true;
+        self
+    }
+
+    fn touch(&self) {
+        if let Ok(mut at) = self.last_activity.lock() {
+            *at = Instant::now();
+        }
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.last_activity
+            .lock()
+            .map(|at| at.elapsed())
+            .unwrap_or_default()
     }
 
     fn seed_raw(&self, raw: f64) {
@@ -15885,6 +15913,7 @@ async fn watch_ipa_download(
                 peak = scanned;
             } else if scanned > peak {
                 peak = scanned;
+                progress.touch();
             }
         }
         let known_total = *progress.known_total_bytes.lock().unwrap();
@@ -15930,6 +15959,9 @@ async fn consume_stream<R: AsyncRead + Unpin>(
         };
         if read == 0 {
             break;
+        }
+        if let Some(sink) = &progress {
+            sink.touch();
         }
         pending.extend_from_slice(&chunk[..read]);
         while let Some(index) = pending.iter().position(|b| *b == b'\n' || *b == b'\r') {
@@ -16278,6 +16310,34 @@ mod child_proxy_tests {
     }
 }
 
+/// Пора ли снимать процесс. `idle` задан — таймаут по бездействию: процесс,
+/// который пишет вывод или растит файл, не трогаем сколько бы он ни шёл.
+fn process_deadline_passed(elapsed: Duration, idle: Option<Duration>, limit: Duration) -> bool {
+    match idle {
+        Some(idle) => idle >= limit,
+        None => elapsed >= limit,
+    }
+}
+
+#[cfg(test)]
+mod process_deadline_tests {
+    use super::*;
+
+    #[test]
+    fn idle_mode_ignores_total_runtime() {
+        let limit = Duration::from_secs(600);
+        assert!(!process_deadline_passed(Duration::from_secs(7200), Some(Duration::from_secs(5)), limit));
+        assert!(process_deadline_passed(Duration::from_secs(7200), Some(Duration::from_secs(600)), limit));
+    }
+
+    #[test]
+    fn absolute_mode_counts_from_start() {
+        let limit = Duration::from_secs(30);
+        assert!(!process_deadline_passed(Duration::from_secs(29), None, limit));
+        assert!(process_deadline_passed(Duration::from_secs(30), None, limit));
+    }
+}
+
 async fn run_process_inner(
     program: &str,
     args: &[String],
@@ -16405,7 +16465,13 @@ async fn run_process_inner(
                 return Ok(output.lock().unwrap().join("\n"));
             }
         }
-        if started.elapsed() >= duration && install_complete_since.is_none() {
+        let idle_since = progress
+            .as_ref()
+            .filter(|progress| progress.idle_timeout)
+            .map(|progress| progress.idle_for());
+        if process_deadline_passed(started.elapsed(), idle_since, duration)
+            && install_complete_since.is_none()
+        {
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             let text = output.lock().unwrap().join("\n");
@@ -16420,8 +16486,10 @@ async fn run_process_inner(
             };
             let excerpt = technical_excerpt(&timeout_text, 1600);
             ipatool_debug_log(&format!(
-                "timeout program={program_name} secs={} excerpt={excerpt}",
-                duration.as_secs()
+                "timeout program={program_name} secs={} idle={} elapsed_s={} excerpt={excerpt}",
+                duration.as_secs(),
+                idle_since.is_some(),
+                started.elapsed().as_secs()
             ));
             return Err(with_technical_detail(
                 &format!(
@@ -17714,6 +17782,9 @@ fn replace_download_output_arg(args: &[String], output: &Path) -> Vec<String> {
     out
 }
 
+/// Сколько секунд загрузка может стоять без вывода и без роста файла.
+const IPATOOL_DOWNLOAD_IDLE_SECS: u64 = 600;
+
 /// Один запуск `ipatool download` с прогрессом по росту файла в `watch_dirs`.
 #[allow(clippy::too_many_arguments)]
 async fn run_ipatool_download_attempt(
@@ -17748,8 +17819,16 @@ async fn run_ipatool_download_attempt(
                 .await;
         })
     };
-    let result =
-        run_process_raw_error(ipatool, args, Duration::from_secs(900), Some(progress)).await;
+    // Не абсолютный лимит, а бездействие: ни строки вывода, ни роста файла
+    // за IPATOOL_DOWNLOAD_IDLE_SECS. Большой IPA на медленной сети качается
+    // часами — IPA_Downloader не ограничивает движок по времени вовсе.
+    let result = run_process_raw_error(
+        ipatool,
+        args,
+        Duration::from_secs(IPATOOL_DOWNLOAD_IDLE_SECS),
+        Some(progress.with_idle_timeout()),
+    )
+    .await;
     stop.store(true, Ordering::Relaxed);
     let _ = watch.await;
     result
