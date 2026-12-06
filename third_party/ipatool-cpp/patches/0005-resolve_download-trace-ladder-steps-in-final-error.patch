@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Signum <signum@localhost>
+Date: Sun, 6 Dec 2026 10:16:45 +0000
+Subject: [PATCH] resolve_download: say which ladder steps ran in the final
+ error
+
+---
+ appstore.cpp | 41 +++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 37 insertions(+), 4 deletions(-)
+
+diff --git a/appstore.cpp b/appstore.cpp
+index d7dc787..408c848 100644
+--- a/appstore.cpp
++++ b/appstore.cpp
+@@ -2597,8 +2597,31 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+     // [Signum] A later step said "no license for this account". Deferred to the
+     // final mapping so every step gets its chance before we conclude.
+     bool        licenseRequired  = false;
++    // [Signum] One line per ladder step ("volumeStore: HTTP 200, songList empty"),
++    // appended to the generic final errors so "empty songList" says which steps
++    // actually ran and what each answered, instead of hiding a skipped step.
++    std::vector<std::string> trace;
++    auto describe = [&](const char* step, int status, const PlistDict& d) {
++        std::string t = std::string(step) + ": HTTP " + std::to_string(status);
++        std::string ft = failure_of(d);
++        auto sl = dict_arr(d, "songList");
++        if (!ft.empty())          t += ", failure " + ft;
++        if (sl.empty())           t += ", songList empty";
++        else if (needSinfs && !has_sinfs(sl)) t += ", no sinf";
++        trace.push_back(t);
++    };
++    auto traced = [&](const std::string& msg) {
++        if (trace.empty()) return msg;
++        std::string t;
++        for (const auto& s : trace) t += (t.empty() ? "" : "; ") + s;
++        return msg + " [tried: " + t + "]";
++    };
+ 
+     // ── 1) volumeStoreDownloadProduct (bag, kbsync) ─────────────────────────
++    if (volumeStoreDownloadEndpoint.empty())
++        trace.push_back("volumeStore: skipped (no bag endpoint)");
++    else if (kbsyncB64.empty())
++        trace.push_back("volumeStore: skipped (kbsync generation failed)");
+     if (!volumeStoreDownloadEndpoint.empty() && !kbsyncB64.empty()) {
+         std::string kb = kbsyncB64;               // may be swapped for a fresh blob below
+         int st = 0;
+@@ -2635,6 +2658,7 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+             }
+         }
+ 
++        describe("volumeStore", st, vsData);
+         vsFailure = failure_of(vsData);
+ 
+         // 2042 AuthTokenResumeFreeBuy → one retry with hasBeenAuthedForBuy
+@@ -2651,6 +2675,7 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+                                                        kb, externalVersionID,
+                                                        /*authed=*/true, st2);
+                 if (served(vsData)) return vsData;
++                describe("volumeStore(authed)", st2, vsData);
+                 vsFailure = failure_of(vsData);
+             }
+         }
+@@ -2683,6 +2708,7 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+         PlistDict rd = redownload_product(acc, app, guid, redownloadEndpoint,
+                                           pin, "redownloadProduct", rdStatus);
+         if (served(rd)) return rd;
++        describe("redownload", rdStatus, rd);
+ 
+         rdUnavailable = (rdStatus != 500 && is_redownload_unavailable(rd));
+         if (!dict_str(rd, "customerMessage").empty())
+@@ -2705,6 +2731,7 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+             try {
+                 PlistDict up = update_product(acc, app, guid, pin);
+                 if (served(up)) return up;
++                describe("updateProduct", 200, up);
+                 if (!dict_str(up, "customerMessage").empty())
+                     customerMessage = dict_str(up, "customerMessage");
+                 // updateProduct returned a structured failure without items.
+@@ -2718,10 +2745,16 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+                 // item is unavailable for this account, that is a missing license.
+                 if (rdUnavailable) licenseRequired = true;
+                 if (customerMessage.empty()) customerMessage = e.what();
++                trace.push_back(std::string("updateProduct: ") + e.what());
+             }
+-        } else if (rdUnavailable) {
+-            licenseRequired = true;
++        } else {
++            if (rdUnavailable) licenseRequired = true;
++            if (wantUpdate)
++                trace.push_back(pin.empty() ? "updateProduct: skipped (no version id to pin)"
++                                            : "updateProduct: skipped (no bag endpoint)");
+         }
++    } else {
++        trace.push_back("redownload: skipped (no bag endpoint)");
+     }
+ 
+     // ── Nothing served: map to the exception the caller expects ─────────────
+@@ -2736,7 +2769,7 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+     if (dict_str(vsData, "jingleDocType") == "purchaseSuccess")
+         throw IpaError("app is not available for download in your region/storefront"
+                        " (license was granted but download was blocked)");
+-    if (!vsFailure.empty())                     throw IpaError("received error: " + vsFailure);
++    if (!vsFailure.empty())                     throw IpaError(traced("received error: " + vsFailure));
+     // [Signum] No endpoint was even tried: the bag request failed (network,
+     // proxy, or HTTPS inspection rejected by the Apple CA pin). Say so instead of
+     // blaming an "empty songList" that was never requested.
+@@ -2744,7 +2777,7 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+         throw IpaError("App Store bag unavailable: no download endpoints to try "
+                        "(check network/proxy; if HTTPS is inspected by an antivirus, "
+                        "retry with IPATOOL_NO_PIN=1)");
+-    throw IpaError("invalid response: empty songList");
++    throw IpaError(traced("invalid response: empty songList"));
+ }
+ 
+ // ── redownloadProduct (bag) — re-acquire from the account's purchase history.

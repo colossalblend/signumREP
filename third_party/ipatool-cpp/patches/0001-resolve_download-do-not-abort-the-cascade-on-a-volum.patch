@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Signum <signum@localhost>
+Date: Sun, 6 Dec 2026 10:12:04 +0000
+Subject: [PATCH 1/3] resolve_download: do not abort the cascade on a
+ volumeStore session failure
+
+---
+ appstore.cpp | 40 ++++++++++++++++++++++++++++++----------
+ 1 file changed, 30 insertions(+), 10 deletions(-)
+
+diff --git a/appstore.cpp b/appstore.cpp
+index 6b3f6c8..b9c6b10 100644
+--- a/appstore.cpp
++++ b/appstore.cpp
+@@ -2589,6 +2589,14 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+     PlistDict   vsData;          // step-1 response, kept for final error mapping
+     std::string vsFailure;
+     std::string customerMessage; // best-effort message for the final error
++    // [Signum] Step-1 session failure (token / sign-in / device verification),
++    // remembered instead of thrown so steps 2–3 still run. Delisted apps are
++    // often refused by volumeStore with 2042 while redownload/updateProduct
++    // still serve them; throwing here sent the user to re-login for nothing.
++    bool        vsSessionFailure = false;
++    // [Signum] A later step said "no license for this account". Deferred to the
++    // final mapping so every step gets its chance before we conclude.
++    bool        licenseRequired  = false;
+ 
+     // ── 1) volumeStoreDownloadProduct (bag, kbsync) ─────────────────────────
+     if (!volumeStoreDownloadEndpoint.empty() && !kbsyncB64.empty()) {
+@@ -2646,16 +2654,22 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+                 vsFailure = failure_of(vsData);
+             }
+         }
+-        // A token / sign-in / device-verification failure is a session issue, not a
+-        // missing license: surface it so the caller re-logs-in.
++        // A token / sign-in / device-verification failure looks like a session
++        // issue, not a missing license. [Signum] Do NOT throw yet: remember it and
++        // let redownload/updateProduct try. It is surfaced (so the caller re-logs-in)
++        // only if nothing below serves and no step gives a more specific answer.
+         if (vsFailure == FAILURE_PASSWORD_TOKEN_EXPIRED ||
+             vsFailure == FAILURE_SIGN_IN_REQUIRED       ||
+-            vsFailure == FAILURE_DEVICE_VERIFICATION)
+-            throw PasswordTokenExpired();
+-        if (dict_str(vsData, "customerMessage") == CUSTOMER_MSG_SIGN_IN)
+-            throw PasswordTokenExpired();
+-        if (!dict_str(vsData, "customerMessage").empty())
++            vsFailure == FAILURE_DEVICE_VERIFICATION    ||
++            dict_str(vsData, "customerMessage") == CUSTOMER_MSG_SIGN_IN) {
++            vsSessionFailure = true;
++            if (m_debug)
++                fprintf(stderr, "[DEBUG] volumeStoreDownload session failure (%s) - "
++                                "continuing with redownload/updateProduct\n",
++                        vsFailure.empty() ? "sign-in message" : vsFailure.c_str());
++        } else if (!dict_str(vsData, "customerMessage").empty()) {
+             customerMessage = dict_str(vsData, "customerMessage");
++        }
+     }
+ 
+     // Version pin, shared by redownload and updateProduct (empty = unpinned).
+@@ -2694,7 +2708,7 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+                 if (!dict_str(up, "customerMessage").empty())
+                     customerMessage = dict_str(up, "customerMessage");
+                 // updateProduct returned a structured failure without items.
+-                if (rdUnavailable) throw LicenseRequired();
++                if (rdUnavailable) licenseRequired = true;
+             } catch (const PasswordTokenExpired&) {
+                 throw;                       // session issue — must re-login
+             } catch (const LicenseRequired&) {
+@@ -2702,15 +2716,21 @@ PlistDict AppStore::resolve_download(const Account& acc, const App& app,
+             } catch (const IpaError& e) {
+                 // updateProduct refused/errored. If redownload had already said the
+                 // item is unavailable for this account, that is a missing license.
+-                if (rdUnavailable) throw LicenseRequired();
++                if (rdUnavailable) licenseRequired = true;
+                 if (customerMessage.empty()) customerMessage = e.what();
+             }
+         } else if (rdUnavailable) {
+-            throw LicenseRequired();
++            licenseRequired = true;
+         }
+     }
+ 
+     // ── Nothing served: map to the exception the caller expects ─────────────
++    // [Signum] Most specific reason wins. redownloadProduct ran with the same
++    // token and answered "not available for this account" instead of 401 /
++    // token-expired, so the session is fine and the license is what is missing:
++    // that beats a step-1 sign-in refusal (and lets --purchase acquire it).
++    if (licenseRequired)                        throw LicenseRequired();
++    if (vsSessionFailure)                       throw PasswordTokenExpired();
+     if (vsFailure == FAILURE_LICENSE_NOT_FOUND) throw LicenseRequired();
+     if (!customerMessage.empty())               throw IpaError(customerMessage);
+     if (dict_str(vsData, "jingleDocType") == "purchaseSuccess")
