@@ -1434,8 +1434,7 @@ fn prepare_app_dir_with_options(
         let file = fs::File::open(ipa_path).map_err(|e| e.to_string())?;
         let mut archive =
             ZipArchive::new(file).map_err(|e| format!("Не удалось прочитать IPA: {e}"))?;
-        archive
-            .extract(&root)
+        extract_ipa_safely(&mut archive, &root)
             .map_err(|e| format!("Не удалось распаковать IPA: {e}"))?;
     }
 
@@ -1609,6 +1608,135 @@ fn rebase_one_plist(path: &Path, old: &str, new: &str) -> Result<(), String> {
             .map_err(|e| format!("Не удалось записать {}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// Цель символьной ссылки из IPA, если она остаётся внутри распакованной папки.
+///
+/// `link_rel` — путь самой ссылки относительно корня распаковки, `target` —
+/// то, на что она указывает. Абсолютные цели и выход выше корня через `..`
+/// отвергаются: чужой IPA не должен писать и читать за пределами своей папки.
+fn symlink_target_inside_root(link_rel: &Path, target: &str) -> bool {
+    use std::path::Component;
+    let target_path = Path::new(target);
+    if target.is_empty() || target_path.is_absolute() || target.contains('\0') {
+        return false;
+    }
+    let mut depth: usize = 0;
+    let base = link_rel.parent().unwrap_or_else(|| Path::new(""));
+    for component in base.components().chain(target_path.components()) {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
+/// Распаковка IPA без `ZipArchive::extract`.
+///
+/// В zip 8.x у `extract` известные уязвимости (RUSTSEC, исправлены только в
+/// 9.x): символьная ссылка из архива может указывать за пределы папки, а
+/// файлы сохраняют SUID/SGID-биты. IPA приходит от человека или из сети, так
+/// что распаковываем сами: путь каждого элемента обязан лежать внутри корня,
+/// ссылки — только на соседей внутри корня, права — без особых битов.
+fn extract_ipa_safely<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    root: &Path,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    let mut modes: Vec<(PathBuf, u32)> = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else {
+            return Err(format!("недопустимый путь в архиве: {}", entry.name()));
+        };
+        let out = root.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        // Папка-родитель не должна оказаться ссылкой, уводящей из корня.
+        if let (Ok(real_root), Some(parent)) = (fs::canonicalize(root), out.parent()) {
+            if let Ok(real_parent) = fs::canonicalize(parent) {
+                if !real_parent.starts_with(&real_root) {
+                    return Err(format!(
+                        "путь в архиве выходит за пределы папки: {}",
+                        entry.name()
+                    ));
+                }
+            }
+        }
+        if entry.is_symlink() {
+            let mut target = String::new();
+            entry
+                .read_to_string(&mut target)
+                .map_err(|e| e.to_string())?;
+            if !symlink_target_inside_root(&rel, &target) {
+                return Err(format!(
+                    "ссылка в архиве указывает за пределы папки: {}",
+                    entry.name()
+                ));
+            }
+            let _ = fs::remove_file(&out);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &out).map_err(|e| e.to_string())?;
+            // На Windows создание ссылок требует прав; в iOS-приложениях они
+            // встречаются редко, поэтому, как и раньше при отказе, пропускаем.
+            #[cfg(windows)]
+            {
+                let _ = std::os::windows::fs::symlink_file(&target, &out);
+            }
+            continue;
+        }
+        let mut file = fs::File::create(&out).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut file).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            modes.push((out, mode & 0o777));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, mode) in modes {
+            // Владелец всегда может читать и писать: иначе подпись не
+            // перезапишет файл.
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o600));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod extract_ipa_safely_tests {
+    use super::symlink_target_inside_root;
+    use std::path::Path;
+
+    #[test]
+    fn symlink_inside_bundle_is_allowed() {
+        let link = Path::new("Payload/App.app/Frameworks/A.framework/A");
+        assert!(symlink_target_inside_root(link, "Versions/Current/A"));
+        assert!(symlink_target_inside_root(link, "../B.framework/B"));
+    }
+
+    #[test]
+    fn symlink_escaping_root_is_rejected() {
+        let link = Path::new("Payload/App.app/evil");
+        assert!(!symlink_target_inside_root(link, "../../../etc/passwd"));
+        assert!(!symlink_target_inside_root(link, "/etc/passwd"));
+        assert!(!symlink_target_inside_root(link, ""));
+        assert!(!symlink_target_inside_root(Path::new("top"), ".."));
+    }
 }
 
 fn find_app_bundle(payload: &Path) -> Result<PathBuf, String> {

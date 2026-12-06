@@ -2642,10 +2642,10 @@ mod min_ios_tests {
         store_version_label(adam, &min_ios_key(ext), "15.0");
         let updates = Mutex::new(Vec::new());
         let result = version_min_ios_batch(None, "", adam, &[ext.into()], |id, value| {
-            updates.lock().unwrap().push((id.to_string(), value.to_string()));
+            updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((id.to_string(), value.to_string()));
         }).await;
         assert_eq!(result.get(ext).map(String::as_str), Some("15.0"));
-        assert_eq!(*updates.lock().unwrap(), vec![(ext.into(), "15.0".into())]);
+        assert_eq!(*updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner), vec![(ext.into(), "15.0".into())]);
     }
 
     #[test]
