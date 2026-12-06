@@ -141,6 +141,20 @@ pub struct SignAndInstallInput {
     pub custom_cert_password: Option<String>,
     #[serde(default)]
     pub options: SignOptions,
+    /// Это переподпись уже установленного приложения (bundle id записи в
+    /// списке подписанных) — итог попадёт в её статус автопереподписи.
+    #[serde(default)]
+    pub renewal_of: Option<String>,
+    /// Задачу поставил планировщик, человека рядом может не быть: код 2FA не
+    /// ждём, а сразу просим подтвердить Apple ID уведомлением.
+    #[serde(default)]
+    pub unattended: bool,
+    /// Подписать этим Apple ID (тем же, что в прошлый раз), а не активным.
+    #[serde(default)]
+    pub apple_id: Option<String>,
+    /// usb | wifi — как ставить на iPhone из `udid` (только для переподписи).
+    #[serde(default)]
+    pub install_link: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -451,9 +465,17 @@ fn delete_custom_cert_password(name: &str) {
 async fn wait_for_signing_2fa_code(
     app: &tauri::AppHandle,
     params: &isideload::auth::apple_account::TwoFactorCallbackParams,
+    unattended: Option<&std::sync::atomic::AtomicBool>,
 ) -> isideload::auth::apple_account::TwoFactorCallbackResponse {
     use isideload::auth::apple_account::TwoFactorCallbackResponse;
     use tauri::{Emitter, Manager};
+
+    // Фоновая переподпись: ввести код некому. Не ждём пять минут и не
+    // повторяем — отмечаем, что нужен человек, и прерываем вход.
+    if let Some(flag) = unattended {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        return TwoFactorCallbackResponse::Abort;
+    }
 
     let first_number = params
         .selected_number_id
@@ -561,6 +583,9 @@ fn map_sign_app_err(err: impl std::fmt::Display) -> String {
     }
     map_isideload_err(s)
 }
+
+/// Фоновая переподпись упёрлась в код 2FA: без человека дальше нельзя.
+pub const NEEDS_2FA_TEXT: &str = "SIGN_IPA_NEEDS_2FA: Apple просит подтвердить Apple ID кодом. Откройте Signum и нажмите «Переподписать сейчас» — код придёт на iPhone.";
 
 const APP_ID_LIMIT_TEXT: &str = "SIGN_IPA_APP_ID_LIMIT: На этом Apple ID кончился лимит App ID — бесплатный аккаунт даёт 10 штук на 7 дней, и каждое расширение внутри приложения занимает ещё один. Включите «Удалить плагины», подождите, пока старые App ID освободятся, или войдите другим Apple ID.";
 
@@ -718,6 +743,7 @@ pub async fn sign_ipa_for_device(
     _zsign_exe: &Path,
     cache_dir: &Path,
     output_ipa: &Path,
+    unattended: bool,
     mut progress: impl FnMut(f64, &str),
 ) -> Result<SignedIpaResult, String> {
     use isideload::{
@@ -768,6 +794,7 @@ pub async fn sign_ipa_for_device(
     // паролем и кодом 2FA. Пережидаем сами: отказ сервиса — единственное, что
     // повторяем, всё остальное (пароль, 2FA, лимиты) от повтора не исправится.
     const LOGIN_ATTEMPTS: u32 = 3;
+    let asked_for_2fa = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut account = None;
     let mut last_error = String::new();
     for attempt in 0..LOGIN_ATTEMPTS {
@@ -781,10 +808,15 @@ pub async fn sign_ipa_for_device(
             .set_storage(Box::new(FsStorage::new(anisette_store.clone())))
             .set_serial_number(crate::apple_store::v6_serial().unwrap_or_else(|| "SIGNUM-1".into()));
         let app_for_2fa = app.clone();
+        let asked_for_closure = asked_for_2fa.clone();
         let two_factor = move |params: TwoFactorCallbackParams| {
             let app = app_for_2fa.clone();
+            let asked = asked_for_closure.clone();
             async move {
-                Ok::<_, rootcause::Report>(wait_for_signing_2fa_code(&app, &params).await)
+                let unattended_flag = unattended.then_some(asked.as_ref());
+                Ok::<_, rootcause::Report>(
+                    wait_for_signing_2fa_code(&app, &params, unattended_flag).await,
+                )
             }
         };
         // danger_debug(true) отключал проверку TLS-сертификатов Apple: пароль
@@ -801,6 +833,9 @@ pub async fn sign_ipa_for_device(
                 break;
             }
             Err(error) => {
+                if asked_for_2fa.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(NEEDS_2FA_TEXT.into());
+                }
                 let mapped = map_isideload_err(error);
                 if !is_apple_outage(&mapped.to_ascii_lowercase()) {
                     return Err(mapped);
