@@ -362,13 +362,17 @@ function AppRow({ app, delay, lite, onOpen }: { app: CatalogApp; delay: number; 
       <AppIcon app={app} size={54} layoutId={lite ? undefined : `app-icon-${app.id}`} />
       <span className="app-row__body">
         <span className="app-row__title t-clamp-1">{app.title}</span>
-        <span className="app-row__dev t-clamp-1">{app.developer}</span>
+        <span className="app-row__dev t-clamp-1">
+          {app.developer} · {categoryLabel(app.category)}
+        </span>
         <span className="app-row__meta">
-          {app.best_rating !== null && <Rating value={app.best_rating} />}
-          <span className="app-row__sep" />
-          <span>{categoryLabel(app.category)}</span>
-          <span className="app-row__sep" />
-          <span>{countLabel(app.offers_count, "продавец", "продавца", "продавцов")}</span>
+          {app.best_rating !== null && (
+            <>
+              <Rating value={app.best_rating} />
+              <span className="app-row__sep" />
+            </>
+          )}
+          <span className="app-row__meta-text">{countLabel(app.offers_count, "продавец", "продавца", "продавцов")}</span>
         </span>
       </span>
       <span className="app-row__trail">
