@@ -54,6 +54,9 @@ function endTransitionLite(): void {
   }
 }
 
+// Позиция прокрутки каждого экрана — для возврата «Назад».
+const scrollMemory = new Map<string, number>();
+
 function Routes() {
   const { me } = useMe();
   const location = useLocation();
@@ -61,8 +64,15 @@ function Routes() {
   const element = useRoutes(routes, location);
   const direction = useDirection(location.pathname);
 
+  // Вглубь и между вкладками — к началу экрана; «Назад» — туда, где человек был (каталог
+  // из кэша рисуется сразу, так что место в длинном списке не теряется).
   useLayoutEffect(() => {
-    window.scrollTo(0, 0);
+    const path = location.pathname;
+    window.scrollTo(0, direction === "pop" ? (scrollMemory.get(path) ?? 0) : 0);
+    return () => {
+      scrollMemory.set(path, window.scrollY);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.pathname]);
 
   return (
