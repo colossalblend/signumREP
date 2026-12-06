@@ -18323,14 +18323,25 @@ fn cleanup_catalog_download(job_id: &str, ipa: &Path) {
 /// нескольких ГБ) навсегда оставался в `%TEMP%/signum-<job>`, а недокачанный
 /// файл — после обрыва. Папка своя для задачи, так что удаляем в ней всё, но
 /// только файлы и только на один уровень, без рекурсии.
-fn discard_catalog_download(job_id: &str) {
+///
+/// `keep_partial`: загрузка оборвалась по сети, а не отменена человеком —
+/// недокачанный `download.ipa.tmp` и его маркер `download.ipa.tmp.resume`
+/// остаются, чтобы «Повторить» (та же задача, та же папка) докачал файл
+/// движком с того же байта (патч ipatool-cpp 0006). Всё остальное убираем.
+fn discard_catalog_download(job_id: &str, keep_partial: bool) {
     let dirs = catalog_download_temp_dir(job_id)
         .ok()
         .into_iter()
         .chain(catalog_download_fallback_dir(job_id));
     for dir in dirs {
+        let keep = keep_partial
+            && fs::metadata(dir.join("download.ipa.tmp")).is_ok_and(|meta| meta.len() > 0);
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
+                let name = entry.file_name();
+                if keep && (name == "download.ipa.tmp" || name == "download.ipa.tmp.resume") {
+                    continue;
+                }
                 if entry.file_type().is_ok_and(|kind| kind.is_file()) {
                     let _ = fs::remove_file(entry.path());
                 }
@@ -18338,6 +18349,34 @@ fn discard_catalog_download(job_id: &str) {
         }
         let _ = fs::remove_dir(&dir);
     }
+}
+
+/// Задачи, чья загрузка оборвалась так, что недокачанный файл стоит сохранить.
+fn resumable_download_jobs() -> &'static StdMutex<HashSet<String>> {
+    static JOBS: OnceLock<StdMutex<HashSet<String>>> = OnceLock::new();
+    JOBS.get_or_init(|| StdMutex::new(HashSet::new()))
+}
+
+/// Забрать отметку «докачиваемо» (true — была). Отметка одноразовая.
+fn take_resumable_download(job_id: &str) -> bool {
+    resumable_download_jobs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(job_id)
+}
+
+/// Сбой загрузки, после которого `download.ipa.tmp` годен для докачки: обрыв,
+/// таймаут, исчерпанные повторы движка, отказ CDN по просроченной ссылке
+/// (следующий запуск получит новую ссылку на тот же файл). Не годен — запись
+/// на диск: там повтор в той же папке бесполезен, а файл занимает место.
+fn is_resumable_download_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    !is_ipa_write_error(error)
+        && (is_peer_transfer_error(error)
+            || is_transient_ipatool_timeout(error)
+            || lower.contains("download failed after retries")
+            || lower.contains("download failed: http")
+            || lower.contains("компонент не ответил вовремя"))
 }
 
 /// curl не смог записать полученные данные (CURLE_WRITE_ERROR) или на диске
@@ -18749,7 +18788,15 @@ async fn download_catalog_ipa_inner(
     )
     .await;
     if let Err(error) = &download_result {
-        if is_transient_ipatool_timeout(error) || is_peer_transfer_error(error) {
+        // Повтор докачивает download.ipa.tmp с того же байта (ipatool-cpp 0006),
+        // а при отказе CDN по ссылке берёт новую ссылку на тот же файл.
+        let engine_gave_up = {
+            let lower = error.to_ascii_lowercase();
+            lower.contains("download failed after retries") || lower.contains("download failed: http")
+        };
+        if is_transient_ipatool_timeout(error) || is_peer_transfer_error(error)
+            || (engine_gave_up && !is_ipa_write_error(error))
+        {
             let append_failed = error.to_ascii_lowercase().contains("minizip: failed to open output ipa for append");
             update_job(
                 app,
@@ -18795,7 +18842,7 @@ async fn download_catalog_ipa_inner(
                     None,
                 )
                 .await;
-                for leftover in ["download.ipa.tmp", "download.ipa"] {
+                for leftover in ["download.ipa.tmp", "download.ipa.tmp.resume", "download.ipa"] {
                     let _ = fs::remove_file(staging_dir.join(leftover));
                 }
                 let _ = fs::remove_dir(&staging_dir);
@@ -18861,6 +18908,14 @@ async fn download_catalog_ipa_inner(
         }
     }
     download_result.map_err(|error| {
+        // Отметка для discard_catalog_download: недокачанный файл оставить
+        // «Повторить», если задачу не отменили.
+        if is_resumable_download_error(&error) {
+            resumable_download_jobs()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(job_id.to_string());
+        }
         // `error` is the raw ipatool output (or an already-Russian message).
         if error == "Загрузка отменена" {
             return error;
@@ -19280,7 +19335,8 @@ async fn process_catalog(
     }
     .await;
     if operation.is_err() {
-        discard_catalog_download(job_id);
+        let resumable = take_resumable_download(job_id);
+        discard_catalog_download(job_id, resumable && !is_job_cancelled(&state, job_id));
     }
     let restore = finish_temporary_region(app, job_id, &guard, 97.0).await;
     clear_account_version_cache(&state);
@@ -19356,7 +19412,8 @@ async fn process_catalog_export(
     }
     .await;
     if operation.is_err() {
-        discard_catalog_download(job_id);
+        let resumable = take_resumable_download(job_id);
+        discard_catalog_download(job_id, resumable && !is_job_cancelled(&state, job_id));
     }
     let restore = finish_temporary_region(app, job_id, &region, 97.0).await;
     combine_region_outcome(operation, restore, "Файл сохранён")
@@ -20918,7 +20975,14 @@ async fn retry_failed_install_jobs(app: AppHandle) -> Result<Vec<String>, String
 async fn clear_finished_install_jobs(state: State<'_, AppState>) -> Result<usize, String> {
     let mut jobs = state.jobs.lock().await;
     let before = jobs.len();
-    jobs.retain(|_, job| matches!(job.status, JobStatus::Queued | JobStatus::Running));
+    jobs.retain(|id, job| {
+        let keep = matches!(job.status, JobStatus::Queued | JobStatus::Running);
+        if !keep && matches!(job.status, JobStatus::Failed) {
+            // «Повторить» больше не будет — недокачанный IPA не нужен.
+            discard_catalog_download(id, false);
+        }
+        keep
+    });
     Ok(before - jobs.len())
 }
 
@@ -24684,6 +24748,34 @@ mod tests {
         assert_eq!(super::largest_matching_download_size(&[dir.clone()], "app.store.123", Some("123")), Some(9));
         super::cleanup_catalog_download(&job_id, &ipa);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn interrupted_download_keeps_only_the_resumable_partial() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let dir = super::catalog_download_temp_dir(&job_id).unwrap();
+        let fill = |dir: &std::path::Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            for name in ["download.ipa.tmp", "download.ipa.tmp.resume", "download.ipa.pack", "download.ipa.tmp.dl-1-ab"] {
+                std::fs::write(dir.join(name), b"x").unwrap();
+            }
+        };
+        fill(&dir);
+        super::discard_catalog_download(&job_id, true);
+        assert!(dir.join("download.ipa.tmp").exists());
+        assert!(dir.join("download.ipa.tmp.resume").exists());
+        assert!(!dir.join("download.ipa.pack").exists());
+        assert!(!dir.join("download.ipa.tmp.dl-1-ab").exists());
+        super::discard_catalog_download(&job_id, false);
+        assert!(!dir.exists());
+
+        assert!(super::is_resumable_download_error("Download error: Download failed after retries: Couldn't connect to server"));
+        assert!(super::is_resumable_download_error("Download error: Download failed: HTTP 403"));
+        assert!(super::is_resumable_download_error("Failure when receiving data from the peer"));
+        assert!(!super::is_resumable_download_error(
+            "Download error: Download failed after retries: Failed writing received data to disk/application"
+        ));
+        assert!(!super::is_resumable_download_error("Загрузка отменена"));
     }
 
     #[test]
