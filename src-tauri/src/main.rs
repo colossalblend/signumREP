@@ -13197,9 +13197,10 @@ async fn login_catalog_with_fallback(
         if let Some(code) = two_factor_code {
             args.extend(["--auth-code".into(), code.to_string()]);
         }
-        // Движок v5 (cpp) идёт через ConPTY: первый запуск живёт на подсказке
+        // Движок v5 (cpp) идёт через псевдотерминал (ConPTY на Windows,
+        // openpty на macOS/Linux): первый запуск живёт на подсказке
         // «Enter 2FA code», код дописывается в ту же сессию. Второй парольный
-        // шаг Apple не получает. None — псевдотерминал недоступен (не Windows,
+        // шаг Apple не получает. None — псевдотерминал недоступен (не открылся,
         // не движок cpp, сессия не дожила) — классическая двухпроцессная схема.
         let mut login_result = match pty_login::catalog_login_pty(
             &tools.ipatool,
