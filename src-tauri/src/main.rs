@@ -5,6 +5,7 @@ mod apple_history;
 mod apple_http;
 mod apple_region;
 mod apple_signing;
+mod auto_resign;
 mod apple_store;
 mod app_transfer;
 mod app_data_backup;
@@ -23,6 +24,7 @@ mod signing_profile;
 mod store_search;
 mod system_proxy;
 mod uninstall;
+mod wifi_sync;
 
 use futures_util::{stream, StreamExt};
 use regex::Regex;
@@ -392,6 +394,23 @@ struct AppSettings {
     /// Акцентный цвет "#rrggbb"; пустая строка — фирменный цвет Signum.
     #[serde(default)]
     accent: String,
+    /// Запускать Signum при входе в систему (сразу в трей). Нужен, чтобы
+    /// автопереподпись работала без того, чтобы человек открывал окно.
+    /// Автозапуск включается и «работой в фоне» — это просто отдельный вход.
+    #[serde(default)]
+    launch_at_login: bool,
+}
+
+impl AppSettings {
+    /// Запускать ли Signum при входе в систему.
+    fn wants_autostart(&self) -> bool {
+        self.background_enabled || self.launch_at_login
+    }
+
+    /// Закрытие окна прячет Signum в трей, а не завершает: в фоне есть работа.
+    fn stays_in_tray(&self) -> bool {
+        self.background_enabled || self.launch_at_login || self.auto_resign_before_expiry
+    }
 }
 
 /// Последняя успешно определённая страна App Store для конкретного Apple ID.
@@ -1225,7 +1244,7 @@ fn persist_window_state(window: &tauri::WebviewWindow) {
 }
 
 /// A signed app on the iPhone, and what it takes to sign it again.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct SignedAppRecord {
     bundle_id: String,
     title: String,
@@ -1256,17 +1275,26 @@ struct SignedAppRecord {
     custom_p12_path: Option<String>,
     #[serde(default)]
     custom_prov_path: Option<String>,
-    /// Last automatic renewal attempt — failures are retried with a pause
-    /// instead of every ten minutes.
+    /// Своя копия исходного IPA в папке данных Signum (см. auto_resign):
+    /// переподписываем из неё, даже если человек убрал свой файл.
     #[serde(default)]
-    last_renew_attempt: Option<u64>,
+    source_ipa: Option<String>,
+    /// Apple ID, которым подписано: переподпись тем же ID ставит приложение
+    /// поверх (bundle id содержит Team ID), другой — поставил бы вторую копию.
+    #[serde(default)]
+    apple_id: Option<String>,
+    #[serde(default)]
+    team_id: Option<String>,
+    /// Переключатель автопереподписи у этого приложения; None — включено.
+    #[serde(default)]
+    auto_resign: Option<bool>,
+    /// Итог последней переподписи.
+    #[serde(default)]
+    resign: auto_resign::ResignStatus,
 }
 
 /// A free Apple ID signing profile is good for a week.
 const FREE_PROFILE_DAYS: u64 = 7;
-
-/// Renew this long before the profile dies, so a failure still leaves time.
-const RESIGN_LEAD_SECS: u64 = 2 * 24 * 3600;
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -1320,6 +1348,8 @@ fn remember_signed_app(
     input: &apple_signing::SignAndInstallInput,
     udid: Option<&str>,
     result: &apple_signing::SignedIpaResult,
+    apple_id: Option<&str>,
+    kept_source: Option<&Path>,
 ) {
     let bundle_id = result.metadata.bundle_id.trim();
     if !input.install || bundle_id.is_empty() {
@@ -1345,10 +1375,22 @@ fn remember_signed_app(
         .or_else(|| {
             (result.team_kind == "free").then(|| signed_at + FREE_PROFILE_DAYS * 86_400)
         });
+    let _guard = auto_resign::cache_guard();
+    let mut cache = load_cache(app);
+    let previous = cache
+        .signed_apps
+        .iter()
+        .find(|item| item.bundle_id == bundle_id)
+        .cloned();
+    // Переподпись идёт из своей копии — путь к файлу человека не теряем.
+    let ipa_path = match (&previous, input.renewal_of.is_some()) {
+        (Some(prev), true) => prev.ipa_path.clone(),
+        _ => input.ipa_path.clone(),
+    };
     let record = SignedAppRecord {
         bundle_id: bundle_id.to_string(),
         title: result.metadata.name.clone(),
-        ipa_path: input.ipa_path.clone(),
+        ipa_path,
         udid: udid.map(str::to_string).or_else(|| input.udid.clone()),
         cert_name: cert_name.clone(),
         team_kind: result.team_kind.clone(),
@@ -1359,9 +1401,26 @@ fn remember_signed_app(
         options: Some(pinned_renewal_options(&input.options, bundle_id)),
         custom_p12_path: input.custom_p12_path.clone().filter(|_| cert_name.is_none()),
         custom_prov_path: input.custom_prov_path.clone().filter(|_| cert_name.is_none()),
-        last_renew_attempt: None,
+        source_ipa: kept_source
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| previous.as_ref().and_then(|p| p.source_ipa.clone())),
+        apple_id: apple_id
+            .map(normalize_account_email)
+            .filter(|_| !matches!(input.cert_mode, apple_signing::CertMode::Custom)),
+        team_id: Some(result.team_id.clone()).filter(|id| !id.is_empty()),
+        auto_resign: previous.as_ref().and_then(|p| p.auto_resign),
+        // Ручная подпись того же приложения тоже продлила срок: снимаем
+        // прошлые «нужен код» / «ошибка», иначе планировщик ждал бы человека.
+        resign: previous
+            .map(|p| {
+                if input.renewal_of.is_some() {
+                    p.resign
+                } else {
+                    auto_resign::after_success(&p.resign, signed_at, None)
+                }
+            })
+            .unwrap_or_default(),
     };
-    let mut cache = load_cache(app);
     cache.signed_apps.retain(|item| item.bundle_id != record.bundle_id);
     cache.signed_apps.push(record);
     let _ = save_cache(app, &cache);
@@ -1427,112 +1486,18 @@ fn renewal_input(record: &SignedAppRecord) -> Result<apple_signing::SignAndInsta
         custom_prov_path: record.custom_prov_path.clone().filter(|_| custom),
         custom_cert_password: None,
         options: pinned_renewal_options(&options, &record.bundle_id),
-    })
-}
-
-/// A sign job for this IPA is already waiting or running.
-async fn sign_job_pending(state: &AppState, ipa_path: &str) -> bool {
-    state.jobs.lock().await.values().any(|job| {
-        matches!(job.status, JobStatus::Queued | JobStatus::Running)
-            && matches!(
-                &job.retry_payload,
-                Some(RetryPayload::SignAndInstall(input)) if input.ipa_path == ipa_path
-            )
+        renewal_of: Some(record.bundle_id.clone()),
+        unattended: false,
+        apple_id: record.apple_id.clone(),
+        install_link: None,
     })
 }
 
 /// Sign and install the same IPA again with the same certificate.
+/// Старое имя команды; теперь это «Переподписать сейчас» из auto_resign.
 #[tauri::command]
-async fn renew_signed_app(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    input: RenewSignedAppInput,
-) -> Result<String, String> {
-    let bundle_id = input.bundle_id.trim().to_string();
-    let record = load_cache(&app)
-        .signed_apps
-        .into_iter()
-        .find(|item| item.bundle_id == bundle_id)
-        .ok_or_else(|| "Это приложение не подписывалось через Signum".to_string())?;
-    if !PathBuf::from(&record.ipa_path).is_file() {
-        return Err(
-            "Исходный IPA-файл больше не лежит по прежнему пути. Выберите его заново.".into(),
-        );
-    }
-    if sign_job_pending(&state, &record.ipa_path).await {
-        return Err("Подпись этого приложения уже в очереди.".into());
-    }
-    let sign_input = renewal_input(&record)?;
-    enqueue_sign_and_install(app.clone(), state, sign_input).await
-}
-
-/// Pause between automatic renewal attempts of one app after a failure, so a
-/// missing iPhone or an unanswered 2FA prompt is not retried every 10 minutes.
-const RESIGN_RETRY_SECS: u64 = 6 * 3600;
-
-fn renewal_due(record: &SignedAppRecord, now: u64) -> bool {
-    record
-        .expires_unix
-        .is_some_and(|at| at <= now + RESIGN_LEAD_SECS)
-        && record
-            .last_renew_attempt
-            .is_none_or(|at| now >= at + RESIGN_RETRY_SECS)
-}
-
-fn mark_renew_attempt(app: &AppHandle, bundle_id: &str, at: u64) {
-    let mut cache = load_cache(app);
-    if let Some(record) = cache
-        .signed_apps
-        .iter_mut()
-        .find(|item| item.bundle_id == bundle_id)
-    {
-        record.last_renew_attempt = Some(at);
-        let _ = save_cache(app, &cache);
-    }
-}
-
-/// Re-sign whatever is about to expire. Opt-in, and silent when off.
-async fn renew_expiring_signatures(app: &AppHandle) {
-    if !load_settings(app)
-        .map(|settings| settings.auto_resign_before_expiry)
-        .unwrap_or(false)
-    {
-        return;
-    }
-    let now = unix_now();
-    let due: Vec<SignedAppRecord> = load_cache(app)
-        .signed_apps
-        .into_iter()
-        .filter(|record| renewal_due(record, now))
-        .filter(|record| PathBuf::from(&record.ipa_path).is_file())
-        .collect();
-    for record in due {
-        let title = record.title.clone();
-        let state = app.state::<AppState>();
-        if sign_job_pending(&state, &record.ipa_path).await {
-            continue;
-        }
-        mark_renew_attempt(app, &record.bundle_id, now);
-        let queued = renew_signed_app(
-            app.clone(),
-            state,
-            RenewSignedAppInput {
-                bundle_id: record.bundle_id.clone(),
-            },
-        )
-        .await;
-        match queued {
-            Ok(_) => show_signum_notification(
-                app,
-                "Signum",
-                &format!("{title}: продлеваем подпись, скоро истечёт"),
-            ),
-            Err(error) => ipatool_debug_log(&format!(
-                "auto-resign {} failed: {error}",
-                record.bundle_id
-            )),
-        }
-    }
+async fn renew_signed_app(app: AppHandle, input: RenewSignedAppInput) -> Result<String, String> {
+    auto_resign::start_renewal(&app, input.bundle_id.trim(), false).await
 }
 
 fn load_cache(app: &AppHandle) -> AppCache {
@@ -2247,7 +2212,7 @@ fn hide_window_to_tray(app: &AppHandle) {
     app.state::<AppState>()
         .background_mode
         .store(true, Ordering::Relaxed);
-    if !load_settings(app).map(|settings| settings.background_enabled).unwrap_or(false) {
+    if !load_settings(app).map(|settings| settings.stays_in_tray()).unwrap_or(false) {
         return;
     }
     let Ok(path) = settings_path(app).map(|path| path.with_file_name("tray-notice-count.txt")) else {
@@ -5684,6 +5649,7 @@ fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
         favorite_app_ids: Vec::new(),
         frozen_app_ids: Vec::new(),
         auto_resign_before_expiry: false,
+        launch_at_login: false,
         design: String::new(),
         accent: String::new(),
     })
@@ -5963,7 +5929,7 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     fs::create_dir_all(&settings.exports_dir).map_err(|e| e.to_string())?;
     let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(settings_path(&app)?, raw).map_err(|e| e.to_string())?;
-    set_autostart(settings.background_enabled)?;
+    set_autostart(settings.wants_autostart())?;
     if settings.background_enabled {
         start_background_refresh(&app);
     }
@@ -9438,6 +9404,7 @@ async fn fetch_purchase_history(
         favorite_app_ids: Vec::new(),
         frozen_app_ids: Vec::new(),
         auto_resign_before_expiry: false,
+        launch_at_login: false,
         design: String::new(),
         accent: String::new(),
         })
@@ -15626,7 +15593,6 @@ async fn delete_custom_cert(app: AppHandle, name: String) -> Result<(), String> 
 #[tauri::command]
 async fn enqueue_sign_and_install(
     app: AppHandle,
-    state: State<'_, AppState>,
     input: apple_signing::SignAndInstallInput,
 ) -> Result<String, String> {
     let ipa_path = PathBuf::from(input.ipa_path.trim());
@@ -15702,6 +15668,27 @@ async fn enqueue_sign_and_install(
         }
     }
 
+    let mut input = input;
+    input.udid = if input.install {
+        requested_udid
+    } else {
+        connected_udid.or(requested_udid)
+    };
+    input.ipa_path = ipa_path.to_string_lossy().into_owned();
+    // Задача из окна — человек рядом и может ввести код 2FA.
+    input.unattended = false;
+    push_sign_job(&app, input).await
+}
+
+/// Поставить готовую задачу подписи в очередь установок (проверки — на
+/// вызывающем: окно делает их в enqueue_sign_and_install, автопереподпись —
+/// в auto_resign).
+async fn push_sign_job(
+    app: &AppHandle,
+    input: apple_signing::SignAndInstallInput,
+) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let ipa_path = PathBuf::from(input.ipa_path.trim());
     let meta = apple_signing::parse_ipa_metadata(&ipa_path).unwrap_or(apple_signing::IpaMetadata {
         bundle_id: String::new(),
         name: ipa_path
@@ -15714,16 +15701,11 @@ async fn enqueue_sign_and_install(
     });
     let title = if meta.name.is_empty() {
         "Подпись IPA".into()
+    } else if input.renewal_of.is_some() {
+        format!("Переподпись · {}", meta.name)
     } else {
         format!("Подпись · {}", meta.name)
     };
-    let mut input = input;
-    input.udid = if input.install {
-        requested_udid
-    } else {
-        connected_udid.or(requested_udid)
-    };
-    input.ipa_path = ipa_path.to_string_lossy().into_owned();
 
     let id = Uuid::new_v4().to_string();
     let job_subtitle = if input.install {
@@ -15753,7 +15735,7 @@ async fn enqueue_sign_and_install(
     state.jobs.lock().await.insert(id.clone(), job.clone());
     register_cancel_flag(&state, &id);
     persist_pending_job(
-        &app,
+        app,
         PendingJobRecord {
             id: id.clone(),
             kind: "sign_install".into(),
@@ -19458,8 +19440,37 @@ async fn process_sign_and_install(
     job_id: &str,
     input: &apple_signing::SignAndInstallInput,
 ) -> Result<(), String> {
+    auto_resign::job_started(app, input);
+    let result = process_sign_and_install_inner(app, job_id, input).await;
+    auto_resign::job_finished(app, input, &result);
+    result
+}
+
+async fn process_sign_and_install_inner(
+    app: &AppHandle,
+    job_id: &str,
+    input: &apple_signing::SignAndInstallInput,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
     ensure_not_cancelled(&state, job_id)?;
+
+    // Переподпись ставится только на тот же iPhone (по кабелю или по Wi-Fi):
+    // чужой телефон из списка не подставляем — там нет этого приложения.
+    let renewal_target = if input.install && input.renewal_of.is_some() {
+        update_job(
+            app,
+            job_id,
+            "device",
+            1.0,
+            "Ищем iPhone по кабелю и по Wi-Fi…",
+            JobStatus::Running,
+            None,
+        )
+        .await;
+        Some(auto_resign::resolve_renewal_device(app, input).await?)
+    } else {
+        None
+    };
 
     let requested_udid = input
         .udid
@@ -19474,7 +19485,9 @@ async fn process_sign_and_install(
         && load_settings(app)
             .map(|s| s.install_method.trim().eq_ignore_ascii_case("server"))
             .unwrap_or(false);
-    let devices = if input.install && !server_mode {
+    let devices = if renewal_target.is_some() {
+        Vec::new()
+    } else if input.install && !server_mode {
         list_connected_devices_inner(app).await?
     } else {
         list_connected_devices_inner(app).await.unwrap_or_default()
@@ -19483,7 +19496,9 @@ async fn process_sign_and_install(
         .as_ref()
         .and_then(|udid| devices.iter().find(|device| device.udid == *udid));
 
-    let (udid, device_name) = if server_mode {
+    let (udid, device_name) = if let Some((udid, _)) = renewal_target.as_ref() {
+        (Some(udid.clone()), "iPhone".to_string())
+    } else if server_mode {
         update_job(
             app,
             job_id,
@@ -19583,7 +19598,24 @@ async fn process_sign_and_install(
     )
     .await;
 
-    let email = active_account_email(app).ok_or_else(|| "SIGN_IPA_AUTH_REQUIRED".to_string())?;
+    // Переподпись — строго тем же Apple ID, что и в первый раз: в bundle id
+    // на iPhone зашит Team ID, другой Apple ID поставил бы вторую копию без
+    // данных. Нет пароля от него — ниже честно попросим войти.
+    let email = match input
+        .apple_id
+        .as_deref()
+        .map(normalize_account_email)
+        .filter(|email| !email.is_empty())
+    {
+        Some(email) if input.renewal_of.is_some() => email,
+        Some(email)
+            if history_secrets::load_history_password(&email)
+                .is_some_and(|p| !p.trim().is_empty()) =>
+        {
+            email
+        }
+        _ => active_account_email(app).ok_or_else(|| "SIGN_IPA_AUTH_REQUIRED".to_string())?,
+    };
     let password = history_secrets::load_history_password(&email)
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
@@ -19725,6 +19757,7 @@ async fn process_sign_and_install(
             &zsign,
             &cache_dir,
             &output_ipa,
+            input.unattended,
             |pct, msg| {
                 let phase = if pct < 15.0 {
                     "auth"
@@ -19768,9 +19801,19 @@ async fn process_sign_and_install(
             None,
         )
         .await;
-        install_ipa(app, job_id, &result.signed_ipa, 90.0, 99.0)
-            .await
-            .map_err(|e| format!("SIGN_IPA_INSTALL_FAILED: {e}"))?;
+        let installed = match renewal_target.as_ref() {
+            Some((udid, link)) => {
+                auto_resign::install_signed(app, job_id, &result.signed_ipa, udid, link).await
+            }
+            None => install_ipa(app, job_id, &result.signed_ipa, 90.0, 99.0).await,
+        };
+        installed.map_err(|e| {
+            if e.starts_with("SIGN_IPA_") {
+                e
+            } else {
+                format!("SIGN_IPA_INSTALL_FAILED: {e}")
+            }
+        })?;
     } else {
         update_job(
             app,
@@ -19795,7 +19838,24 @@ async fn process_sign_and_install(
         }
     }
 
-    remember_signed_app(app, input, udid.as_deref(), &result);
+    // Копия исходника для будущей переподписи (жёсткая ссылка или копия).
+    let kept_source = if input.install {
+        auto_resign::keep_source(app, &result.metadata.bundle_id, &ipa_path).await
+    } else {
+        None
+    };
+    let signed_by = (!matches!(input.cert_mode, apple_signing::CertMode::Custom)).then_some(email.as_str());
+    remember_signed_app(
+        app,
+        input,
+        renewal_target
+            .as_ref()
+            .map(|(udid, _)| udid.as_str())
+            .or(udid.as_deref()),
+        &result,
+        signed_by,
+        kept_source.as_deref(),
+    );
 
     Ok(())
 }
@@ -20808,15 +20868,19 @@ async fn retry_install_job(
                 job_id: job_id.clone(),
             },
         ),
-        RetryPayload::SignAndInstall(input) => (
-            None,
-            None,
-            Some(input.clone()),
-            QueuedInstall::SignAndInstall {
-                job_id: job_id.clone(),
-                input,
-            },
-        ),
+        RetryPayload::SignAndInstall(mut input) => {
+            // «Повторить» нажал человек — код 2FA можно спросить.
+            input.unattended = false;
+            (
+                None,
+                None,
+                Some(input.clone()),
+                QueuedInstall::SignAndInstall {
+                    job_id: job_id.clone(),
+                    input,
+                },
+            )
+        }
     };
 
     {
@@ -21563,8 +21627,6 @@ async fn smart_auto_update_once(
     app: &AppHandle,
     notified: &mut HashSet<(String, String)>,
 ) -> Result<(), String> {
-    renew_expiring_signatures(app).await;
-
     // API-driven auto-purchase (check.php?type=auto_purchase).
     if let Err(error) = run_auto_purchase_watch(app).await {
         let _ = app.emit(
@@ -26306,13 +26368,13 @@ fn main() {
             // Запущены автозапуском — работаем из трея, окно не показываем.
             let silent_start = std::env::args().any(|arg| arg == "--background");
             app.state::<AppState>().background_mode.store(silent_start, Ordering::Relaxed);
-            if load_settings(&app.handle())
-                .map(|s| s.background_enabled)
-                .unwrap_or(false)
-            {
+            let startup_settings = load_settings(&app.handle()).ok();
+            if startup_settings.as_ref().is_some_and(|s| s.wants_autostart()) {
                 // Запись автозапуска могли снести чистильщиком или другой
                 // сборкой — восстанавливаем по настройке, она главнее.
                 let _ = set_autostart(true);
+            }
+            if startup_settings.as_ref().is_some_and(|s| s.background_enabled) {
                 start_background_refresh(&app.handle());
             }
             if let Some(window) = app.get_webview_window("main") {
@@ -26332,8 +26394,10 @@ fn main() {
                 window.on_window_event(move |event| match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         let app_handle = window_for_events.app_handle();
+                        // Автопереподпись работает, только пока Signum запущен,
+                        // поэтому с ней окно тоже уходит в трей.
                         if has_active_ipa_work(&app_handle)
-                            || load_settings(&app_handle).map(|s| s.background_enabled).unwrap_or(false)
+                            || load_settings(&app_handle).map(|s| s.stays_in_tray()).unwrap_or(false)
                         {
                             api.prevent_close();
                             hide_window_to_tray(&app_handle);
@@ -26355,6 +26419,7 @@ fn main() {
             ));
             tauri::async_runtime::spawn(install_worker(handle.clone()));
             tauri::async_runtime::spawn(smart_auto_updater(handle.clone()));
+            tauri::async_runtime::spawn(auto_resign::scheduler(handle.clone()));
             tauri::async_runtime::spawn(history_session_keepalive(handle.clone()));
             tauri::async_runtime::spawn(recover_temporary_region(handle.clone()));
             tauri::async_runtime::spawn(startup_managed_tool_update(handle.clone()));
@@ -26403,6 +26468,14 @@ fn main() {
             toggle_frozen_app,
             list_signed_apps,
             renew_signed_app,
+            auto_resign::auto_resign_overview,
+            auto_resign::set_auto_resign_enabled,
+            auto_resign::set_app_auto_resign,
+            auto_resign::set_launch_at_login,
+            auto_resign::resign_now,
+            auto_resign::forget_signed_app,
+            auto_resign::get_device_wifi_status,
+            auto_resign::enable_device_wifi,
             list_app_updates,
             enqueue_catalog_installs,
             find_app_store_version_for_device,
@@ -26539,7 +26612,7 @@ mod signed_app_renewal_tests {
             options: None,
             custom_p12_path: None,
             custom_prov_path: None,
-            last_renew_attempt: None,
+            ..Default::default()
         }
     }
 
@@ -26599,15 +26672,37 @@ mod signed_app_renewal_tests {
     }
 
     #[test]
-    fn renewal_is_due_early_and_backs_off_after_a_failure() {
-        let now = 1_000_000;
-        assert!(!renewal_due(&record(None), now));
-        assert!(!renewal_due(&record(Some(now + RESIGN_LEAD_SECS + 60)), now));
-        let mut item = record(Some(now + 3600));
-        assert!(renewal_due(&item, now));
-        item.last_renew_attempt = Some(now - 60);
-        assert!(!renewal_due(&item, now));
-        item.last_renew_attempt = Some(now - RESIGN_RETRY_SECS);
-        assert!(renewal_due(&item, now));
+    fn renewal_targets_the_same_apple_id_and_record() {
+        let mut item = record(Some(10));
+        item.apple_id = Some("me@example.com".into());
+        let input = renewal_input(&item).unwrap();
+        assert_eq!(input.renewal_of.as_deref(), Some("ru.bank.app.ab12cd"));
+        assert_eq!(input.apple_id.as_deref(), Some("me@example.com"));
+        // Ставит в очередь человек или планировщик — решает вызывающий.
+        assert!(!input.unattended);
+    }
+
+    #[test]
+    fn old_cache_rows_load_without_new_fields() {
+        let raw = r#"{"bundle_id":"a","title":"A","ipa_path":"/a.ipa","signed_at":1,"last_renew_attempt":5}"#;
+        let item: SignedAppRecord = serde_json::from_str(raw).unwrap();
+        assert_eq!(item.auto_resign, None);
+        assert_eq!(item.resign, auto_resign::ResignStatus::default());
+        assert!(item.source_ipa.is_none());
+    }
+
+    #[test]
+    fn auto_resign_keeps_signum_in_the_tray() {
+        let settings = AppSettings {
+            auto_resign_before_expiry: true,
+            ..Default::default()
+        };
+        assert!(settings.stays_in_tray());
+        assert!(!settings.wants_autostart());
+        let settings = AppSettings {
+            launch_at_login: true,
+            ..Default::default()
+        };
+        assert!(settings.wants_autostart());
     }
 }
