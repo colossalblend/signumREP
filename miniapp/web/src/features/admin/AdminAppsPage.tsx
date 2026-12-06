@@ -1,7 +1,7 @@
 // Каталог (/admin/apps): все приложения, включая скрытые; правка и добавление.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Check, Eye, EyeOff, Plus } from "lucide-react";
 import { api, type CatalogApp, type Category, type CreateAppBody, type UpdateAppBody } from "../../api";
 import { AppIcon, Chip, EmptyState, Field, Glass, GlassButton, IconButton, PageHeader, Sheet, SkeletonRow, TonePill } from "../../components/ui";

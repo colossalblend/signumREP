@@ -2,7 +2,7 @@
 // сначала «Популярные» (первые 12 в порядке справочника), затем «Все банки» по алфавиту.
 
 import { useMemo, useState } from "react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { Check } from "lucide-react";
 import type { SbpBank } from "../../../api/types";
 import { EmptyState, Glass, Sheet } from "../../../components/ui";

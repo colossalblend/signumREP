@@ -10,7 +10,7 @@
 // в строке «Модель» — лёгкий PhoneGlyph: 40 внешних картинок в списке тормозили бы шит.
 
 import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Check, ChevronRight, RefreshCw, Smartphone } from "lucide-react";
 import { api, errorMessage } from "../../api";
 import type { BuyerDevice } from "../../api/types";

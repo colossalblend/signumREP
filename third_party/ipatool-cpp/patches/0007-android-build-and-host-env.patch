@@ -1,0 +1,431 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Signum <signum@localhost>
+Date: Sun, 6 Dec 2026 13:00:00 +0000
+Subject: [PATCH] Android build (NDK) and env knobs for terminal-less hosts
+
+Android (NDK) build plus the runtime knobs a terminal-less host app needs.
+
+android/CMakeLists.txt: separate NDK project (r27+, API 26+, arm64-v8a or
+x86_64) that builds mbedTLS, curl (HTTP only, mbedTLS, CA path
+/system/etc/security/cacerts), unicorn (x86 guest) and minizip from source
+with the same toolchain and links one PIE executable with static libc++.
+Apple assets are embedded with .incbin under the Linux objcopy symbol names.
+
+Runtime knobs, inert unless the variable is set (MACHINE_ID/DEVICE_MAC live
+in the Linux branch, which Android compiles; PASSWORD/2FA_STDIN in main.cpp):
+  IPATOOL_MACHINE_ID  per-install secret for the account-file key
+                      (Android has no /etc/machine-id or DMI)
+  IPATOOL_DEVICE_MAC  12-hex device id (apps cannot read MAC addresses)
+  IPATOOL_PASSWORD    login password without argv
+  IPATOOL_2FA_STDIN=1 2FA code read from the stdin pipe in the same session
+protect.cpp: explicit_bzero exists in bionic only from API 28.
+---
+ android/CMakeLists.txt | 253 ++++++++++++++++++++++++++++++++++++++++
+ device_mac.cpp         | 39 +++++++++++++++++++++++++++++++++++++++
+ hwid.cpp               | 7 +++++++
+ main.cpp               | 17 +++++++++++++++--
+ protect.cpp            | 5 +++++
+ 5 files changed, 319 insertions(+), 2 deletions(-)
+
+diff --git a/android/CMakeLists.txt b/android/CMakeLists.txt
+new file mode 100644
+--- /dev/null
++++ b/android/CMakeLists.txt
+@@ -0,0 +1,253 @@
++# [Signum] Android build of ipatool-cpp (NDK r27+, API 26+).
++#
++# A separate project on purpose: the top-level CMakeLists.txt is tuned for the
++# desktop recipes (vcpkg, autotools curl, hard-coded x86_64 library paths) and
++# does not cross-compile. This one builds every dependency from source with the
++# same NDK toolchain and links one self-contained PIE executable:
++#
++#   mbedTLS 4.x (TLS + app crypto, threading on)   static
++#   curl (HTTP only, mbedTLS backend)              static
++#   unicorn 2.1.x (x86 guest only)                 static
++#   minizip (zlib contrib)                         static
++#   nlohmann/json                                  header-only
++#   libc++                                         static (ANDROID_STL=c++_static)
++#   zlib, libdl, libm, libc                        system (NDK stable ABI)
++#
++#   cmake -S <src>/android -B build \
++#         -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
++#         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
++#   cmake --build build
++#
++# Sources are downloaded (same versions as the desktop static build). For an
++# offline build pass -DIPATOOL_DEPS_DIR=<dir> with source checkouts in
++# <dir>/{mbedtls,curl,unicorn,json,zlib} (mbedtls with its git submodules).
++#
++# The result is an executable, not a library. Signum ships it in
++# jniLibs/<abi>/libipatool.so so the package manager extracts it into
++# nativeLibraryDir, the one app-owned place Android lets an app exec() from.
++cmake_minimum_required(VERSION 3.22)
++
++file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../CMakeLists.txt" _ipatool_project_line
++     REGEX "^project\\(ipatool VERSION")
++string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" IPATOOL_VERSION "${_ipatool_project_line}")
++project(ipatool_android VERSION ${IPATOOL_VERSION} LANGUAGES C CXX ASM)
++
++if(NOT ANDROID)
++    message(FATAL_ERROR "android/CMakeLists.txt needs the NDK toolchain "
++                        "(-DCMAKE_TOOLCHAIN_FILE=<ndk>/build/cmake/android.toolchain.cmake)")
++endif()
++if(NOT ANDROID_STL STREQUAL "c++_static")
++    message(FATAL_ERROR "Pass -DANDROID_STL=c++_static: the executable must not need libc++_shared.so")
++endif()
++
++set(CMAKE_CXX_STANDARD 20)
++set(CMAKE_CXX_STANDARD_REQUIRED ON)
++if(NOT CMAKE_BUILD_TYPE)
++    set(CMAKE_BUILD_TYPE Release)
++endif()
++
++set(IPATOOL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/..")
++set(IPATOOL_DEPS_DIR "" CACHE PATH "Offline dependency sources: {mbedtls,curl,unicorn,json,zlib}")
++set(MBEDTLS_VERSION "4.3.0"  CACHE STRING "mbedTLS version")
++set(CURL_VERSION    "8.23.0" CACHE STRING "curl version")
++set(UNICORN_TAG     "2.1.4"  CACHE STRING "unicorn git tag")
++set(JSON_VERSION    "3.12.0" CACHE STRING "nlohmann/json version")
++set(ZLIB_VERSION    "1.3.1"  CACHE STRING "zlib version (only contrib/minizip is built)")
++set(IPATOOL_ANDROID_CA_PATH "/system/etc/security/cacerts" CACHE STRING
++    "Default CA directory compiled into curl (Android system trust store)")
++
++include(ExternalProject)
++if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
++    set(_ts DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
++endif()
++
++set(DEPS "${CMAKE_BINARY_DIR}/deps")      # common install prefix
++file(MAKE_DIRECTORY "${DEPS}/include")
++set(_cross
++    -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
++    -DANDROID_ABI=${ANDROID_ABI}
++    -DANDROID_PLATFORM=${ANDROID_PLATFORM}
++    -DANDROID_STL=c++_static
++    -DCMAKE_BUILD_TYPE=Release
++    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
++    -DCMAKE_INSTALL_PREFIX=${DEPS}
++    -DCMAKE_INSTALL_LIBDIR=lib
++    -DBUILD_SHARED_LIBS=OFF)
++
++# Source of a dependency: a local checkout (offline) or the download URL(s).
++function(ipatool_dep_source out name)
++    if(IPATOOL_DEPS_DIR)
++        set(${out} SOURCE_DIR "${IPATOOL_DEPS_DIR}/${name}" DOWNLOAD_COMMAND "" PARENT_SCOPE)
++    else()
++        set(${out} ${ARGN} PARENT_SCOPE)
++    endif()
++endfunction()
++
++# ── mbedTLS ──────────────────────────────────────────────────────────────────
++# Threading on, as in the desktop static build: the parallel chunk downloader
++# runs several TLS handshakes at once over PSA's global state.
++ipatool_dep_source(_mbedtls_src mbedtls
++    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2
++    ${_ts})
++find_package(Python3 REQUIRED COMPONENTS Interpreter)
++ExternalProject_Add(mbedtls_ep
++    ${_mbedtls_src}
++    PATCH_COMMAND ${Python3_EXECUTABLE} <SOURCE_DIR>/tf-psa-crypto/scripts/config.py set MBEDTLS_THREADING_C
++          COMMAND ${Python3_EXECUTABLE} <SOURCE_DIR>/tf-psa-crypto/scripts/config.py set MBEDTLS_THREADING_PTHREAD
++    CMAKE_ARGS ${_cross}
++        -DENABLE_TESTING=OFF
++        -DENABLE_PROGRAMS=OFF
++        -DUSE_SHARED_MBEDTLS_LIBRARY=OFF
++        -DUSE_STATIC_MBEDTLS_LIBRARY=ON
++        -DMBEDTLS_FATAL_WARNINGS=OFF
++        -DTF_PSA_CRYPTO_FATAL_WARNINGS=OFF
++    BUILD_BYPRODUCTS
++        ${DEPS}/lib/libmbedtls.a ${DEPS}/lib/libmbedx509.a ${DEPS}/lib/libmbedcrypto.a)
++
++# ── curl ─────────────────────────────────────────────────────────────────────
++# HTTP(S) only. CA_PATH: Android keeps its trust store as one PEM per file in
++# /system/etc/security/cacerts; mbedTLS loads such a directory. The two pinned
++# Apple hosts still get the embedded Apple CA (CURLOPT_CAINFO_BLOB).
++string(REPLACE "." "_" _curl_tag "${CURL_VERSION}")
++ipatool_dep_source(_curl_src curl
++    URL https://curl.se/download/curl-${CURL_VERSION}.tar.gz
++        https://github.com/curl/curl/releases/download/curl-${_curl_tag}/curl-${CURL_VERSION}.tar.gz
++    ${_ts})
++ExternalProject_Add(curl_ep
++    ${_curl_src}
++    DEPENDS mbedtls_ep
++    CMAKE_ARGS ${_cross}
++        -DBUILD_STATIC_LIBS=ON
++        -DBUILD_CURL_EXE=OFF
++        -DBUILD_TESTING=OFF
++        -DBUILD_EXAMPLES=OFF
++        -DBUILD_LIBCURL_DOCS=OFF
++        -DBUILD_MISC_DOCS=OFF
++        -DENABLE_CURL_MANUAL=OFF
++        -DPICKY_COMPILER=OFF
++        -DCURL_USE_PKGCONFIG=OFF
++        -DHTTP_ONLY=ON
++        -DCURL_DISABLE_LDAP=ON
++        -DCURL_USE_OPENSSL=OFF
++        -DCURL_USE_MBEDTLS=ON
++        -DMBEDTLS_INCLUDE_DIR=${DEPS}/include
++        -DMBEDTLS_LIBRARY=${DEPS}/lib/libmbedtls.a
++        -DMBEDX509_LIBRARY=${DEPS}/lib/libmbedx509.a
++        -DMBEDCRYPTO_LIBRARY=${DEPS}/lib/libmbedcrypto.a
++        -DCURL_ZLIB=ON
++        -DCURL_BROTLI=OFF
++        -DCURL_ZSTD=OFF
++        -DUSE_NGHTTP2=OFF
++        -DUSE_LIBIDN2=OFF
++        -DCURL_USE_LIBPSL=OFF
++        -DCURL_USE_LIBSSH2=OFF
++        -DCURL_USE_LIBSSH=OFF
++        -DCURL_USE_GSSAPI=OFF
++        -DENABLE_THREADED_RESOLVER=ON
++        -DCURL_CA_BUNDLE=none
++        -DCURL_CA_PATH=${IPATOOL_ANDROID_CA_PATH}
++        -DCURL_CA_FALLBACK=OFF
++    BUILD_BYPRODUCTS ${DEPS}/lib/libcurl.a)
++
++# ── unicorn (x86 guest only) ─────────────────────────────────────────────────
++# unicorn's own CMake knows the NDK (ANDROID_ABI → aarch64/x86 TCG host).
++if(IPATOOL_DEPS_DIR)
++    set(_unicorn_src SOURCE_DIR "${IPATOOL_DEPS_DIR}/unicorn" DOWNLOAD_COMMAND "")
++else()
++    set(_unicorn_src GIT_REPOSITORY https://github.com/unicorn-engine/unicorn.git
++                     GIT_TAG ${UNICORN_TAG} GIT_SHALLOW TRUE)
++endif()
++ExternalProject_Add(unicorn_ep
++    ${_unicorn_src}
++    CMAKE_ARGS ${_cross}
++        -DUNICORN_ARCH=x86
++        -DUNICORN_BUILD_TESTS=OFF
++        -DUNICORN_INSTALL=ON
++        -DUNICORN_LEGACY_STATIC_ARCHIVE=ON
++    BUILD_BYPRODUCTS ${DEPS}/lib/libunicorn.a)
++
++# ── nlohmann/json (headers only) ─────────────────────────────────────────────
++ipatool_dep_source(_json_src json
++    URL https://github.com/nlohmann/json/releases/download/v${JSON_VERSION}/json.tar.xz
++    ${_ts})
++ExternalProject_Add(json_ep
++    ${_json_src}
++    CONFIGURE_COMMAND ""
++    BUILD_COMMAND ""
++    INSTALL_COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/single_include/nlohmann ${DEPS}/include/nlohmann)
++
++# ── minizip (zlib contrib; zlib itself is the NDK's libz.so) ─────────────────
++ipatool_dep_source(_zlib_src zlib
++    URL https://github.com/madler/zlib/archive/refs/tags/v${ZLIB_VERSION}.tar.gz
++    ${_ts})
++ExternalProject_Add(zlib_src_ep
++    ${_zlib_src}
++    CONFIGURE_COMMAND ""
++    BUILD_COMMAND ""
++    INSTALL_COMMAND ${CMAKE_COMMAND} -E make_directory ${DEPS}/include/minizip
++            COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/contrib/minizip ${DEPS}/include/minizip
++            COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/contrib/minizip ${DEPS}/minizip-src)
++set(_mz "${DEPS}/minizip-src")
++set_source_files_properties(${_mz}/ioapi.c ${_mz}/zip.c ${_mz}/unzip.c PROPERTIES GENERATED TRUE)
++add_library(minizip STATIC ${_mz}/ioapi.c ${_mz}/zip.c ${_mz}/unzip.c)
++add_dependencies(minizip zlib_src_ep)
++target_include_directories(minizip PRIVATE ${_mz})
++# NOCRYPT/NOUNCRYPT: no PKWARE encryption; IOAPI 64-bit file calls exist in bionic since API 24.
++target_compile_definitions(minizip PRIVATE NOCRYPT NOUNCRYPT)
++target_compile_options(minizip PRIVATE -w)
++
++# ── Embedded Apple assets (.incbin; same symbols as the Linux objcopy path) ───
++set(_assets CoreFP "CoreFP.icxs" CoreADI AppleMediaServices)
++set(_asset_objs "")
++foreach(_a ${_assets})
++    string(REGEX REPLACE "[^A-Za-z0-9_]" "_" _sym ${_a})
++    set(_S "${CMAKE_BINARY_DIR}/binary_asset_${_sym}.S")
++    file(WRITE "${_S}" ".section .rodata.ipatool_${_sym},\"a\"
++.balign 16
++.global _binary_${_sym}_start
++.hidden _binary_${_sym}_start
++_binary_${_sym}_start:
++    .incbin \"${IPATOOL_SRC}/binary_assets/${_a}\"
++.global _binary_${_sym}_end
++.hidden _binary_${_sym}_end
++_binary_${_sym}_end:
++.section .note.GNU-stack,\"\",%progbits
++")
++    set_source_files_properties("${_S}" PROPERTIES OBJECT_DEPENDS "${IPATOOL_SRC}/binary_assets/${_a}")
++    list(APPEND _asset_objs "${_S}")
++endforeach()
++
++# ── ipatool ──────────────────────────────────────────────────────────────────
++add_executable(ipatool
++    ${IPATOOL_SRC}/main.cpp
++    ${IPATOOL_SRC}/protect.cpp
++    ${IPATOOL_SRC}/hwid.cpp
++    ${IPATOOL_SRC}/device_mac.cpp
++    ${IPATOOL_SRC}/appstore.cpp
++    ${IPATOOL_SRC}/http_client.cpp
++    ${IPATOOL_SRC}/system_proxy.cpp
++    ${IPATOOL_SRC}/plist.cpp
++    ${IPATOOL_SRC}/sha2.cpp
++    ${IPATOOL_SRC}/aes.cpp
++    ${IPATOOL_SRC}/MachImage.cpp
++    ${IPATOOL_SRC}/ShimRuntime.cpp
++    ${IPATOOL_SRC}/SapSigner.cpp
++    ${IPATOOL_SRC}/CryptoEngine.cpp
++    ${_asset_objs})
++add_dependencies(ipatool mbedtls_ep curl_ep unicorn_ep json_ep minizip)
++target_include_directories(ipatool PRIVATE ${IPATOOL_SRC} ${DEPS}/include)
++target_compile_definitions(ipatool PRIVATE BINARY_ASSETS_EMBEDDED=1 HAVE_MINIZIP CURL_STATICLIB)
++target_compile_options(ipatool PRIVATE -Wall -Wextra -Wno-unused-parameter)
++target_link_libraries(ipatool PRIVATE
++    ${DEPS}/lib/libcurl.a
++    ${DEPS}/lib/libmbedtls.a
++    ${DEPS}/lib/libmbedx509.a
++    ${DEPS}/lib/libmbedcrypto.a
++    ${DEPS}/lib/libunicorn.a
++    minizip
++    z dl m)
++# 16 KB pages (Android 15+ devices) — r28+ defaults to it, r27 needs the flag.
++target_link_options(ipatool PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections)
++if(CMAKE_BUILD_TYPE STREQUAL "Release")
++    target_link_options(ipatool PRIVATE -s)
++endif()
+diff --git a/device_mac.cpp b/device_mac.cpp
+--- a/device_mac.cpp
++++ b/device_mac.cpp
+@@ -23,6 +23,7 @@
+ #  include <CoreFoundation/CoreFoundation.h>
+ #  include <IOKit/IOKitLib.h>
+ #else
++#  include <cstdlib>      // [Signum] std::getenv (IPATOOL_DEVICE_MAC)
+ #  include <filesystem>
+ #  include <fstream>
+ #endif
+@@ -221,9 +222,47 @@
+ // ─────────────────────────────────────────────────────────────────────────────
+ #else // Linux and other POSIX
+ 
++// [Signum] IPATOOL_DEVICE_MAC: 12 hex digits (":"/"-"/"." separators allowed).
++// Android 11+ hides /sys/class/net/*/address from apps (and older releases hand
++// out 02:00:00:00:00:00), so the host app supplies a stable per-install id —
++// Signum passes the same GUID its Kotlin Store client uses, so both engines look
++// like one device to Apple. Only the fixed placeholders are refused here: the
++// value is not a hardware address, so the multicast-bit rule does not apply.
++bool env_device_mac(Detected& d) {
++    const char* env = std::getenv("IPATOOL_DEVICE_MAC");
++    if (!env || !*env) return false;
++    std::vector<uint8_t> mac;
++    int hi = -1;
++    for (const char* p = env; *p; ++p) {
++        char c = *p;
++        if (c == ':' || c == '-' || c == '.') continue;
++        int v = (c >= '0' && c <= '9') ? c - '0'
++              : (c >= 'a' && c <= 'f') ? c - 'a' + 10
++              : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
++        if (v < 0) { mac.clear(); break; }
++        if (hi < 0) hi = v; else { mac.push_back((uint8_t)(hi << 4 | v)); hi = -1; }
++    }
++    // Placeholder test with the multicast bit masked off; broadcast stays refused.
++    uint8_t probe[6] = {};
++    bool broadcast = false;
++    if (mac.size() == 6) {
++        std::copy(mac.begin(), mac.end(), probe);
++        broadcast = std::all_of(mac.begin(), mac.end(), [](uint8_t b) { return b == 0xFF; });
++        probe[0] &= 0xFE;
++    }
++    if (mac.size() != 6 || hi >= 0 || broadcast || is_placeholder_mac(probe, 6)) {
++        d.error = "IPATOOL_DEVICE_MAC is set but is not a usable 12-hex-digit id";
++        return true;
++    }
++    d.mac    = mac;
++    d.source = "IPATOOL_DEVICE_MAC";
++    return true;
++}
++
+ Detected detect() {
+     namespace fs = std::filesystem;
+     Detected d;
++    if (env_device_mac(d)) return d;
+ 
+     struct Candidate { int prio; std::string name; std::vector<uint8_t> mac; };
+     std::vector<Candidate> cands;
+diff --git a/hwid.cpp b/hwid.cpp
+--- a/hwid.cpp
++++ b/hwid.cpp
+@@ -1,4 +1,5 @@
+ #include "hwid.h"
++#include <cstdlib>   // [Signum] std::getenv (IPATOOL_MACHINE_ID)
+ #include "sha2.h"
+ #include <cstring>
+ #include <cstdio>
+@@ -107,6 +108,12 @@
+ 
+ // Linux machine ID: SHA256(machine-id + product_uuid)
+ std::string get_machine_id() {
++    // [Signum] Android has neither /etc/machine-id nor DMI, and every device would
++    // fall back to the same constant key. The host app passes its own per-install
++    // secret instead; the account file is then bound to that app install.
++    if (const char* env = std::getenv("IPATOOL_MACHINE_ID"); env && *env)
++        return sha256_hex(std::string("ipatool-env:") + env);
++
+     std::string machine_id  = read_file_first_line("/etc/machine-id");
+     if (machine_id.empty())
+         machine_id = read_file_first_line("/var/lib/dbus/machine-id");
+diff --git a/main.cpp b/main.cpp
+--- a/main.cpp
++++ b/main.cpp
+@@ -36,6 +36,7 @@
+ #include <functional>
+ #include <cstring>
+ #include <cstdio>
++#include <cstdlib>   // [Signum] std::getenv (IPATOOL_PASSWORD, IPATOOL_2FA_STDIN)
+ #include <chrono>
+ #include <thread>
+ #include <csignal>
+@@ -691,6 +692,14 @@
+     std::string authCode   = get(args, "auth-code",           "a");
+     std::string passphrase = get(args, "keychain-passphrase", "");
+     bool interactive = is_tty();
++    // [Signum] Host apps without a terminal (Android): IPATOOL_PASSWORD keeps the
++    // password out of argv, and IPATOOL_2FA_STDIN=1 asks for the 2FA code on the
++    // stdin pipe — same prompt text, plus a newline — so the code is checked in
++    // the same session that triggered the push, without a pseudo-terminal.
++    if (password.empty())
++        if (const char* e = std::getenv("IPATOOL_PASSWORD"); e && *e) password = e;
++    const char* pipeEnv = std::getenv("IPATOOL_2FA_STDIN");
++    const bool pipe2fa = pipeEnv && *pipeEnv && *pipeEnv != '0';
+ 
+     // email is always required
+     if (email.empty()) {
+@@ -737,12 +746,16 @@
+             log_output(loginOut);
+             return;
+         } catch (const AuthCodeRequired&) {
+-            if (interactive && authCode.empty()) {
+-                std::cerr << "Enter 2FA code: " << std::flush;
++            if ((interactive || pipe2fa) && authCode.empty()) {
++                std::cerr << "Enter 2FA code: " << (interactive ? "" : "\n") << std::flush;
+                 std::getline(std::cin, authCode);
+                 // strip CR/LF
+                 while (!authCode.empty() && (authCode.back() == '\r' || authCode.back() == '\n'))
+                     authCode.pop_back();
++                if (!interactive && authCode.empty()) {   // [Signum] pipe closed: no code
++                    std::cerr << "Error: two-factor auth code required. Retry with --auth-code CODE\n";
++                    exit(1);
++                }
+                 continue; // retry with code
+             }
+             std::cerr << "Error: two-factor auth code required. Retry with --auth-code CODE\n";
+diff --git a/protect.cpp b/protect.cpp
+--- a/protect.cpp
++++ b/protect.cpp
+@@ -65,6 +65,11 @@
+     SecureZeroMemory(ptr, len);
+ #elif defined(__APPLE__)
+     memset_s(ptr, len, 0, len);
++#elif defined(__ANDROID__) && __ANDROID_API__ < 28
++    // [Signum] bionic has explicit_bzero only from API 28; the app targets 26+.
++    // A volatile function pointer keeps the compiler from dropping the memset.
++    static void* (*const volatile wipe)(void*, int, size_t) = memset;
++    wipe(ptr, 0, len);
+ #else
+     explicit_bzero(ptr, len);
+ #endif
+-- 
+2.43.0
+

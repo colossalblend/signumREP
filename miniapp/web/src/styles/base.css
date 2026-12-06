@@ -321,3 +321,10 @@ ol {
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
 }
+
+/* Мини-апп свёрнут (Telegram: deactivated) — бесконечные анимации на паузе. */
+:root[data-active="false"] *,
+:root[data-active="false"] *::before,
+:root[data-active="false"] *::after {
+  animation-play-state: paused !important;
+}

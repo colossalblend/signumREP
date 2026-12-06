@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { ChevronRight, EyeOff, KeyRound, Plus, RefreshCw, TriangleAlert } from "lucide-react";
 import { api, type AppleAccount } from "../../api";
 import { EmptyState, Glass, GlassButton, IconButton, PageHeader, Skeleton } from "../../components/ui";

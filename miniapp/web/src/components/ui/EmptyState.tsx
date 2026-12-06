@@ -3,7 +3,7 @@
 // <EmptyState art="orders" title="Заказов пока нет" text="Купленные установки появятся здесь." action={<GlassButton …/>} />
 
 import { useId, type ReactNode } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { m as motion, useReducedMotion } from "motion/react";
 import { springs } from "../../lib/motion";
 import "./empty.css";
 

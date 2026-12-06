@@ -3,7 +3,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, m as motion } from "motion/react";
 import { KeyRound, RefreshCw, Smartphone, Store } from "lucide-react";
 import { api } from "../../api";
 import type { Offer } from "../../api/types";
@@ -11,9 +11,11 @@ import { AppIcon, EmptyState, GlassButton, PageHeader, Price, SegmentedControl, 
 import { categoryLabel } from "../../lib/labels";
 import { countLabel } from "../../lib/format";
 import { useAsync } from "../../lib/useAsync";
+import { useRenderProfile } from "../../lib/useRenderProfile";
 import { springs } from "../../lib/motion";
 import CheckoutSheet from "./CheckoutSheet";
 import { OfferRow } from "./components/OfferRow";
+import { getAppPreview } from "./lib";
 import "./buyer.css";
 
 type OfferSort = "price" | "rating" | "sales";
@@ -27,6 +29,9 @@ const SORTERS: Record<OfferSort, (a: Offer, b: Offer) => number> = {
 export default function AppPage() {
   const { appId = "" } = useParams();
   const { data: app, error, loading, reload } = useAsync((signal) => api.catalog.app(appId, { signal }), [appId]);
+  // Шапка рисуется сразу из карточки каталога, пока грузятся предложения.
+  const head = app ?? getAppPreview(appId);
+  const profile = useRenderProfile();
   const [offer, setOffer] = useState<Offer | null>(null);
   const [sort, setSort] = useState<OfferSort>("price");
 
@@ -53,11 +58,11 @@ export default function AppPage() {
   return (
     <div className="page app-page">
       <PageHeader
-        lead={app ? <AppIcon app={app} size={76} layoutId={`app-icon-${app.id}`} /> : <Skeleton w={76} h={76} r="squircle" />}
-        eyebrow={app ? categoryLabel(app.category) : " "}
-        title={app?.title ?? <Skeleton w={180} h={30} r="sm" />}
-        compactTitle={app?.title}
-        subtitle={app?.developer}
+        lead={head ? <AppIcon app={head} size={76} layoutId={profile.lite ? undefined : `app-icon-${head.id}`} /> : <Skeleton w={76} h={76} r="squircle" />}
+        eyebrow={head ? categoryLabel(head.category) : " "}
+        title={head?.title ?? <Skeleton w={180} h={30} r="sm" />}
+        compactTitle={head?.title}
+        subtitle={head?.developer}
       />
 
       {app ? (

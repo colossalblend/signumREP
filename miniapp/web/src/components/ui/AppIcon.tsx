@@ -4,7 +4,7 @@
 // <AppIcon app={app} size={64} />  <AppIcon app={order.app} size={40} shadow={false} />
 
 import { useState, type CSSProperties } from "react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { initial } from "../../lib/format";
 import "./avatars.css";
 

@@ -13,8 +13,13 @@ export interface AsyncState<T> {
   setData: (next: T | ((prev: T | undefined) => T)) => void;
 }
 
-export function useAsync<T>(fn: (signal: AbortSignal) => Promise<T>, deps: DependencyList): AsyncState<T> {
-  const [data, setDataState] = useState<T>();
+/**
+ * initialData — уже известные данные (кэш прошлого визита): экран рисуется сразу, без
+ * скелетона и без сдвига раскладки, а запрос идёт в фоне и тихо обновляет их.
+ * Читается только при монтировании.
+ */
+export function useAsync<T>(fn: (signal: AbortSignal) => Promise<T>, deps: DependencyList, initialData?: T): AsyncState<T> {
+  const [data, setDataState] = useState<T | undefined>(initialData);
   const [error, setError] = useState<ApiError | Error>();
   const [loading, setLoading] = useState(true);
   const fnRef = useRef(fn);

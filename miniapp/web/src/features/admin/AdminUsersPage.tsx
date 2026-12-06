@@ -1,7 +1,7 @@
 // Пользователи (/admin/users): поиск по имени, @нику или id; блокировка с комментарием.
 
 import { useCallback, useEffect, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { Ban, ChevronRight, ShieldCheck } from "lucide-react";
 import { api, type AdminUser } from "../../api";
 import { EmptyState, Glass, GlassButton, PageHeader, SellerAvatar, Sheet, SkeletonRow, TonePill, useCurrency } from "../../components/ui";

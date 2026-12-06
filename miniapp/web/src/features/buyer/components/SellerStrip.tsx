@@ -1,7 +1,7 @@
 // Лента продавцов над каталогом: горизонтальные стеклянные карточки, нажатие — фильтр.
 
 import { useState } from "react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { Check } from "lucide-react";
 import type { SellerSummary } from "../../../api/types";
 import { Price, SellerAvatar } from "../../../components/ui";

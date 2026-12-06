@@ -1,7 +1,7 @@
 // Журнал (/admin/audit): события по дням, фильтр по типу.
 
 import { useMemo, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, m as motion } from "motion/react";
 import { api } from "../../api";
 import { Chip, EmptyState, Glass, PageHeader, Skeleton } from "../../components/ui";
 import { useAsync } from "../../lib/useAsync";
