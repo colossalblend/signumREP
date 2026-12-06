@@ -1,4 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Signum</string>
+    <!-- AboutScreen -->
+    <string name="about_apple_id_i_app">Apple ID и App Store</string>
+    <string name="about_protokol_vhoda_pokupki_i">Протокол входа, покупки и скачивания IPA</string>
+    <string name="about_fairplay_i_podpis_zaprosov">FairPlay и подпись запросов к App Store</string>
+    <string name="about_emulyatsiya_dlya_sapsigner">Эмуляция для sapsigner</string>
+    <string name="about_iphone_po_usb">iPhone по USB</string>
+    <string name="about_protokoly_usbmux_lockdown_i">Протоколы usbmux, lockdown и установки — образец для Android-версии</string>
+    <string name="about_tls_sopryazhenie_s_iphone">TLS-сопряжение с iPhone и сертификаты</string>
+    <string name="about_chtenie_i_zapis_plist">Чтение и запись plist</string>
+    <string name="about_prilozhenie">Приложение</string>
+    <string name="about_interfeys">Интерфейс</string>
+    <string name="about_set_i_proksi">Сеть и прокси</string>
+    <string name="about_znachki_prilozheniy">Значки приложений</string>
+    <string name="about_qr_kody">QR-коды</string>
+    <string name="about_razbor_otvetov_servera">Разбор ответов сервера</string>
+    <string name="about_vernutsya_v_nastroyki">Вернуться в настройки</string>
+    <string name="about_nastroyki">Настройки</string>
+    <string name="about_ustanovka_prilozheniy_na_iphone">Установка приложений на iPhone с Android</string>
+    <string name="about_telegram_kanal">Telegram-канал</string>
+    <string name="about_appbankru_novosti_i_pomosch">\@appbankRU — новости и помощь</string>
+    <string name="about_sayt">Сайт</string>
+    <string name="about_appbank_pw_zagruzki_dlya">appbank.pw — загрузки для всех систем</string>
+    <string name="about_v_osnove">В основе</string>
+    <string name="about_signum_vyros_iz_ipa">Signum вырос из IPA Downloader: оттуда пришла идея ставить нужные версии приложений без джейлбрейка.</string>
+    <string name="about_biblioteki_i_komponenty">Библиотеки и компоненты</string>
+    <string name="about_otkrytye_proekty_bez_kotoryh">Открытые проекты, без которых Signum не работал бы. Спасибо их авторам.</string>
+    <string name="about_signum_v_nastroykah_android">Signum в настройках Android</string>
+    <string name="about_razresheniya_ochistka_dannyh_i">Разрешения, очистка данных и удаление приложения</string>
+    <string name="about_signum_ne_svyazan_s">Signum не связан с Apple Inc. App Store, iPhone и Apple ID — товарные знаки Apple Inc.</string>
+    <string name="about_ne_nashlos_prilozheniya_chtoby">Не нашлось приложения, чтобы открыть ссылку: %1$s</string>
+    <string name="about_ne_udalos_otkryt_ssylku">Не удалось открыть ссылку: %1$s</string>
+    <string name="about_ne_udalos_otkryt_nastroyki">Не удалось открыть настройки Android.</string>
 </resources>
