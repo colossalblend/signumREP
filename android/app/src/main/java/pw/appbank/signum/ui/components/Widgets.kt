@@ -98,7 +98,7 @@ import kotlinx.coroutines.launch
 import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
+import com.appbank.signum.R
 
 /** Радиус карточек — один на все экраны (см. SignumShapes.large). */
 val CardShape = RoundedCornerShape(20.dp)

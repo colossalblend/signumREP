@@ -50,7 +50,7 @@ import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.signumColors
 import java.io.File
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
+import com.appbank.signum.R
 
 @Composable
 fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {

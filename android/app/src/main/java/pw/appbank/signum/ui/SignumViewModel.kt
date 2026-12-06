@@ -44,7 +44,7 @@ import pw.appbank.signum.data.models.PurchaseHistoryApp
 import pw.appbank.signum.data.models.HISTORY_SOURCE_LIBRARY
 import pw.appbank.signum.data.models.HISTORY_SOURCE_REPORTPROBLEM
 import pw.appbank.signum.data.models.SignOptions
-import pw.appbank.signum.R
+import com.appbank.signum.R
 import androidx.annotation.StringRes
 
 data class UiState(

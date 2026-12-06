@@ -530,4 +530,23 @@
     <string name="vm_dostupna_versiya">Доступна версия %1$s</string>
     <string name="vm_ustanovlena_poslednyaya_versiya">Установлена последняя версия</string>
     <string name="vm_ne_udalos_proverit_obnovleniya">Не удалось проверить обновления</string>
+    <!-- QueueService -->
+    <string name="qs_signum_rabotaet">Signum работает</string>
+    <string name="qs_zakanchivaem_dela">Заканчиваем дела</string>
+    <string name="qs_fayl_sohranen">%1$s: файл сохранён</string>
+    <string name="qs_ustanovleno_na_iphone">%1$s: установлено на iPhone</string>
+    <string name="qs_zagruzka_fayla_ne_udalas">%1$s: загрузка файла не удалась</string>
+    <string name="qs_ustanovka_na_iphone_ne">%1$s: установка на iPhone не удалась</string>
+    <string name="qs_gotovo">Готово</string>
+    <string name="qs_ne_poluchilos">Не получилось</string>
+    <string name="qs_esche_odno_prilozhenie_zhdet">Ещё одно приложение ждёт</string>
+    <string name="qs_esche_prilozheniya_zhdut">Ещё %1$s приложения ждут</string>
+    <string name="qs_esche_prilozheniy_zhdut">Ещё %1$s приложений ждут</string>
+    <string name="qs_idet_ustanovka">Идёт установка</string>
+    <string name="qs_pokazyvaet_chem_signum_zanyat">Показывает, чем Signum занят прямо сейчас</string>
+    <string name="qs_ustanovka_zavershena">Установка завершена</string>
+    <string name="qs_soobschaet_chto_prilozhenie_postavilos">Сообщает, что приложение поставилось или что не получилось</string>
+    <string name="qs_skachivaem">Скачиваем %1$s</string>
+    <string name="qs_gotovim">Готовим %1$s</string>
+    <string name="qs_stavim_na_iphone">Ставим %1$s на iPhone</string>
 </resources>

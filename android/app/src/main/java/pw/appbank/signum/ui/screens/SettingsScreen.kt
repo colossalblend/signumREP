@@ -58,7 +58,7 @@ import pw.appbank.signum.ui.components.ToggleRow
 import pw.appbank.signum.ui.theme.dynamicColorAvailable
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
+import com.appbank.signum.R
 
 /** Сколько нажатий на версию открывают меню разработчика — как на ПК. */
 private const val DEV_MENU_TAPS = 7

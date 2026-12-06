@@ -48,7 +48,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import pw.appbank.signum.data.device.InstallServer
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
+import com.appbank.signum.R
 
 /**
  * Оверлей «Wi-Fi сервер установки»: QR-код, ссылка, подсказка и кнопка

@@ -87,7 +87,7 @@ import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.signumColors
 import java.text.Normalizer
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
+import com.appbank.signum.R
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

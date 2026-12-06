@@ -48,7 +48,7 @@ import pw.appbank.signum.ui.ActivationItemView
 import pw.appbank.signum.ui.ActivationView
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
-import pw.appbank.signum.R
+import com.appbank.signum.R
 
 /**
  * QR активации приложения — как ActivationModal на ПК.
