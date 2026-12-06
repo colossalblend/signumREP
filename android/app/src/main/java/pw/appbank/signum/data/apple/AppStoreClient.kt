@@ -64,6 +64,9 @@ class AppStoreClient(
 
     fun isReady(): Boolean = !passwordToken.isNullOrBlank() && !dsPersonId.isNullOrBlank()
 
+    /** GUID устройства для Apple; нативный движок получает его как IPATOOL_DEVICE_MAC. */
+    fun deviceGuid(): String = guid
+
     fun clear() {
         passwordToken = null
         dsPersonId = null

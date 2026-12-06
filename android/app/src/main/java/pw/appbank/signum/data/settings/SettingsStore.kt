@@ -52,6 +52,7 @@ class SettingsStore(context: Context) {
         exportsDir = prefs.getString("exports_dir", "") ?: "",
         favoriteAppIds = prefs.getStringSet("favorite_app_ids", emptySet())!!.toList().sorted(),
         ipatoolEngine = normalizeIpatoolEngine(prefs.getString("ipatool_engine", "auto")),
+        storeEngine = normalizeStoreEngine(prefs.getString("store_engine", "kotlin")),
         proxyEnabled = prefs.getBoolean("proxy_enabled", false),
         proxyKind = prefs.getString("proxy_kind", "socks5") ?: "socks5",
         proxyHost = prefs.getString("proxy_host", "") ?: "",
@@ -81,6 +82,7 @@ class SettingsStore(context: Context) {
             putString("exports_dir", settings.exportsDir)
             putStringSet("favorite_app_ids", settings.favoriteAppIds.toSet())
             putString("ipatool_engine", engine)
+            putString("store_engine", normalizeStoreEngine(settings.storeEngine))
             putBoolean("proxy_enabled", settings.proxyEnabled)
             putString("proxy_kind", settings.proxyKind)
             putString("proxy_host", settings.proxyHost)
@@ -98,6 +100,26 @@ class SettingsStore(context: Context) {
             "server" -> "server"
             else -> "usb"
         }
+
+    private fun normalizeStoreEngine(raw: String?): String =
+        when (raw?.trim()?.lowercase()) {
+            "native" -> "native"
+            else -> "kotlin"
+        }
+
+    /**
+     * Секрет этой установки для нативного движка (IPATOOL_MACHINE_ID): из него
+     * ipatool выводит ключ файла аккаунта. В Android нет /etc/machine-id и DMI —
+     * без переменной у всех устройств был бы один и тот же ключ.
+     */
+    @Synchronized
+    fun ipatoolMachineId(): String {
+        secrets.getString("ipatool_machine_id", null)?.takeIf { it.length >= 32 }?.let { return it }
+        val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val id = bytes.joinToString("") { "%02x".format(it) }
+        secrets.edit(commit = true) { putString("ipatool_machine_id", id) }
+        return id
+    }
 
     private fun normalizeIpatoolEngine(raw: String?): String =
         when (raw?.trim()?.lowercase()) {

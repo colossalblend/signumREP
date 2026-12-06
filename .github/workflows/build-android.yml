@@ -9,6 +9,10 @@ name: Build Android
     paths:
       - "android/**"
       - ".github/workflows/build-android.yml"
+      # Нативный движок ipatool-cpp входит в APK (libipatool.so).
+      - "third_party/ipatool-cpp/**"
+      - "!third_party/ipatool-cpp/**/*.md"
+      - "scripts/build-ipatool-cpp.sh"
   pull_request:
     branches:
       - main
@@ -49,6 +53,23 @@ jobs:
           yes | "$sdkmanager" --licenses >/dev/null || true
           "$sdkmanager" "platform-tools" "platforms;android-37.0" "build-tools;36.1.0"
 
+      # Нативный движок App Store (android/ENGINE.md, «Нативный движок
+      # ipatool-cpp»): ipatool-cpp 1.3.7 + патчи Signum, NDK образа GitHub, тот же
+      # рецепт, что в build-ipatool-cpp.yml. Кладётся исполняемым файлом
+      # jniLibs/arm64-v8a/libipatool.so; в git его нет. Только arm64-v8a: папка
+      # x86_64 в jniLibs сменила бы основную ABI на эмуляторе, а libsapsigner.so
+      # есть только под arm64.
+      - name: Build native ipatool engine (NDK, arm64-v8a)
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $NDK"
+          ./scripts/build-ipatool-cpp.sh --android arm64-v8a --ndk "$NDK" \
+            --install-jnilibs --out build/ipatool-android
+          ls -l android/app/src/main/jniLibs/arm64-v8a/
+
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
@@ -79,6 +100,12 @@ jobs:
           if ! grep -a -q 'APK Sig Block 42' "$apk"; then
             echo "::error::APK has no v2/v3 signing block"; exit 1
           fi
+          # Both native executables must be packaged (and extracted on install:
+          # useLegacyPackaging), or the Store client / ipatool engine cannot run.
+          for lib in libsapsigner.so libipatool.so; do
+            unzip -l "$apk" | grep -q "lib/arm64-v8a/$lib" || {
+              echo "::error::APK has no lib/arm64-v8a/$lib"; exit 1; }
+          done
           # The debuggable flag must be off, otherwise the app is a debug build.
           if unzip -p "$apk" AndroidManifest.xml | grep -aq 'debuggable'; then
             echo "::error::APK manifest is debuggable"; exit 1

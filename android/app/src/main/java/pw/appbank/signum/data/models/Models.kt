@@ -361,6 +361,11 @@ data class AppSettings(
     /** Приложения, закреплённые пользователем наверху каталога. */
     val favoriteAppIds: List<String> = emptyList(),
     val ipatoolEngine: String = "auto",
+    /**
+     * Движок App Store: kotlin — свой клиент (AppStoreClient), native —
+     * ipatool-cpp из APK (libipatool.so) с откатом на Kotlin при отказе.
+     */
+    val storeEngine: String = "kotlin",
     /** Прокси для обращений к Apple. Нужен там, где Apple недоступна напрямую. */
     val proxyEnabled: Boolean = false,
     /** socks5 | socks4 | http */
