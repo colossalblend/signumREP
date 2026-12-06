@@ -25,6 +25,20 @@ use std::time::{Duration, Instant};
 const OVERALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// Как часто опрашиваем вывод движка и канал с кодом.
 const POLL: Duration = Duration::from_millis(150);
+/// Движок молчит дольше этого до подсказки кода — считаем, что сессия на
+/// псевдотерминале зависла (так бывало на Windows: «pty-login spawn ok» и
+/// дальше тишина), убиваем её и входим классической схемой без PTY.
+const SILENCE_BEFORE_PROMPT: Duration = Duration::from_secs(45);
+/// После отправленного кода Apple отвечает за секунды; дольше — зависание.
+const SILENCE_AFTER_CODE: Duration = Duration::from_secs(90);
+/// Как часто пишем в журнал, что видно в выводе движка, пока вход идёт.
+const PROGRESS_LOG_EVERY: Duration = Duration::from_secs(10);
+/// Внутренняя пометка: сессия на PTY замолчала, нужен откат на трубы.
+const PTY_SILENT_MARKER: &str = "PTY_LOGIN_SILENT";
+/// После одного зависания PTY до перезапуска Signum входим без него.
+static PTY_DISABLED_AFTER_HANG: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Сколько ждём завершения процесса после kill.
 const TERM_WAIT_MS: u32 = 5000;
 /// Подсказки, на которых ipatool-cpp ждёт код из stdin (main.cpp, cmd_login).
@@ -268,6 +282,10 @@ mod imp {
         if !crate::is_cpp_ipatool(program) {
             return None;
         }
+        if PTY_DISABLED_AFTER_HANG.load(Ordering::Relaxed) {
+            crate::ipatool_debug_log("pty-login skipped: PTY hung earlier in this run, classic login");
+            return None;
+        }
         if let Some(code) = code {
             // Повторный вызов с кодом: код дописываем в живую сессию, если она
             // дожила. Иначе — классический второй запуск с --auth-code.
@@ -365,11 +383,13 @@ mod imp {
                     )))
                 }
                 Err(_) => match inner.await {
+                    Ok(Err(error)) if error == PTY_SILENT_MARKER => None,
                     Ok(result) => Some(result),
                     Err(join) => Some(Err(format!("Вход прерван: {join}"))),
                 },
             },
             result = &mut inner => match result {
+                Ok(Err(error)) if error == PTY_SILENT_MARKER => None,
                 Ok(result) => Some(result),
                 Err(join) => Some(Err(format!("Вход прерван: {join}"))),
             },
@@ -389,6 +409,9 @@ mod imp {
         let mut code_sent: Option<String> = None;
         let mut prompts_at_code = 0usize;
         let mut park_tx = Some(park_tx);
+        let mut last_len = 0usize;
+        let mut last_change = Instant::now();
+        let mut last_progress_log = Instant::now();
 
         loop {
             // Свой флаг (новый вход, сброс стора) или «Отменить» в форме входа.
@@ -413,6 +436,39 @@ mod imp {
             }
 
             let lowered = lowered_output(&session);
+            if lowered.len() != last_len {
+                last_len = lowered.len();
+                last_change = Instant::now();
+            }
+            if last_progress_log.elapsed() >= PROGRESS_LOG_EVERY {
+                last_progress_log = Instant::now();
+                let text = masked_output(&session, code_sent.as_deref());
+                crate::ipatool_debug_log(&format!(
+                    "pty-login waiting elapsed_ms={} output_len={} silent_ms={} parked={} code_sent={} tail={}",
+                    started.elapsed().as_millis(),
+                    last_len,
+                    last_change.elapsed().as_millis(),
+                    parked.is_some(),
+                    code_sent.is_some(),
+                    crate::technical_excerpt(&text, 300)
+                ));
+            }
+            if parked.is_none() && last_change.elapsed() >= SILENCE_BEFORE_PROMPT && !session.finished() {
+                session.kill();
+                PTY_DISABLED_AFTER_HANG.store(true, Ordering::Relaxed);
+                let text = masked_output(&session, None);
+                crate::ipatool_debug_log(&format!(
+                    "pty-login silent for {} ms before any prompt, killing and falling back to classic login; output={}",
+                    last_change.elapsed().as_millis(),
+                    crate::technical_excerpt(&text, 800)
+                ));
+                return Err(PTY_SILENT_MARKER.into());
+            }
+            if code_sent.is_some() && last_change.elapsed() >= SILENCE_AFTER_CODE && !session.finished() {
+                session.kill();
+                crate::ipatool_debug_log("pty-login silent after 2FA code, killed");
+                return Err("Apple не ответил на код подтверждения. Нажмите «Войти» ещё раз.".into());
+            }
             if let Some(code_rx) = parked.as_mut() {
                 if code_sent.is_none() {
                     if let Ok(code) = code_rx.try_recv() {
