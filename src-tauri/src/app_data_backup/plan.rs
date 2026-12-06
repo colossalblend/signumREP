@@ -101,6 +101,27 @@ fn passwords() -> &'static Mutex<HashMap<String, Zeroizing<String>>> {
     P.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Задачи отката, поставленные в этом запуске Signum: только для них
+/// отсутствие пароля значит «не ввели», а не «потерян при перезапуске».
+fn session_jobs() -> &'static Mutex<std::collections::HashSet<String>> {
+    static S: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+pub fn mark_registered_now(job_id: &str) {
+    session_jobs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(job_id.to_string());
+}
+
+pub fn registered_now(job_id: &str) -> bool {
+    session_jobs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(job_id)
+}
+
 pub fn set_password(job_id: &str, password: Option<String>) {
     let mut map = passwords().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match password.filter(|p| !p.is_empty()) {

@@ -724,10 +724,15 @@ pub fn merge_history_apps_cache_with_rap(
     if let Some(x) = rap_xsrf.filter(|s| !s.trim().is_empty()) {
         cache.rap_xsrf = Some(x);
     }
-    cache.updated_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    // Время кэша — это время первой страницы. Догрузка («Загрузить ещё») не
+    // освежает уже лежащие строки, поэтому их возраст не сбрасываем: иначе
+    // старый список после догрузки выглядел бы свежим.
+    if replace || cache.updated_unix == 0 {
+        cache.updated_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+    }
     if let Err(e) = store_history_apps_cache(&cache) {
                                                                               
         eprintln!("[signum] history apps cache write failed: {e}");

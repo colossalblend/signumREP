@@ -25,6 +25,8 @@ function statusLabel(job: InstallJob): string {
     if (job.phase === "auth" || job.phase === "cert" || job.phase === "sign") return "Подпись";
     if (job.phase === "install") return "Установка";
     if (job.phase === "device") return "Устройство";
+    if (job.phase === "backup_data") return "Копия данных";
+    if (job.phase === "restore_data") return "Возврат данных";
     if (exportJob) return "Загрузка";
   }
   const labels: Record<InstallJob["status"], string> = exportJob

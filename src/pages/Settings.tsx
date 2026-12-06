@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowLeftRight, Palette, ChevronRight, ClipboardCopy, Cloud, Database, FileText, FolderOpen, GraduationCap, Info, KeyRound, LoaderCircle, Monitor, Moon, PackageOpen, Play, RefreshCw, Save, Square, Sun, Trash2, Wrench, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useBlocker, useNavigate } from "react-router-dom";
+import { useBlocker, useNavigate, useSearchParams } from "react-router-dom";
 import BonjourNotice from "../components/BonjourNotice";
 import PageHeader from "../components/PageHeader";
 import SettingsTransfer from "../components/SettingsTransfer";
@@ -129,6 +129,15 @@ function settingsSnapshot(s: AppSettings): string {
 
 export default function Settings() {
   const navigate = useNavigate();
+  // Файл .signum, открытый из системы (см. useOpenedFiles).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const importSettingsPath = searchParams.get("importSettings");
+  const clearImportSettingsPath = useCallback(() => {
+    setSearchParams(params => {
+      params.delete("importSettings");
+      return params;
+    }, { replace: true });
+  }, [setSearchParams]);
   // Перечитываем сохранённый шаг, когда обучение закрывается.
   const tourRunning = useTourDemo();
   const tourResumeStep = useMemo(() => (tourRunning ? 0 : savedTourStep()), [tourRunning]);
@@ -936,7 +945,7 @@ export default function Settings() {
           Сохраните все Apple ID с их входами, ключ входа и настройки в один зашифрованный файл,
           а на новом компьютере откройте его — входить заново и вводить коды не придётся.
         </p>
-        <SettingsTransfer disabled={busy} />
+        <SettingsTransfer disabled={busy} importPath={importSettingsPath} onImportPathHandled={clearImportSettingsPath} />
       </section>
 
       <section className="panel mt-5 p-6">
