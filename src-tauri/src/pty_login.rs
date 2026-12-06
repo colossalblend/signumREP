@@ -509,9 +509,10 @@ mod imp {
         use windows_sys::Win32::System::Pipes::CreatePipe;
         use windows_sys::Win32::System::Threading::{
             CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-            InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
-            WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-            LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, STARTUPINFOEXW,
+            InitializeProcThreadAttributeList, ResumeThread, TerminateProcess,
+            UpdateProcThreadAttribute, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
+            EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+            STARTUPINFOEXW,
         };
 
         /// HANDLE в windows-sys — сырой указатель, не Send. В задачи уезжает как
@@ -525,6 +526,9 @@ mod imp {
             input_write: HANDLE,
             output_read: HANDLE,
             process: HANDLE,
+            /// Задание со всем деревом движка (anisette.exe и др. помощники):
+            /// TerminateProcess гасит только сам ipatool.exe.
+            job: Option<crate::child_guard::ProcessJob>,
             pub(super) buffer: Arc<StdMutex<Vec<u8>>>,
             pub(super) eof: Arc<AtomicBool>,
         }
@@ -578,6 +582,7 @@ mod imp {
             }
 
             pub(super) fn kill(&mut self) {
+                crate::child_guard::terminate(&self.job);
                 unsafe {
                     TerminateProcess(self.process, 1);
                 }
@@ -719,7 +724,12 @@ mod imp {
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                // Приостановленным: до первой инструкции движок попадает в
+                // Job Object, и порождённые им помощники умрут вместе с ним.
+                EXTENDED_STARTUPINFO_PRESENT
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | CREATE_NO_WINDOW
+                    | crate::child_guard::CREATE_SUSPENDED,
                 environment
                     .as_ref()
                     .map(|block| block.as_ptr() as *const std::ffi::c_void)
@@ -736,6 +746,19 @@ mod imp {
                 let error = std::io::Error::last_os_error();
                 ClosePseudoConsole(hpc);
                 return Err(format!("CreateProcessW: {error}"));
+            }
+            let job = crate::child_guard::ProcessJob::new()
+                .filter(|job| job.assign_handle(process_info.hProcess));
+            if ResumeThread(process_info.hThread) == u32::MAX {
+                let error = std::io::Error::last_os_error();
+                crate::child_guard::terminate(&job);
+                TerminateProcess(process_info.hProcess, 1);
+                CloseHandle(process_info.hThread);
+                CloseHandle(process_info.hProcess);
+                ClosePseudoConsole(hpc);
+                CloseHandle(input_write);
+                CloseHandle(output_read);
+                return Err(format!("ResumeThread: {error}"));
             }
             CloseHandle(process_info.hThread);
 
@@ -776,6 +799,7 @@ mod imp {
                 input_write,
                 output_read,
                 process: process_info.hProcess,
+                job,
                 buffer,
                 eof,
             })

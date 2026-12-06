@@ -94,7 +94,7 @@ fn ipa_metadata(path: &Path) -> (String, String, String) {
     };
     for i in 0..zip.len() {
         let Ok(mut entry) = zip.by_index(i) else { continue };
-        let name = entry.name();
+        let Ok(name) = entry.name().map(|n| n.into_owned()) else { continue };
         let parts: Vec<&str> = name.split('/').collect();
         if parts.len() != 3 || parts[0] != "Payload" || parts[2] != "Info.plist" {
             continue;

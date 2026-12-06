@@ -8,6 +8,7 @@ mod apple_signing;
 mod apple_store;
 mod app_transfer;
 mod auth_cache;
+mod child_guard;
 mod bank_creds_page;
 mod bank_otp;
 mod diag_log;
@@ -15,6 +16,7 @@ mod history_secrets;
 mod install_server;
 mod ipa_inspect;
 mod pty_login;
+mod settings_transfer;
 mod signing_profile;
 mod store_search;
 mod system_proxy;
@@ -9175,6 +9177,9 @@ struct PurchaseHistoryResult {
     /// Result came from local disk cache (instant reopen).
     #[serde(default)]
     from_cache: bool,
+    /// Когда список был получен от Apple (unix-секунды) — UI пишет «История от …».
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached_at_unix: Option<u64>,
     /// Temporary HTTP debug log path (for diagnosing history login).
     #[serde(skip_serializing_if = "Option::is_none")]
     debug_log_path: Option<String>,
@@ -9302,6 +9307,34 @@ async fn resolve_catalog_bundle_id(input: &mut CatalogInstallInput) {
     }
 }
 
+/// Сохранённая история покупок с диска — без сети, без замка ipatool и без 2FA.
+/// Страница «Аккаунт» показывает её сразу при открытии; `None`, если кэша нет.
+#[tauri::command(async)]
+fn get_cached_purchase_history(
+    app: AppHandle,
+    email: Option<String>,
+) -> Result<Option<PurchaseHistoryResult>, String> {
+    if DEMO_MODE {
+        return Ok(None);
+    }
+    let Some(email) = email
+        .as_deref()
+        .map(normalize_account_email)
+        .filter(|s| !s.is_empty())
+        .or_else(|| active_account_email(&app))
+    else {
+        return Ok(None);
+    };
+    let Some(cache) = history_secrets::load_history_apps_cache(&email) else {
+        return Ok(None);
+    };
+    if cache.apps.is_empty() {
+        return Ok(None);
+    }
+    let detailed = load_settings(&app).map(|s| s.detailed_errors).unwrap_or(false);
+    Ok(Some(history_result_from_cache(email, cache, detailed)))
+}
+
 /// Full Apple ID purchase history — pure HTTP (no browser).
 #[tauri::command]
 async fn fetch_purchase_history(
@@ -9327,6 +9360,7 @@ async fn fetch_purchase_history(
             next_batch_id: None,
             session_saved: true,
             from_cache: false,
+            cached_at_unix: None,
             debug_log_path: None,
             source: HISTORY_SOURCE_REPORTPROBLEM.into(),
         });
@@ -9400,6 +9434,20 @@ async fn fetch_purchase_history(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    // ---- Instant reopen: local apps cache (no network, no 2FA) ----
+    // Читается до замка ipatool: пока идёт вход («Отложено: идёт вход…»), кэш всё равно открывается.
+    // `load_all` is an explicit pagination action. It must bypass this early
+    // return and continue at Path 0 with the persisted nextBatchId.
+    if two_factor.is_none() && !resend && !load_more && !load_all && !force_refresh {
+        if let Some(cache) = history_secrets::load_history_apps_cache(&email) {
+            if !cache.apps.is_empty() {
+                let result = history_result_from_cache(email.clone(), cache, detailed);
+                // Best-effort: replace app.store.* / empty with real bundle ids via iTunes.
+                return Ok(enrich_history_cache_bundle_ids(&email, result).await);
+            }
+        }
+    }
+
     // Serialize with ipatool ops so we don't hammer Apple from two places.
     let _guard = lock_ipatool_background(&state.ipatool_lock, "обновления истории покупок").await?;
 
@@ -9435,6 +9483,7 @@ async fn fetch_purchase_history(
                             next_batch_id: None,
                             session_saved,
                             from_cache: false,
+                            cached_at_unix: None,
                             debug_log_path: debug_path,
                             source: HISTORY_SOURCE_REPORTPROBLEM.into(),
                         });
@@ -9450,19 +9499,6 @@ async fn fetch_purchase_history(
             }
         }
         // No living pending → full SRP below will request a fresh code once.
-    }
-
-    // ---- Instant reopen: local apps cache (no network, no 2FA) ----
-    // `load_all` is an explicit pagination action. It must bypass this early
-    // return and continue at Path 0 with the persisted nextBatchId.
-    if two_factor.is_none() && !resend && !load_more && !load_all && !force_refresh {
-        if let Some(cache) = history_secrets::load_history_apps_cache(&email) {
-            if !cache.apps.is_empty() {
-                let result = history_result_from_cache(email.clone(), cache, detailed);
-                // Best-effort: replace app.store.* / empty with real bundle ids via iTunes.
-                return Ok(enrich_history_cache_bundle_ids(&email, result).await);
-            }
-        }
     }
 
     // ---- «Попробовать без кода»: библиотека ipatool (list-purchases, DAAP) ----
@@ -9622,6 +9658,7 @@ async fn fetch_purchase_history(
                     next_batch_id: None,
                     session_saved,
                     from_cache: false,
+                    cached_at_unix: None,
                     debug_log_path: None,
                     source: HISTORY_SOURCE_REPORTPROBLEM.into(),
                 });
@@ -9675,6 +9712,7 @@ async fn fetch_purchase_history(
                 next_batch_id: None,
                 session_saved,
                 from_cache: false,
+                cached_at_unix: None,
                 debug_log_path: debug_path,
                 source: HISTORY_SOURCE_REPORTPROBLEM.into(),
             });
@@ -9694,6 +9732,7 @@ async fn fetch_purchase_history(
                     next_batch_id: None,
                     session_saved,
                     from_cache: false,
+                    cached_at_unix: None,
                     debug_log_path: debug_path,
                     source: HISTORY_SOURCE_REPORTPROBLEM.into(),
                 });
@@ -10361,6 +10400,7 @@ fn history_result_from_cache(
     detailed: bool,
 ) -> PurchaseHistoryResult {
     let next_batch_id = cache.next_batch_id.clone();
+    let updated_unix = cache.updated_unix;
     let source = cache
         .source
         .clone()
@@ -10383,6 +10423,7 @@ fn history_result_from_cache(
         next_batch_id: if has_more { next_batch_id } else { None },
         session_saved,
         from_cache: true,
+        cached_at_unix: (updated_unix > 0).then_some(updated_unix),
         debug_log_path: if detailed {
             apple_history::last_debug_log_path()
         } else {
@@ -10576,6 +10617,7 @@ async fn finalize_purchase_history_result(
         next_batch_id: if has_more { next_batch_id } else { None },
         session_saved,
         from_cache: false,
+        cached_at_unix: (cache.updated_unix > 0).then_some(cache.updated_unix),
         debug_log_path: if detailed {
             apple_history::last_debug_log_path()
         } else {
@@ -16980,7 +17022,14 @@ async fn run_process_inner(
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         const IDLE_PRIORITY_CLASS: u32 = 0x00000040;
-        command.creation_flags(CREATE_NO_WINDOW | if low_priority { IDLE_PRIORITY_CLASS } else { 0 });
+        // Приостановленным: до первой инструкции процесс попадает в Job Object
+        // (attach_suspended ниже), и всё, что он породит (anisette.exe и др.),
+        // умирает вместе с ним при отмене или таймауте.
+        command.creation_flags(
+            CREATE_NO_WINDOW
+                | child_guard::CREATE_SUSPENDED
+                | if low_priority { IDLE_PRIORITY_CLASS } else { 0 },
+        );
     }
     if should_log_helper_process(program) {
         ipatool_debug_log(&format!(
@@ -17002,6 +17051,15 @@ async fn run_process_inner(
         ipatool_debug_log(&detail);
         detail
     })?;
+    let job = match child.id().map(child_guard::attach_suspended) {
+        Some(Ok(job)) => job,
+        Some(Err(error)) => {
+            let _ = child.kill().await;
+            ipatool_debug_log(&format!("job attach failed: {error}"));
+            return Err("Не удалось запустить вспомогательный компонент Signum.".into());
+        }
+        None => None,
+    };
     let stdout = child
         .stdout
         .take()
@@ -17021,6 +17079,7 @@ async fn run_process_inner(
         // «Отменить» в форме входа: движок входа убиваем сразу, а не ждём
         // до 180 с его таймаута — и замок ipatool освобождается.
         if login_command && active_login_cancelled() {
+            child_guard::terminate(&job);
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             ipatool_debug_log("login process killed: cancelled by user");
@@ -17028,6 +17087,7 @@ async fn run_process_inner(
         }
         // Вход ждёт замок, а его держит фоновая задача — её движок уступает.
         if should_yield_process_to_login(program, args) {
+            child_guard::terminate(&job);
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             ipatool_debug_log(&format!(
@@ -17037,6 +17097,7 @@ async fn run_process_inner(
             return Err(YIELDED_TO_LOGIN.into());
         }
         if args.iter().any(|arg| arg == "kbsync") && kbsync_cancel_requested() {
+            child_guard::terminate(&job);
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             return Err("KBSYNC_CANCELLED".into());
@@ -17044,7 +17105,8 @@ async fn run_process_inner(
         if let Some(progress) = progress.as_ref() {
             let state = progress.app.state::<AppState>();
             if is_job_cancelled(&state, &progress.job_id) {
-                let _ = child.kill().await;
+                child_guard::terminate(&job);
+            let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
                 return Err("Загрузка отменена".into());
             }
@@ -17063,7 +17125,8 @@ async fn run_process_inner(
             if install_complete_since
                 .is_some_and(|since| since.elapsed() >= IDEVICEINSTALLER_EXIT_GRACE)
             {
-                let _ = child.kill().await;
+                child_guard::terminate(&job);
+            let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
                 return Ok(output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n"));
             }
@@ -17075,6 +17138,7 @@ async fn run_process_inner(
         if process_deadline_passed(started.elapsed(), idle_since, duration)
             && install_complete_since.is_none()
         {
+            child_guard::terminate(&job);
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
@@ -17106,7 +17170,9 @@ async fn run_process_inner(
     };
     // Процесс вышел, но конец трубы мог унаследовать порождённый им помощник
     // (anisette, kbsync): тогда EOF не придёт, пока жив помощник, а мы держали
-    // бы ipatool_lock. Дочитываем с ограничением, как после kill.
+    // бы ipatool_lock. На Windows осиротевших помощников гасит задание, а
+    // дочитываем всё равно с ограничением, как после kill.
+    child_guard::terminate(&job);
     drain_killed_child_output(&mut out_task, &mut err_task).await;
     let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
     let diagnostic_text = if args.iter().any(|arg| arg == "kbsync") {
@@ -17201,7 +17267,7 @@ fn cached_ipa_metadata(
         let mut archive = zip::ZipArchive::new(file).ok()?;
         for index in 0..archive.len() {
             let mut file = archive.by_index(index).ok()?;
-            let name = file.name().to_string();
+            let Ok(name) = file.name().map(|n| n.into_owned()) else { continue };
             if name.starts_with("Payload/") && name.ends_with(".app/Info.plist") && name.matches('/').count() == 2 {
                 let mut data = vec![];
                 file.read_to_end(&mut data).ok()?;
@@ -21079,6 +21145,9 @@ fn delete_cached_ipa(app: AppHandle, input: CachedIpaInput) -> Result<(), String
 
 #[tauri::command(async)]
 fn clear_cache(app: AppHandle) -> Result<(), String> {
+    // Сохранённые списки истории покупок — тоже кэш: после очистки страница
+    // «Аккаунт» запросит историю у Apple заново.
+    history_secrets::delete_all_history_apps_caches();
     let dir = PathBuf::from(load_settings(&app)?.downloads_dir);
     if !dir.exists() {
         return Ok(());
@@ -22295,7 +22364,8 @@ fn remove_windows_icloud_msstore() -> bool {
 
 /// Fully uninstall desktop iCloud and/or iTunes via Windows Uninstall registry.
 /// Elevated. Exit codes: 0 ok / nothing to do, 1223 UAC cancel, else error.
-/// product: "icloud" | "itunes" | "both"
+/// product: "icloud" | "itunes" | "both" | "amds" | "bonjour"
+/// (iTunes/iCloud/both забирают с собой и Bonjour от Apple.)
 #[cfg(target_os = "windows")]
 async fn uninstall_windows_apple_desktop_products(product: &str) -> Result<i32, String> {
     let script_body = r#"
@@ -22305,8 +22375,14 @@ $target = $env:SIGNUM_UNINSTALL_TARGET
 if ([string]::IsNullOrWhiteSpace($target)) { $target = 'both' }
 $target = $target.ToLowerInvariant()
 
-function Match-Product([string]$name) {
+function Match-Product([string]$name, [string]$publisher) {
   if ([string]::IsNullOrWhiteSpace($name)) { return $false }
+  # Bonjour приходит вместе с полным iTunes/iCloud и остаётся после их
+  # удаления; Signum он не нужен, а его mdnsNSP.dll Windows 11 с защитой LSA
+  # блокирует с предупреждением. Удаляем вместе с ними (или отдельно — 'bonjour').
+  if ($name -match '(?i)^Bonjour(\s|$)' -and $publisher -match '(?i)Apple') {
+    if (@('itunes','icloud','both','bonjour') -contains $target) { return $true }
+  }
   if ($target -eq 'icloud' -or $target -eq 'both') {
     if ($name -match '(?i)^iCloud(\s|$|for)') { return $true }
   }
@@ -22381,7 +22457,8 @@ foreach ($root in $roots) {
     Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object {
       try {
         $dn = [string]$_.GetValue('DisplayName')
-        if (-not (Match-Product $dn)) { return }
+        $pub = [string]$_.GetValue('Publisher')
+        if (-not (Match-Product $dn $pub)) { return }
         $quiet = [string]$_.GetValue('QuietUninstallString')
         $uninst = [string]$_.GetValue('UninstallString')
         $entries += [pscustomobject]@{
@@ -22455,6 +22532,128 @@ exit 0
         .map_err(|_| "Не удалось запустить удаление. Повторите.".to_string())?;
 
     Ok(output.status.code().unwrap_or(-1))
+}
+
+/// Bonjour от Apple на этом компьютере. Signum он не нужен: для iPhone по USB
+/// хватает службы Apple Mobile Device. Bonjour остаётся от полного iTunes или
+/// iCloud, а его сетевой модуль mdnsNSP.dll (поставщик имён Winsock) не
+/// подписан для защищённого LSA: на Windows 11 с включённой «Защитой
+/// локальной системы безопасности» Windows блокирует его загрузку и
+/// показывает окно «Помощника по совместимости». Это безвредно, но пугает.
+#[derive(Debug, Clone, Default, Serialize)]
+struct BonjourStatus {
+    /// Запись удаления «Bonjour» с издателем Apple.
+    installed: bool,
+    /// Program Files\Bonjour\mdnsNSP.dll ещё на диске (до перезагрузки
+    /// после удаления — тоже).
+    files_present: bool,
+    version: Option<String>,
+    /// Включена защита LSA (RunAsPPL) — из-за неё и предупреждение.
+    lsa_protection: bool,
+    /// Полный iTunes: без Bonjour он работает, но не найдёт AirPlay и
+    /// общие медиатеки в сети.
+    itunes_installed: bool,
+}
+
+#[cfg(target_os = "windows")]
+async fn windows_bonjour_status() -> BonjourStatus {
+    let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$installed = 0; $files = 0; $lsa = 0; $version = ''
+foreach ($root in @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+)) {
+  Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object {
+    $dn = [string]$_.GetValue('DisplayName')
+    $pub = [string]$_.GetValue('Publisher')
+    if ($dn -match '(?i)^Bonjour(\s|$)' -and $pub -match '(?i)Apple') {
+      $installed = 1
+      $version = [string]$_.GetValue('DisplayVersion')
+    }
+  }
+}
+foreach ($pf in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432)) {
+  if ($pf -and (Test-Path -LiteralPath (Join-Path $pf 'Bonjour\mdnsNSP.dll'))) { $files = 1 }
+}
+$l = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -ErrorAction SilentlyContinue
+if ($null -ne $l) {
+  if ([int]$l.RunAsPPL -ge 1 -or [int]$l.RunAsPPLBoot -ge 1) { $lsa = 1 }
+}
+Write-Output ("{0}|{1}|{2}|{3}" -f $installed, $files, $lsa, $version)
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .output()
+        .await;
+    let text = output
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default();
+    let line = text.lines().last().unwrap_or("");
+    let mut parts = line.split('|');
+    let mut flag = || parts.next().is_some_and(|v| v.trim() == "1");
+    let installed = flag();
+    let files_present = flag();
+    let lsa_protection = flag();
+    let version = parts
+        .next()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    BonjourStatus {
+        installed,
+        files_present,
+        version,
+        lsa_protection,
+        itunes_installed: (installed || files_present) && windows_itunes_installed(),
+    }
+}
+
+#[tauri::command]
+async fn bonjour_status() -> Result<BonjourStatus, String> {
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_bonjour_status().await)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(BonjourStatus::default())
+    }
+}
+
+/// Удаляет Bonjour (только запись с издателем Apple) через msiexec /x с
+/// правами администратора. Возвращает состояние после удаления.
+#[tauri::command]
+async fn uninstall_bonjour() -> Result<BonjourStatus, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let code = uninstall_windows_apple_desktop_products("bonjour").await?;
+        if code == 1223 {
+            return Err("Удаление отменено. Нажмите «Да» в запросе Windows и повторите.".into());
+        }
+        let mut status = windows_bonjour_status().await;
+        for _ in 0..5 {
+            if !status.installed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            status = windows_bonjour_status().await;
+        }
+        if status.installed {
+            return Err(
+                "Bonjour удалить не удалось. Удалите его в параметрах Windows → Приложения.".into(),
+            );
+        }
+        Ok(status)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(BonjourStatus::default())
+    }
 }
 
 /// Force-remove desktop iCloud + iTunes so a clean reinstall can proceed.
@@ -23034,6 +23233,118 @@ async fn install_media_feature_pack(app: &AppHandle) -> Result<bool, String> {
         .into())
 }
 
+/// Скачивает AppleMobileDeviceSupport64.msi в `target`: с нашего зеркала, а
+/// если оно недоступно — достаёт его из установщика iTunes с сайта Apple.
+/// Полный установщик iTunes на Windows 10+ не запускаем никогда: вместе с
+/// iTunes он ставит Bonjour, чей mdnsNSP.dll Windows 11 с включённой защитой
+/// LSA блокирует и показывает окно «Помощника по совместимости». Signum
+/// Bonjour не нужен — только служба Apple Mobile Device.
+#[cfg(target_os = "windows")]
+async fn download_amds_msi(
+    app: &AppHandle,
+    target: &Path,
+    progress: Option<(f64, f64)>,
+) -> Result<(), String> {
+    let mirror = signum_mirror_url(AMDS_MIRROR_NAME);
+    match download_setup_with_fallback(app, &[mirror.as_str()], target, "драйвер Apple", 500_000, progress).await {
+        Ok(()) => return Ok(()),
+        Err(error) => {
+            ipatool_debug_log(&format!("amds mirror failed, extracting from iTunes setup: {error}"));
+        }
+    }
+    let setup = std::env::temp_dir().join("Signum-iTunes64Setup-for-AMDS.exe");
+    let itunes_mirror = signum_mirror_url(ITUNES_SETUP_MIRROR_NAME);
+    download_setup_with_fallback(
+        app,
+        &[ITUNES_SETUP_URL_PRIMARY, itunes_mirror.as_str()],
+        &setup,
+        "драйвер Apple",
+        500_000,
+        progress,
+    )
+    .await?;
+    emit_icloud_progress(
+        app,
+        "downloading",
+        progress.map_or(55.0, |(_, to)| to),
+        "Достаём драйвер Apple из установщика iTunes…",
+    );
+    let result = extract_amds_from_itunes_setup(&setup, target).await;
+    let _ = tokio::fs::remove_file(&setup).await;
+    result
+}
+
+/// iTunes64Setup.exe — самораспаковывающийся архив с отдельными .msi (iTunes,
+/// Apple Application Support, Apple Mobile Device Support, Bonjour). Ключ
+/// `/extract <папка>` только распаковывает их, ничего не устанавливая. Перед
+/// запуском проверяем подпись Apple; подпись самого .msi проверит
+/// run_apple_installer_interactive.
+#[cfg(target_os = "windows")]
+async fn extract_amds_from_itunes_setup(setup: &Path, target: &Path) -> Result<(), String> {
+    const FAILED: &str = "Не удалось подготовить драйвер Apple. Проверьте интернет и нажмите «Повторить».";
+    let dir = std::env::temp_dir().join("Signum-iTunesExtract");
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| FAILED.to_string())?;
+    let setup_s = setup.to_string_lossy().replace('\'', "''");
+    let dir_s = dir.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $sig = Get-AuthenticodeSignature -LiteralPath '{setup_s}'; \
+         if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Apple Inc\\.') {{ exit 9001 }}; \
+         $p = Start-Process -FilePath '{setup_s}' -ArgumentList @('/extract', '\"{dir_s}\"') -PassThru -Wait -WindowStyle Hidden; \
+         if ($null -eq $p) {{ exit 1 }}; \
+         exit $p.ExitCode"
+    );
+    let run = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .output();
+    let code = match tokio::time::timeout(Duration::from_secs(600), run).await {
+        Ok(Ok(out)) => out.status.code().unwrap_or(-1),
+        _ => -1,
+    };
+    if code == 9001 {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        return Err("Установщик iTunes не прошёл проверку подписи Apple. Нажмите «Повторить».".into());
+    }
+    // Код выхода у распаковщика ненадёжен — ищем сам файл.
+    let found = find_file_case_insensitive(&dir, AMDS_MIRROR_NAME, 3);
+    let result = match found {
+        Some(msi) => tokio::fs::copy(&msi, target).await.map(|_| ()).map_err(|_| FAILED.to_string()),
+        None => {
+            ipatool_debug_log(&format!("iTunes /extract: {AMDS_MIRROR_NAME} not found, exit {code}"));
+            Err(FAILED.to_string())
+        }
+    };
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    result
+}
+
+#[cfg(target_os = "windows")]
+fn find_file_case_insensitive(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            subdirs.push(path);
+        } else if path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+        {
+            return Some(path);
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    subdirs
+        .iter()
+        .find_map(|sub| find_file_case_insensitive(sub, name, depth - 1))
+}
+
 /// Run Apple setup EXE interactively (NO quiet/silent flags) with UAC elevation.
 #[cfg(target_os = "windows")]
 async fn run_apple_installer_interactive(
@@ -23299,7 +23610,7 @@ async fn ensure_icloud_dependency(
             // Windows 10+ получает один драйвер Apple вместо iTunes целиком; на
             // 7/8/8.1 — iTunes 12.10.11 (в нём свой USB-драйвер). Если драйвер
             // не скачается с зеркала, ниже откатимся на iTunes с сайта Apple.
-            let mut driver_only = !windows_before_10();
+            let driver_only = !windows_before_10();
             let mut need_icloud = SIGNUM_NEEDS_ICLOUD && (force || !windows_icloud_installed());
             let mut need_itunes = force || !device_support_installed(driver_only);
             let mfp_ok = windows_media_feature_pack_present();
@@ -23416,7 +23727,7 @@ async fn ensure_icloud_dependency(
                 let name = if driver_only { AMDS_MIRROR_NAME } else { itunes_setup_sources().1 };
                 std::env::temp_dir().join(format!("Signum-{name}"))
             };
-            let mut itunes_target = itunes_target_for(driver_only);
+            let itunes_target = itunes_target_for(driver_only);
 
             // Re-check right before download (user may have installed while modal was open).
             // force keeps both installers on the path for repair/reinstall.
@@ -23478,7 +23789,9 @@ async fn ensure_icloud_dependency(
                         }
                     },
                     async {
-                        if do_itunes {
+                        if do_itunes && driver_only {
+                            download_amds_msi(&app_itunes, &itunes_path, None).await
+                        } else if do_itunes {
                             let sources: Vec<&str> = itunes_sources.iter().map(String::as_str).collect();
                             download_setup_with_fallback(
                                 &app_itunes,
@@ -23494,20 +23807,10 @@ async fn ensure_icloud_dependency(
                         }
                     },
                 );
-                // Драйвер лежит только на нашем зеркале. Недоступно оно — берём
-                // iTunes целиком у Apple, как раньше.
-                let itunes_dl = match itunes_dl {
-                    Err(error) if driver_only => {
-                        ipatool_debug_log(&format!("amds mirror failed, falling back to iTunes: {error}"));
-                        driver_only = false;
-                        itunes_target = itunes_target_for(false);
-                        let sources = device_support_sources(false);
-                        let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
-                        download_setup_with_fallback(&app, &sources, &itunes_target, "iTunes", 500_000, None)
-                            .await
-                    }
-                    other => other,
-                };
+                // Драйвер лежит на нашем зеркале. Недоступно оно — download_amds_msi
+                // достаёт тот же .msi из установщика iTunes с сайта Apple. Сам
+                // установщик iTunes на Windows 10+ больше не запускаем: он ставит
+                // Bonjour, а Windows 11 с защитой LSA ругается на его mdnsNSP.dll.
 
                 match (icloud_dl, itunes_dl) {
                     (Ok(()), Ok(())) => {
@@ -23612,7 +23915,9 @@ async fn ensure_icloud_dependency(
                     .await
                     .ok()
                     .is_some_and(|meta| meta.len() > 500_000);
-                if !have_itunes_setup {
+                if !have_itunes_setup && driver_only {
+                    download_amds_msi(&app, &itunes_target, Some((80.0, 88.0))).await?;
+                } else if !have_itunes_setup {
                     let sources = device_support_sources(driver_only);
                     let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
                     download_setup_with_fallback(
@@ -25916,6 +26221,9 @@ fn main() {
             get_ipatool_engine_status,
             get_app_version_info,
             save_settings,
+            settings_transfer::export_signum_settings,
+            settings_transfer::inspect_signum_file,
+            settings_transfer::import_signum_settings,
             set_background_mode,
             take_legacy_logout_notice,
             macos_install_location_hint,
@@ -25953,6 +26261,7 @@ fn main() {
             enqueue_catalog_installs,
             find_app_store_version_for_device,
             fetch_purchase_history,
+            get_cached_purchase_history,
             list_store_regions,
             preview_store_region_address,
             list_store_region_addresses,
@@ -26011,6 +26320,8 @@ fn main() {
             install_downloaded_update,
             check_icloud_installed,
             ensure_icloud_dependency,
+            bonjour_status,
+            uninstall_bonjour,
             open_icloud_manual_install,
             open_media_feature_pack,
             open_optional_features,

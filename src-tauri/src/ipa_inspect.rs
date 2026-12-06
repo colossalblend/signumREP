@@ -298,7 +298,8 @@ pub fn inspect_ipa_file(path: &Path) -> IpaInspect {
     let mut names: Vec<String> = Vec::new();
     for i in 0..archive.len() {
         if let Ok(entry) = archive.by_index(i) {
-            let name = entry.name().replace('\\', "/");
+            let Ok(name) = entry.name() else { continue };
+            let name = name.replace('\\', "/");
             names.push(name.clone());
             if name.starts_with("Payload/")
                 && name.ends_with(".app/Info.plist")
