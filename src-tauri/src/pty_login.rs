@@ -268,13 +268,18 @@ fn prompt_count(lowered: &str) -> usize {
 
 /// Вход в настоящем окне консоли — как у IPA_Downloader. Движок видит живой
 /// терминал, сам спрашивает код 2FA в этом окне, человек вводит его там же.
-/// Signum вывод не читает и ждёт только код выхода; окно не закрывается,
-/// пока человек не нажмёт Enter, чтобы можно было прочитать ответ движка.
+/// Signum вывод не читает и ждёт только код выхода движка (через файл), а не
+/// закрытия окна: иначе после успешного входа Signum крутил вход, пока окно
+/// ждало Enter.
 #[cfg(target_os = "windows")]
 mod visible_console {
     use super::*;
     use std::os::windows::process::CommandExt;
 
+    /// Код выхода движка скрипт сразу пишет в файл SIGNUM_EXIT_FILE: Signum
+    /// продолжает вход по нему, не дожидаясь, пока человек закроет окно.
+    /// При успехе окно закрывается само через 5 с, при ошибке ждёт Enter,
+    /// чтобы ответ движка можно было прочитать.
     const SCRIPT: &str = "$ErrorActionPreference = 'Continue'; \
         $host.UI.RawUI.WindowTitle = 'Signum - вход в Apple ID (видимая консоль)'; \
         $a = @(ConvertFrom-Json $env:SIGNUM_IPATOOL_ARGS); \
@@ -282,9 +287,16 @@ mod visible_console {
         Write-Host ''; \
         & $env:SIGNUM_IPATOOL @a; \
         $c = $LASTEXITCODE; \
+        if ($null -eq $c) { $c = 1 }; \
+        try { [IO.File]::WriteAllText($env:SIGNUM_EXIT_FILE, [string]$c) } catch {}; \
         Write-Host ''; \
         Write-Host ('Код выхода движка: ' + $c); \
-        Read-Host 'Нажмите Enter, чтобы закрыть окно и вернуться в Signum' | Out-Null; \
+        if ($c -eq 0) { \
+            Write-Host 'Вход выполнен, Signum продолжает. Окно закроется через 5 секунд.'; \
+            Start-Sleep -Seconds 5 \
+        } else { \
+            Read-Host 'Нажмите Enter, чтобы закрыть окно' | Out-Null \
+        }; \
         exit $c";
 
     pub(super) async fn login(program: &str, args: &[String]) -> Result<(), String> {
@@ -309,6 +321,16 @@ mod visible_console {
             "SIGNUM_IPATOOL_ARGS",
             serde_json::to_string(&args).unwrap_or_else(|_| "[]".into()),
         );
+        let exit_file = std::env::temp_dir().join(format!(
+            "signum-login-exit-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_file(&exit_file);
+        command.env("SIGNUM_EXIT_FILE", &exit_file);
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         command.creation_flags(CREATE_NEW_CONSOLE);
         let mut child = command
@@ -331,26 +353,49 @@ mod visible_console {
                     "Вход отменён.".into()
                 });
             }
+            // Движок закончил — дальше окно только показывает итог; Signum
+            // не ждёт, пока его закроют.
+            if let Some(code) = std::fs::read_to_string(&exit_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<i32>().ok())
+            {
+                let _ = std::fs::remove_file(&exit_file);
+                crate::ipatool_debug_log(&format!(
+                    "visible-console engine exit code={code} elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ));
+                // Окно закроется само (успех) или по Enter (ошибка): не держим
+                // процесс зомби — дожидаемся его в фоне.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return exit_result(Some(code));
+            }
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    let _ = std::fs::remove_file(&exit_file);
                     let code = status.code();
                     crate::ipatool_debug_log(&format!(
                         "visible-console login exit code={code:?} elapsed_ms={}",
                         started.elapsed().as_millis()
                     ));
-                    return if code == Some(0) {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "Вход в видимой консоли не прошёл (код выхода {}). Ответ движка — в окне консоли.",
-                            code.map(|c| c.to_string()).unwrap_or_else(|| "неизвестен".into())
-                        ))
-                    };
+                    return exit_result(code);
                 }
                 Ok(None) => {}
                 Err(error) => return Err(format!("Окно консоли входа: {error}")),
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    fn exit_result(code: Option<i32>) -> Result<(), String> {
+        if code == Some(0) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Вход в видимой консоли не прошёл (код выхода {}). Ответ движка — в окне консоли.",
+                code.map(|c| c.to_string()).unwrap_or_else(|| "неизвестен".into())
+            ))
         }
     }
 
