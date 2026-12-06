@@ -22338,7 +22338,8 @@ fn remove_windows_icloud_msstore() -> bool {
 
 /// Fully uninstall desktop iCloud and/or iTunes via Windows Uninstall registry.
 /// Elevated. Exit codes: 0 ok / nothing to do, 1223 UAC cancel, else error.
-/// product: "icloud" | "itunes" | "both"
+/// product: "icloud" | "itunes" | "both" | "amds" | "bonjour"
+/// (iTunes/iCloud/both забирают с собой и Bonjour от Apple.)
 #[cfg(target_os = "windows")]
 async fn uninstall_windows_apple_desktop_products(product: &str) -> Result<i32, String> {
     let script_body = r#"
@@ -22348,8 +22349,14 @@ $target = $env:SIGNUM_UNINSTALL_TARGET
 if ([string]::IsNullOrWhiteSpace($target)) { $target = 'both' }
 $target = $target.ToLowerInvariant()
 
-function Match-Product([string]$name) {
+function Match-Product([string]$name, [string]$publisher) {
   if ([string]::IsNullOrWhiteSpace($name)) { return $false }
+  # Bonjour приходит вместе с полным iTunes/iCloud и остаётся после их
+  # удаления; Signum он не нужен, а его mdnsNSP.dll Windows 11 с защитой LSA
+  # блокирует с предупреждением. Удаляем вместе с ними (или отдельно — 'bonjour').
+  if ($name -match '(?i)^Bonjour(\s|$)' -and $publisher -match '(?i)Apple') {
+    if (@('itunes','icloud','both','bonjour') -contains $target) { return $true }
+  }
   if ($target -eq 'icloud' -or $target -eq 'both') {
     if ($name -match '(?i)^iCloud(\s|$|for)') { return $true }
   }
@@ -22424,7 +22431,8 @@ foreach ($root in $roots) {
     Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object {
       try {
         $dn = [string]$_.GetValue('DisplayName')
-        if (-not (Match-Product $dn)) { return }
+        $pub = [string]$_.GetValue('Publisher')
+        if (-not (Match-Product $dn $pub)) { return }
         $quiet = [string]$_.GetValue('QuietUninstallString')
         $uninst = [string]$_.GetValue('UninstallString')
         $entries += [pscustomobject]@{
