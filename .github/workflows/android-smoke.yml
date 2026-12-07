@@ -91,6 +91,9 @@ jobs:
           api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
+          # Настоящий размер телефона: на AVD по умолчанию (320×640) шапка
+          # каталога занимает весь экран, и карточек не видно вовсе.
+          profile: pixel_6
           ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot

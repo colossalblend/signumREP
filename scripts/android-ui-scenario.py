@@ -154,8 +154,17 @@ def wait_until(pred, timeout, every=3):
     return nodes
 
 
+def screen_size():
+    m = re.search(r"(\d+)x(\d+)", adb("shell", "wm", "size").split("Override")[-1])
+    return (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+
+
+W, H = screen_size()
+
+
 def swipe_up():
-    adb("shell", "input", "swipe", "540", "1900", "540", "700", "400")
+    x = W // 2
+    adb("shell", "input", "swipe", str(x), str(int(H * 0.75)), str(x), str(int(H * 0.3)), "400")
     time.sleep(1.5)
 
 
@@ -192,7 +201,7 @@ def restart():
 # ── Сценарий ────────────────────────────────────────────────────────────────
 
 log(f"Android {adb('shell', 'getprop', 'ro.build.version.release').strip()} "
-    f"(API {adb('shell', 'getprop', 'ro.build.version.sdk').strip()}), пакет {PKG}")
+    f"(API {adb('shell', 'getprop', 'ro.build.version.sdk').strip()}), экран {W}x{H}, пакет {PKG}")
 
 # 1. Первый запуск с чистыми данными: обучение.
 adb("shell", "pm", "clear", PKG)
@@ -251,7 +260,7 @@ else:
 restart()
 tap_label("Каталог", exact=True)
 nodes = wait_until(lambda ns: len(texts(ns)) > 25, 30)
-cards = [n for n in nodes if n["clickable"] and n["bounds"][1] > 400 and n["pkg"] == PKG]
+cards = [n for n in nodes if n["clickable"] and n["bounds"][1] > H * 0.4 and n["bounds"][3] < H * 0.85 and n["pkg"] == PKG]
 if cards:
     tap(*center(cards[len(cards) // 2]["bounds"]))
     time.sleep(4)
