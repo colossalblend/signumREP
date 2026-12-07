@@ -11,6 +11,9 @@ EVENTS="${EVENTS:-4000}"
 
 adb wait-for-device
 adb shell getprop ro.product.cpu.abilist | tee -a "$OUT/status.txt"
+# Окна «приложение не отвечает» системы эмулятора (лаунчер тормозит на
+# программной отрисовке) закрывают собой экран — не показываем их.
+adb shell settings put global hide_error_dialogs 1 || true
 adb logcat -c || true
 start_logcat() {
   adb logcat -v threadtime >> "$OUT/logcat.txt" 2>&1 &
@@ -100,12 +103,15 @@ awk -v pkg="$PKG" '
   /AndroidRuntime: FATAL EXCEPTION/ { flush(); grab = 1; n = 0; blk = "-----\n" $0 "\n"; next }
   grab && /AndroidRuntime:/ { blk = blk $0 "\n"; if (index($0, "Process: " pkg)) mine = 1; if (++n > 80) { grab = 0; flush() } ; next }
   grab { grab = 0; flush() }
-  /ANR in / && index($0, pkg) { print "-----"; print }
   END { flush() }
 ' "$OUT/logcat.txt" > "$OUT/crashes.txt"
 for f in "$OUT"/monkey-*.txt; do
-  awk -v pkg="$PKG" 'index($0, "// CRASH: " pkg) || index($0, "// NOT RESPONDING: " pkg) { on = 1 } on { print; if (++n > 40) { on = 0; n = 0 } }' "$f" >> "$OUT/crashes.txt"
+  awk -v pkg="$PKG" 'index($0, "// CRASH: " pkg) { on = 1 } on { print; if (++n > 40) { on = 0; n = 0 } }' "$f" >> "$OUT/crashes.txt"
 done
+# ANR — отдельно: на эмуляторе с программной отрисовкой они бывают и у
+# системных приложений, это сигнал о тормозах, а не падение.
+grep -h "ANR in $PKG\|Reason: Input dispatching" "$OUT/logcat.txt" "$OUT"/monkey-*.txt 2>/dev/null | sort -u > "$OUT/anr.txt"
+echo "anr_lines=$(wc -l < "$OUT/anr.txt")" >> "$OUT/status.txt"
 
 # Обратная трассировка по карте R8, если она пришла вместе с APK.
 MAP="$(ls "$(dirname "$APK")"/mapping*.txt 2>/dev/null | head -n 1)"

@@ -116,6 +116,8 @@ jobs:
           # То же в журнал запуска: артефакт не всегда можно скачать.
           echo "===== scenario.txt ====="
           cat out/scenario.txt 2>/dev/null || true
+          echo "===== anr.txt ====="
+          cat out/anr.txt 2>/dev/null || true
           echo "===== crashes.txt ====="
           head -c 40000 out/crashes.txt 2>/dev/null || true
           echo "===== AndroidRuntime / наш процесс в logcat ====="

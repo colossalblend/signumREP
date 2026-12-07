@@ -46,6 +46,23 @@ def alive():
 
 
 def dump():
+    """Узлы экрана без системных окон «не отвечает» (их закрываем «Wait»)."""
+    for _ in range(4):
+        nodes = _dump()
+        anr = [n for n in nodes if "isn't responding" in n["text"] or "не отвечает" in n["text"]]
+        if not anr:
+            return nodes
+        waiter = next((n for n in nodes if n["text"] in ("Wait", "Подождать")), None)
+        log(f"   (системное окно: {anr[0]['text']} — жмём «Wait»)")
+        if waiter:
+            tap(*center(waiter["bounds"]))
+        else:
+            adb("shell", "input", "keyevent", "4")
+        time.sleep(2)
+    return _dump()
+
+
+def _dump():
     """Узлы экрана: [{text, desc, cls, bounds(x1,y1,x2,y2), clickable}]."""
     for _ in range(4):
         adb("shell", "rm", "-f", "/sdcard/ui.xml")
