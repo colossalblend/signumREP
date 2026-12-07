@@ -110,11 +110,11 @@ jobs:
           cat out/status.txt 2>/dev/null
           # То же в журнал запуска: артефакт не всегда можно скачать.
           echo "===== scenario.txt ====="
-          cat out/scenario.txt 2>/dev/null
+          cat out/scenario.txt 2>/dev/null || true
           echo "===== crashes.txt ====="
-          head -c 40000 out/crashes.txt 2>/dev/null
+          head -c 40000 out/crashes.txt 2>/dev/null || true
           echo "===== AndroidRuntime / наш процесс в logcat ====="
-          grep -E "AndroidRuntime|FATAL|com\.appbank\.signum.*(Exception|Error)|DEBUG   :|libc    :.*Fatal signal|ANR in|am_crash|am_anr|lowmemorykiller|Killing.*signum" out/logcat.txt 2>/dev/null | head -n 400
+          grep -E "AndroidRuntime|FATAL|com\.appbank\.signum.*(Exception|Error)|DEBUG   :|libc    :.*Fatal signal|ANR in|am_crash|am_anr|lowmemorykiller|Killing.*signum" out/logcat.txt 2>/dev/null | head -n 400 || true
 
       - name: Upload logs
         if: always()

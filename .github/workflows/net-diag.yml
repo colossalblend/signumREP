@@ -1,0 +1,52 @@
+name: Network diagnostics
+
+# Проверка серверов, от которых зависят вход и каталог на Android: цепочки
+# сертификатов (SPKI sha256, как в CertificatePinner в Http.kt), доступность
+# anisette и узлов Apple.
+
+"on":
+  workflow_dispatch:
+  push:
+    branches:
+      - work/ipatool-1.3.6-design
+    paths:
+      - ".github/workflows/net-diag.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Certificate chains (SPKI pins)
+        run: |
+          set +e
+          for host in api.appbank.pw apiz.appbank.pw ani.stikstore.app; do
+            echo "===== $host ====="
+            dig +short "$host" A
+            echo | timeout 20 openssl s_client -connect "$host:443" -servername "$host" -showcerts 2>/dev/null \
+              | awk '/BEGIN CERT/{n++} {print > ("cert" n ".pem")}'
+            for f in cert*.pem; do
+              [ -s "$f" ] || continue
+              subj="$(openssl x509 -in "$f" -noout -subject -issuer -enddate 2>/dev/null | tr '\n' ' ')"
+              pin="$(openssl x509 -in "$f" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform der 2>/dev/null | openssl dgst -sha256 -binary | base64)"
+              echo "  sha256/$pin  $subj"
+            done
+            rm -f cert*.pem
+          done
+
+      - name: HTTP reachability
+        run: |
+          set +e
+          for url in \
+            https://api.appbank.pw/signum/main.php \
+            https://apiz.appbank.pw/signum/main.php \
+            https://ani.stikstore.app/v3/client_info \
+            https://ani.stikstore.app/ \
+            https://gsa.apple.com/grandslam/GsService2/lookup \
+            https://init.itunes.apple.com/bag.xml \
+            https://itunes.apple.com/search?term=telegram\&entity=software\&country=us\&limit=1 ; do
+            code="$(curl -s -o body.txt -w '%{http_code} %{time_total}s' -m 25 "$url")"
+            echo "$code  $url  $(head -c 200 body.txt | tr '\n' ' ')"
+          done
