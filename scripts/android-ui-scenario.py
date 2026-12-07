@@ -209,6 +209,13 @@ def diag_tail(tag, last=80):
         log(f"   ~ {line[:600]}")
 
 
+def hide_keyboard():
+    """«Назад» только при открытой клавиатуре: иначе он закрывает Signum."""
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(1)
+
+
 def restart():
     """Холодный запуск; ждём процесс и экран Signum, при неудаче — ещё раз."""
     for attempt in range(3):
@@ -271,7 +278,7 @@ if fields:
     # Вкладка поиска по App Store, если есть отдельный переключатель.
     for label in ("App Store", "Поиск"):
         tap_label(label, exact=True)
-    adb("shell", "input", "keyevent", "4")  # убрать клавиатуру
+    hide_keyboard()
     time.sleep(6)
     found = False
     for _ in range(6):
@@ -321,8 +328,7 @@ if len(fields) >= 2:
     tap(*center(fields[1]["bounds"]))
     time.sleep(0.5)
     type_text("WrongPassword123")
-    adb("shell", "input", "keyevent", "4")  # «Назад» — убрать клавиатуру
-    time.sleep(1.5)
+    hide_keyboard()
     started = time.time()
     tap_label("Войти", exact=True)
     time.sleep(3)
@@ -330,7 +336,7 @@ if len(fields) >= 2:
     layout("вход отправлен")
     # Ждём, пока кнопка перестанет крутиться: на экране появится сообщение.
     hints = ("невер", "Невер", "не удалось", "Не удалось", "пароль", "Apple ID", "ошиб", "Ошиб",
-             "заблок", "код", "Код", "сеть", "Сеть", "время", "anisette")
+             "заблок", "код", "Код", "сеть", "Сеть", "время", "anisette", "недоступ", "HTTP")
     def answered(ns):
         ts = texts(ns)
         return any(any(h in t for h in hints) and len(t) > 25 for t in ts)
