@@ -75,6 +75,7 @@ private val LIBRARY_GROUPS = listOf(
         Library("ipatool", R.string.about_protokol_vhoda_pokupki_i, "https://github.com/majd/ipatool"),
         Library("sapsigner", R.string.about_fairplay_i_podpis_zaprosov, "https://github.com/t0rr3sp3dr0/sapsigner"),
         Library("Unicorn Engine", R.string.about_emulyatsiya_dlya_sapsigner, "https://github.com/unicorn-engine/unicorn"),
+        Library("appleseum-store", R.string.about_narabotki_app_store, "https://github.com/hyperion-cs/appleseum-store"),
     ),
     R.string.about_iphone_po_usb to listOf(
         Library("libimobiledevice", R.string.about_protokoly_usbmux_lockdown_i, "https://github.com/libimobiledevice/libimobiledevice"),

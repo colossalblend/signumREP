@@ -20,6 +20,7 @@ const LIBRARY_GROUPS: Array<{ title: string; items: Library[] }> = [
       { name: "ipatool", role: "Резервный движок и история покупок без кода", url: "https://github.com/majd/ipatool" },
       { name: "sapsigner", role: "FairPlay и подпись запросов к App Store", url: "https://github.com/t0rr3sp3dr0/sapsigner" },
       { name: "Unicorn Engine", role: "Эмуляция для sapsigner и kbsync", url: "https://github.com/unicorn-engine/unicorn" },
+      { name: "appleseum-store", role: "Наработки по работе с App Store", url: "https://github.com/hyperion-cs/appleseum-store" },
     ],
   },
   {
