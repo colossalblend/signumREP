@@ -23,6 +23,7 @@ mod settings_transfer;
 mod transfer_crypto;
 mod signing_profile;
 mod store_search;
+mod appleseum;
 mod system_proxy;
 mod uninstall;
 mod wifi_sync;
@@ -27302,6 +27303,8 @@ fn main() {
             get_exports_dir,
             open_exports_folder,
             enqueue_local_install,
+            appleseum::appleseum_catalog,
+            appleseum::appleseum_install,
             cancel_install_job,
             retry_install_job,
             list_install_jobs,
