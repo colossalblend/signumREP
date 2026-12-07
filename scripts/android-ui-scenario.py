@@ -154,6 +154,35 @@ def wait_until(pred, timeout, every=3):
     return nodes
 
 
+def swipe_up():
+    adb("shell", "input", "swipe", "540", "1900", "540", "700", "400")
+    time.sleep(1.5)
+
+
+def layout(tag):
+    """Все элементы экрана с координатами — видно, есть ли карточки без текста."""
+    nodes = dump()
+    log(f"-- {tag}: элементов {len(nodes)}")
+    for n in nodes:
+        if n["pkg"] != PKG:
+            continue
+        b = n["bounds"]
+        if (b[2] - b[0]) * (b[3] - b[1]) < 2000:
+            continue
+        label = (n["text"] or n["desc"])[:60]
+        cls = n["cls"].rsplit(".", 1)[-1]
+        log(f"   [{b[0]},{b[1]}-{b[2]},{b[3]}] {cls}{' click' if n['clickable'] else ''} {label}")
+
+
+def diag_tail(tag, last=80):
+    diag = adb("shell", f"cat /data/data/{PKG}/files/support-session.log", timeout=30)
+    with open(f"{OUT}/support-{tag}.log", "w", encoding="utf-8") as f:
+        f.write(diag)
+    log(f"-- журнал Signum после «{tag}»:")
+    for line in diag.splitlines()[-last:]:
+        log(f"   ~ {line[:600]}")
+
+
 def restart():
     adb("shell", "am", "force-stop", PKG)
     adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
@@ -186,6 +215,11 @@ step("02-after-onboarding")
 tap_label("Каталог", exact=True)
 nodes = wait_until(lambda ns: len(texts(ns)) > 25, 40)
 step("03-catalog", f"текстов на экране: {len(texts(nodes))}")
+layout("каталог, верх")
+swipe_up()
+step("03b-catalog-scrolled")
+layout("каталог после прокрутки")
+diag_tail("каталог", 30)
 
 # 3. Поиск в App Store из каталога.
 nodes = dump()
@@ -199,13 +233,19 @@ if fields:
     # Вкладка поиска по App Store, если есть отдельный переключатель.
     for label in ("App Store", "Поиск"):
         tap_label(label, exact=True)
-    nodes = wait_until(lambda ns: any("Telegram" in t for t in texts(ns)), 45)
-    found = any("Telegram" in t for t in texts(nodes))
+    adb("shell", "input", "keyevent", "4")  # убрать клавиатуру
+    time.sleep(6)
+    found = False
+    for _ in range(6):
+        nodes = dump()
+        if any("Telegram" in t for t in texts(nodes)):
+            found = True
+            break
+        swipe_up()
     step("04-search-telegram", "нашлось Telegram" if found else "Telegram НЕ найден")
+    diag_tail("поиск", 30)
 else:
     step("04-search-telegram", "поле поиска не найдено")
-adb("shell", "input", "keyevent", "4")
-time.sleep(1)
 
 # 4. Открыть карточку первого приложения витрины.
 restart()
@@ -241,12 +281,13 @@ if len(fields) >= 2:
     tap(*center(fields[1]["bounds"]))
     time.sleep(0.5)
     type_text("WrongPassword123")
-    adb("shell", "input", "keyevent", "111")  # Esc — убрать клавиатуру
-    time.sleep(1)
+    adb("shell", "input", "keyevent", "4")  # «Назад» — убрать клавиатуру
+    time.sleep(1.5)
     started = time.time()
     tap_label("Войти", exact=True)
     time.sleep(3)
     step("07-login-sent")
+    layout("вход отправлен")
     # Ждём, пока кнопка перестанет крутиться: на экране появится сообщение.
     hints = ("невер", "Невер", "не удалось", "Не удалось", "пароль", "Apple ID", "ошиб", "Ошиб",
              "заблок", "код", "Код", "сеть", "Сеть", "время", "anisette")
@@ -256,18 +297,16 @@ if len(fields) >= 2:
     nodes = wait_until(answered, 120, every=4)
     took = int(time.time() - started)
     step("08-login-result", f"через {took} с")
+    swipe_up()
+    step("08b-login-result-scrolled")
+    layout("после входа")
 else:
     step("07-login-sent", f"полей ввода найдено: {len(fields)}")
 
 # Журнал Signum (DiagLog): что приложение делало при каталоге, поиске и входе.
 # Нужен root (эмулятор userdebug); при выходе из приложения файл отправляется
 # и удаляется, поэтому читаем до перезапуска.
-diag = adb("shell", f"cat /data/data/{PKG}/files/support-session.log", timeout=30)
-with open(f"{OUT}/support-session.log", "w", encoding="utf-8") as f:
-    f.write(diag)
-log("== журнал Signum (support-session.log), последние строки:")
-for line in diag.splitlines()[-150:]:
-    log(f"   ~ {line[:300]}")
+diag_tail("вход", 60)
 
 # 7. Повторный запуск после всего — приложение открывается.
 restart()
