@@ -27303,6 +27303,7 @@ fn main() {
             get_exports_dir,
             open_exports_folder,
             enqueue_local_install,
+            appleseum::appleseum_setup,
             appleseum::appleseum_catalog,
             appleseum::appleseum_install,
             cancel_install_job,
@@ -27347,6 +27348,7 @@ fn main() {
         .expect("error while running Signum")
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { .. } => diag_log::on_exit(app),
+            tauri::RunEvent::Exit => appleseum::shutdown(),
             // macOS: файл открыт из Finder (аргументов запуска там нет).
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Opened { urls } => {
