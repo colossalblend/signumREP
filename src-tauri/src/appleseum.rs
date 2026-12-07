@@ -170,29 +170,94 @@ fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str, String> {
     row[key].as_str().filter(|s| !s.is_empty()).ok_or_else(|| format!("Appleseum: отсутствует {key}"))
 }
 
+async fn market_apps(session: &Session) -> Result<Vec<Value>, String> {
+    let mut apps = Vec::new();
+    for row in session.pages("/library?mine=true").await? {
+        if row["status"] != "done" { continue; }
+        let id = field(&row, "id")?;
+        let details = session.request(&format!("/library/details/{}", super::urlencoding_component(id)), None).await?;
+        if details["source"] != "import" { continue; }
+        apps.push(json!({
+            "id": id, "name": details["name"], "bundleId": details["bundle"],
+            "version": details["version"], "minimumOs": details["minimumOs"],
+            "developer": details["developer"]
+        }));
+    }
+    Ok(apps)
+}
+
 #[tauri::command]
-pub async fn appleseum_catalog(app: AppHandle) -> Result<Value, String> {
+pub async fn appleseum_catalog(app: AppHandle, market: Option<bool>) -> Result<Value, String> {
     let session = Session::connect(&app).await?;
-    let refresh = session.request("/store/refresh", Some(json!({"storeId": STORE}))).await;
-    let apps = session.pages("/store/catalog?store=hyperion-cs%2Fappleseum-store").await?;
+    let (apps, warning) = if market.unwrap_or(false) {
+        (market_apps(&session).await?, String::new())
+    } else {
+        let refresh = session.request("/store/refresh", Some(json!({"storeId": STORE}))).await;
+        let apps = session.pages("/store/catalog?store=hyperion-cs%2Fappleseum-store").await?;
+        let warning = match refresh {
+            Err(e) => e,
+            Ok(info) => info["error"].as_str().unwrap_or_default().to_owned(),
+        };
+        (apps, warning)
+    };
     let mut accounts = Vec::new();
     if let Ok(keys) = session.request("/drm-keys", None).await {
         for key in keys["items"].as_array().into_iter().flatten() {
             accounts.push(json!({"id": key["dsid"], "label": key["label"]}));
         }
     }
-    let warning = match refresh {
-        Err(e) => e,
-        Ok(info) => info["error"].as_str().unwrap_or_default().to_owned(),
-    };
     Ok(json!({"apps": apps, "accounts": accounts, "warning": warning}))
 }
 
 #[tauri::command]
 pub async fn appleseum_install(
     app: AppHandle, state: State<'_, super::AppState>, bundle: String, version: String, account: String,
+    market_id: Option<String>,
+    delivery: Option<super::IpaDelivery>,
 ) -> Result<String, String> {
     let session = Session::connect(&app).await?;
+    let package = if let Some(id) = market_id {
+        let details = session.request(&format!("/library/details/{}", super::urlencoding_component(&id)), None).await?;
+        if details["source"] != "import" || details["id"] != id
+            || details["bundle"] != bundle || details["version"] != version {
+            return Err("Приложение изменилось. Обновите Маркет.".into());
+        }
+        id
+    } else {
+        store_package(&session, &bundle, &version).await?
+    };
+    let export = session.request("/library/export", Some(json!({
+        "ids": [package], "mode": "account", "targetDsid": account
+    }))).await?;
+    let token = field(&export, "url")?.strip_prefix("/api/library/exports/")
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        .ok_or("Неверная ссылка экспорта")?;
+    let mut res = session.client.get(format!("{}/library/exports/{token}", session.api))
+        .timeout(Duration::from_secs(1800)).send().await.map_err(err)?;
+    if !res.status().is_success() { return Err(format!("Экспорт IPA: {}", res.status())); }
+    let dir = app.path().app_cache_dir().map_err(err)?.join("appleseum");
+    tokio::fs::create_dir_all(&dir).await.map_err(err)?;
+    let name: String = bundle.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
+    let path = dir.join(format!("{}-{}.ipa", name, uuid::Uuid::new_v4()));
+    let result = async {
+        let mut file = tokio::fs::File::create_new(&path).await.map_err(err)?;
+        while let Some(chunk) = res.chunk().await.map_err(err)? {
+            file.write_all(&chunk).await.map_err(err)?;
+        }
+        file.flush().await.map_err(err)?;
+        drop(file);
+        let archive = zip::ZipArchive::new(std::fs::File::open(&path).map_err(err)?).map_err(err)?;
+        if !archive.file_names().any(|entry| entry.is_ok_and(|n| n.starts_with("Payload/") && n.ends_with(".app/Info.plist"))) {
+            return Err("Appleseum вернул некорректный IPA".to_string());
+        }
+        drop(archive);
+        super::enqueue_local_with_delivery(app, state, path.to_string_lossy().into_owned(), delivery).await
+    }.await;
+    if result.is_err() { let _ = tokio::fs::remove_file(&path).await; }
+    result
+}
+
+async fn store_package(session: &Session, bundle: &str, version: &str) -> Result<String, String> {
     let apps = session.pages("/store/catalog?store=hyperion-cs%2Fappleseum-store").await?;
     let selected = apps.iter().find(|a| a["bundleId"] == bundle && a["version"] == version)
         .ok_or("Версия изменилась. Обновите каталог.")?;
@@ -223,33 +288,5 @@ pub async fn appleseum_install(
         if let Some(id) = found { break id; }
         tokio::time::sleep(Duration::from_secs(3)).await;
     };
-    let export = session.request("/library/export", Some(json!({
-        "ids": [package], "mode": "account", "targetDsid": account
-    }))).await?;
-    let token = field(&export, "url")?.strip_prefix("/api/library/exports/")
-        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-        .ok_or("Неверная ссылка экспорта")?;
-    let mut res = session.client.get(format!("{}/library/exports/{token}", session.api))
-        .timeout(Duration::from_secs(1800)).send().await.map_err(err)?;
-    if !res.status().is_success() { return Err(format!("Экспорт IPA: {}", res.status())); }
-    let dir = app.path().app_cache_dir().map_err(err)?.join("appleseum");
-    tokio::fs::create_dir_all(&dir).await.map_err(err)?;
-    let name: String = bundle.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
-    let path = dir.join(format!("{}-{}.ipa", name, uuid::Uuid::new_v4()));
-    let result = async {
-        let mut file = tokio::fs::File::create_new(&path).await.map_err(err)?;
-        while let Some(chunk) = res.chunk().await.map_err(err)? {
-            file.write_all(&chunk).await.map_err(err)?;
-        }
-        file.flush().await.map_err(err)?;
-        drop(file);
-        let archive = zip::ZipArchive::new(std::fs::File::open(&path).map_err(err)?).map_err(err)?;
-        if !archive.file_names().any(|n| n.starts_with("Payload/") && n.ends_with(".app/Info.plist")) {
-            return Err("Appleseum вернул некорректный IPA".to_string());
-        }
-        drop(archive);
-        super::enqueue_local_install(app, state, path.to_string_lossy().into_owned()).await
-    }.await;
-    if result.is_err() { let _ = tokio::fs::remove_file(&path).await; }
-    result
+    Ok(package)
 }
