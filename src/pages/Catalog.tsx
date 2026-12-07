@@ -1956,7 +1956,8 @@ function AppleseumStore() {
 
   async function refresh() {
     if (busy) return;
-    setBusy("Обновляем каталог…");
+    setBusy("Запускаем Appleseum и обновляем каталог…");
+    setStatus("");
     setError("");
     try {
       const data = await command<StoreResult>("appleseum_catalog");
@@ -1965,6 +1966,20 @@ function AppleseumStore() {
       setAccount(previous => data.accounts.some(item => item.id === previous)
         ? previous : data.accounts.length === 1 ? data.accounts[0].id : "");
       setError(data.warning);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function setupAccount() {
+    setBusy("Запускаем Appleseum…");
+    setError("");
+    setStatus("");
+    try {
+      await command<void>("appleseum_setup");
+      setStatus("Завершите вход в браузере и нажмите «Обновить».");
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -2017,12 +2032,15 @@ function AppleseumStore() {
           <button aria-label="Закрыть" className="btn-secondary" onClick={() => dialog.current?.close()}><X size={16} /></button>
         </div>
         <p className="my-3 text-sm text-slate-300">
-          {catalog ? "Приложений: " + entries.length : "Резервный каталог от 07.12.2026."} Для установки запустите локальный{" "}
-          <button className="underline" onClick={() => void openLink("https://github.com/hyperion-cs/appleseum")}>Appleseum</button> на порту 8080 и настройте аккаунт.
+          {catalog ? "Приложений: " + entries.length : "Резервный каталог от 07.12.2026."}
+          {!catalog?.accounts.length && " Для установки нажмите «Настроить аккаунт», войдите в браузере и обновите каталог."}
         </p>
         <div className="mb-3 flex flex-wrap gap-2">
           <button className="btn-secondary" disabled={!!busy} onClick={() => void refresh()}>
             <RefreshCw size={15} /> Обновить
+          </button>
+          <button className="btn-secondary" disabled={!!busy} onClick={() => void setupAccount()}>
+            Настроить аккаунт
           </button>
           {catalog && <select aria-label="Аккаунт Appleseum" className="min-w-0 rounded-xl bg-slate-800 p-2 text-sm"
             value={account} disabled={!!busy} onChange={event => setAccount(event.target.value)}>
