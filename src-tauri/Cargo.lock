@@ -5167,7 +5167,7 @@ dependencies = [
 
 [[package]]
 name = "signum"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
