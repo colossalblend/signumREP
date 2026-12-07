@@ -33,8 +33,13 @@ permissions:
 
 jobs:
   smoke:
-    name: Emulator smoke (API 34, x86_64 + ARM translation)
+    name: Emulator API ${{ matrix.api }} (x86_64 + ARM translation)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ниже 30 у образов x86_64 нет трансляции ARM, а APK только arm64-v8a.
+        api: [30, 34, 35]
     timeout-minutes: 60
     env:
       # При запуске по push — последний удачный Build Android на этой ветке.
@@ -81,7 +86,7 @@ jobs:
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           ram-size: 4096M
@@ -104,6 +109,8 @@ jobs:
           fi
           cat out/status.txt 2>/dev/null
           # То же в журнал запуска: артефакт не всегда можно скачать.
+          echo "===== scenario.txt ====="
+          cat out/scenario.txt 2>/dev/null
           echo "===== crashes.txt ====="
           head -c 40000 out/crashes.txt 2>/dev/null
           echo "===== AndroidRuntime / наш процесс в logcat ====="
@@ -113,7 +120,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-smoke-logs
+          name: android-smoke-logs-api${{ matrix.api }}
           path: out/
           if-no-files-found: warn
           retention-days: 14
@@ -126,6 +133,9 @@ jobs:
             exit 1
           fi
           grep -q "^install=ok" out/status.txt || { echo "::error::APK не установился"; exit 1; }
+          if grep -q "^scenario dead_steps=" out/status.txt && ! grep -q "^scenario dead_steps=none" out/status.txt; then
+            echo "::error::Signum умер во время сценария: $(grep '^scenario' out/status.txt)"; exit 1
+          fi
           if grep -q "^queue_service=app_dead" out/status.txt; then
             echo "::error::Signum упал при запуске службы очереди установок"; exit 1
           fi

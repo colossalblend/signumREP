@@ -47,12 +47,25 @@ adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 kill "$LOGCAT_PID" 2>/dev/null; start_logcat
 if adb shell am start-foreground-service -n "$PKG/pw.appbank.signum.data.jobs.QueueService" > "$OUT/fgs.txt" 2>&1; then
   sleep 12
-  if alive; then echo "queue_service=alive" >> "$OUT/status.txt"; else echo "queue_service=app_dead" >> "$OUT/status.txt"; fi
+  # Система перезапускает упавший процесс, поэтому «жив» — не доказательство:
+  # смотрим, не было ли падения при создании службы.
+  if grep -q "Unable to create service pw.appbank.signum" "$OUT/logcat.txt"; then
+    echo "queue_service=app_dead" >> "$OUT/status.txt"
+  elif alive; then
+    echo "queue_service=alive" >> "$OUT/status.txt"
+  else
+    echo "queue_service=app_dead" >> "$OUT/status.txt"
+  fi
 else
   echo "queue_service=start_failed $(tr -d '\r' < "$OUT/fgs.txt" | head -c 200)" >> "$OUT/status.txt"
 fi
 adb unroot >/dev/null 2>&1; sleep 3; adb wait-for-device
 kill "$LOGCAT_PID" 2>/dev/null; start_logcat
+
+# Сценарий как у человека: обучение, вкладки, каталог, поиск, вход в Apple ID
+# с несуществующим аккаунтом (ответ Apple), повторный запуск.
+python3 "${GITHUB_WORKSPACE:-.}/scripts/android-ui-scenario.py" "$PKG" "$OUT" || echo "scenario script failed" >> "$OUT/status.txt"
+grep "^.*VERDICT" "$OUT/scenario.txt" | sed 's/^.*VERDICT/scenario/' >> "$OUT/status.txt"
 
 # Несколько проходов monkey с разными зёрнами: каждый останавливается на
 # первом падении, следующий начинает с нового запуска.
