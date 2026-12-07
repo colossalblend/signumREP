@@ -85,6 +85,11 @@ jobs:
             echo "Падений не найдено." >> "$GITHUB_STEP_SUMMARY"
           fi
           cat out/status.txt 2>/dev/null
+          # То же в журнал запуска: артефакт не всегда можно скачать.
+          echo "===== crashes.txt ====="
+          head -c 40000 out/crashes.txt 2>/dev/null
+          echo "===== AndroidRuntime / наш процесс в logcat ====="
+          grep -E "AndroidRuntime|FATAL|com\.appbank\.signum.*(Exception|Error)|DEBUG   :|libc    :.*Fatal signal|ANR in|am_crash|am_anr|lowmemorykiller|Killing.*signum" out/logcat.txt 2>/dev/null | head -n 400
 
       - name: Upload logs
         if: always()
