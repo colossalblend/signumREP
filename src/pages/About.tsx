@@ -16,6 +16,8 @@ const LIBRARY_GROUPS: Array<{ title: string; items: Library[] }> = [
   {
     title: "Apple ID и App Store",
     items: [
+      { name: "appleseum", role: "Подготовка IPA для установки на устройство", url: "https://github.com/hyperion-cs/appleseum" },
+      { name: "appleseum-store", role: "Каталог приложений и версий для Appleseum", url: "https://github.com/hyperion-cs/appleseum-store" },
       { name: "ipatool-cpp", role: "Вход в Apple ID, покупка, версии и скачивание IPA", url: "https://github.com/Sorvigolova/ipatool" },
       { name: "ipatool", role: "Резервный движок и история покупок без кода", url: "https://github.com/majd/ipatool" },
       { name: "sapsigner", role: "FairPlay и подпись запросов к App Store", url: "https://github.com/t0rr3sp3dr0/sapsigner" },
