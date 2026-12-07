@@ -158,14 +158,29 @@ async def test_yookassa_webhook_rate_limited(make_env):
 
 # ── продавец приостановлен посреди заказа ──────────────────────────────────
 
+def legacy_request(market, order):
+    """Simulate a pending request from before seller credential sharing was retired."""
+    import sqlite3
+    from datetime import timedelta
+    from signum_market.timeutil import iso
+
+    now = market.clock.now()
+    with sqlite3.connect(market.ctx.cfg.db_path) as conn:
+        conn.execute("INSERT INTO twofa_requests(id,order_id,seller_id,status,created_at,expires_at) "
+                     "SELECT 'tfa_legacy123456',id,seller_id,'waiting',?,? FROM orders WHERE id=?",
+                     (iso(now), iso(now + timedelta(minutes=5)), order["id"]))
+    return {"id": "tfa_legacy123456"}
+
+
 async def test_suspended_seller_vanishes_and_cannot_answer_2fa(market):
     offer, order = await market.paid_order()
-    req = await market.ok("POST", f"/orders/{order['id']}/2fa")
+    req = legacy_request(market, order)
     seller_id = (await market.ok("GET", "/me", SELLER_ID))["seller_id"]
     await market.ok("POST", f"/admin/sellers/{seller_id}/suspend", ADMIN_ID, json_body={"note": "проверка"})
 
     resp = await market.req("POST", f"/seller/2fa/{req['id']}", SELLER_ID, json_body={"code": "654321"})
     assert resp.status == 403
+    assert (await market.req("POST", f"/orders/{order['id']}/install")).status == 409
     assert market.db("SELECT code_enc FROM twofa_requests")[0][0] is None
     catalog = await market.ok("GET", "/catalog", OTHER_BUYER_ID)
     assert catalog["sellers"] == [] and all(i["offers_count"] == 0 for i in catalog["items"])
@@ -192,7 +207,7 @@ async def test_payment_after_seller_suspended_is_refunded(market):
 
 async def test_banned_seller_cannot_answer_2fa(market):
     _, order = await market.paid_order()
-    req = await market.ok("POST", f"/orders/{order['id']}/2fa")
+    req = legacy_request(market, order)
     await market.ok("POST", f"/admin/users/{SELLER_ID}/ban", ADMIN_ID, json_body={})
     resp = await market.req("POST", f"/seller/2fa/{req['id']}", SELLER_ID, json_body={"code": "654321"})
     assert resp.status == 403 and (await resp.json())["error"]["code"] == "banned"
@@ -253,13 +268,13 @@ async def test_password_change_rechecks_busy_after_login(market):
     market.driver.login = original
     _, order = None, market.db("SELECT id FROM orders WHERE buyer_id = ?", (OTHER_BUYER_ID,))[0]
     await market.ok("POST", f"/dev/orders/{order['id']}/mark-paid", OTHER_BUYER_ID)
-    creds = await market.ok("POST", f"/orders/{order['id']}/reveal", OTHER_BUYER_ID)
-    assert creds["password"] == PASSWORD
+    creds = await market.ok("POST", f"/orders/{order['id']}/install", OTHER_BUYER_ID)
+    assert set(creds) == {"url"} and PASSWORD not in str(creds)
 
 
 async def test_seller_cannot_answer_foreign_2fa_even_with_forged_row(market):
     _, order = await market.paid_order()
-    req = await market.ok("POST", f"/orders/{order['id']}/2fa")
+    req = legacy_request(market, order)
     other = await market.make_seller(4000, "Чужой")
     # Даже если бы запись 2FA указывала на другого продавца, заказ ему не принадлежит.
     import sqlite3
@@ -274,19 +289,19 @@ async def test_seller_cannot_answer_foreign_2fa_even_with_forged_row(market):
 
 # ── данные для входа ────────────────────────────────────────────────────────
 
-async def test_reveal_no_store_not_idempotent_and_never_logged(market, caplog):
+async def test_install_no_store_not_idempotent_and_never_logged(market, caplog):
     caplog.set_level(logging.DEBUG, logger="signum_market")
     _, order = await market.paid_order()
     key = "reveal-key-0001"
-    resp = await market.req("POST", f"/orders/{order['id']}/reveal", headers={"X-Idempotency-Key": key})
+    resp = await market.req("POST", f"/orders/{order['id']}/install", headers={"X-Idempotency-Key": key})
     body = await resp.json()
-    assert resp.status == 200 and body["password"] == PASSWORD
-    assert resp.headers["Cache-Control"] == "no-store" and "Idempotent-Replayed" not in resp.headers
+    assert resp.status == 200 and set(body) == {"url"}
+    assert "no-store" in resp.headers["Cache-Control"] and "Idempotent-Replayed" not in resp.headers
     assert market.db("SELECT COUNT(*) FROM idempotency WHERE response LIKE ?", ("%S3cret%",))[0][0] == 0
 
-    req = await market.ok("POST", f"/orders/{order['id']}/2fa")
+    req = legacy_request(market, order)
     await market.ok("POST", f"/seller/2fa/{req['id']}", SELLER_ID, json_body={"code": "654321"})
-    await market.ok("GET", f"/orders/{order['id']}/2fa")
+    assert (await market.req("GET", f"/orders/{order['id']}/2fa")).status in (404, 405)
 
     dump = "\n".join(str(r) for r in market.db("SELECT * FROM audit")) + "\n".join(
         str(r) for r in market.db("SELECT * FROM idempotency"))
@@ -296,7 +311,7 @@ async def test_reveal_no_store_not_idempotent_and_never_logged(market, caplog):
         assert secret not in everything, secret
 
 
-async def test_swapped_ciphertext_between_accounts_fails_closed(market):
+async def test_install_never_exposes_swapped_ciphertext(market):
     offer1, order = await market.paid_order()
     second = await market.add_account(apple_id="second@icloud.com", password="Other-Pass-2")
     import sqlite3
@@ -306,14 +321,14 @@ async def test_swapped_ciphertext_between_accounts_fails_closed(market):
     conn.execute("UPDATE apple_accounts SET credentials_enc = ? WHERE id = ?", (blob, offer1["account_id"]))
     conn.commit()
     conn.close()
-    resp = await market.req("POST", f"/orders/{order['id']}/reveal")
+    resp = await market.req("POST", f"/orders/{order['id']}/install")
     body = await resp.json()
-    assert resp.status == 500 and "Other-Pass-2" not in json.dumps(body) and "second@" not in json.dumps(body)
+    assert resp.status == 200 and "Other-Pass-2" not in json.dumps(body) and "second@" not in json.dumps(body)
 
 
 async def test_twofa_code_hidden_once_order_closed(market):
     _, order = await market.paid_order()
-    req = await market.ok("POST", f"/orders/{order['id']}/2fa")
+    req = legacy_request(market, order)
     await market.ok("POST", f"/seller/2fa/{req['id']}", SELLER_ID, json_body={"code": "654321"})
     import sqlite3
 
@@ -321,8 +336,7 @@ async def test_twofa_code_hidden_once_order_closed(market):
     conn.execute("UPDATE orders SET status = 'completed' WHERE id = ?", (order["id"],))
     conn.commit()
     conn.close()
-    seen = await market.ok("GET", f"/orders/{order['id']}/2fa")
-    assert "code" not in seen
+    assert (await market.req("GET", f"/orders/{order['id']}/2fa")).status in (404, 405)
     await tasks.run_once(market.ctx)
     assert market.db("SELECT code_enc FROM twofa_requests")[0][0] is None
 

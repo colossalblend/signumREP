@@ -74,22 +74,20 @@ async def test_full_happy_path_dev_mark_paid(market):
                                           "return_url": f"https://t.me/signum_test_bot?start={order['id']}"}
     assert request[2]["metadata"] == {"order_id": order["id"]}
 
-    resp = await market.req("POST", f"/orders/{order['id']}/reveal")
+    resp = await market.req("POST", f"/orders/{order['id']}/install")
     assert resp.status == 409 and (await resp.json())["error"]["code"] == "not_paid"
-    assert (await market.req("POST", f"/orders/{order['id']}/2fa")).status == 409
 
     paid = await market.ok("POST", f"/dev/orders/{order['id']}/mark-paid")
     assert paid["status"] == "paid" and paid["access_until"] > paid["paid_at"] and "pay_until" not in paid
 
-    creds = await market.ok("POST", f"/orders/{order['id']}/reveal")
-    assert creds == {"order_id": order["id"], "apple_id": "seller.mail@icloud.com", "password": "P@ss-word-1",
-                     "storefront": "RU", "access_until": paid["access_until"]}
+    link = await market.ok("POST", f"/orders/{order['id']}/install")
+    assert set(link) == {"url"} and link["url"].startswith("https://install.example.invalid/install#")
     after = await market.ok("GET", f"/orders/{order['id']}")
-    assert after["status"] == "delivered" and after["revealed"] is True
+    assert after["status"] == "paid" and after["revealed"] is False
 
     audit = await market.ok("GET", "/admin/audit?limit=500", ADMIN_ID)
     actions = [e["action"] for e in audit["items"]]
-    assert {"order.reveal", "order.paid", "account.add", "account.login"} <= set(actions)
+    assert {"order.install", "order.paid", "account.add", "account.login"} <= set(actions)
     assert "P@ss-word-1" not in str(audit) and "seller.mail@icloud.com" not in str(audit)
 
     confirmed = await market.ok("POST", f"/orders/{order['id']}/confirm")
@@ -100,7 +98,7 @@ async def test_full_happy_path_dev_mark_paid(market):
     assert dash["balance"] == 180 and dash["pending_balance"] == 0 and dash["currency"] == "RUB"
     assert dash["sales_7d"][-1] == 1 and dash["sales_today"] == 1 and dash["seller"]["sales"] == 1
     assert dash["accounts_active"] == 1 and dash["accounts_busy"] == 0 and dash["apps_selling"] == 1
-    assert (await market.req("POST", f"/orders/{order['id']}/reveal")).status == 409
+    assert (await market.req("POST", f"/orders/{order['id']}/install")).status == 409
 
     sales = await market.ok("GET", "/seller/orders", SELLER_ID)
     item = sales["items"][0]
@@ -113,7 +111,7 @@ async def test_full_happy_path_dev_mark_paid(market):
 async def test_access_window_autocompletes(market):
     offer, order = await market.paid_order()
     market.clock.advance(24 * 3600 + 1)
-    resp = await market.req("POST", f"/orders/{order['id']}/reveal")
+    resp = await market.req("POST", f"/orders/{order['id']}/install")
     assert resp.status == 409 and (await resp.json())["error"]["code"] == "access_expired"
     result = await tasks.run_once(market.ctx)
     assert result["orders_autocompleted"] == 1
@@ -429,64 +427,20 @@ async def test_dev_route_absent_in_production(make_env):
 
 # ── коды 2FA ────────────────────────────────────────────────────────────────
 
-async def test_twofa_flow(market):
+async def test_no_seller_credentials_or_codes(market):
     _, order = await market.paid_order()
-    oid = order["id"]
-    assert await market.ok("GET", f"/orders/{oid}/2fa") is None
-
-    req = await market.ok("POST", f"/orders/{oid}/2fa")
-    assert req["status"] == "waiting" and "code" not in req and req["order_id"] == oid
-    note = market.tg.messages_to(SELLER_ID)[-1]
-    assert "ВКонтакте" in note["text"] and "S3cret" not in note["text"] and "seller.mail" not in note["text"]
-    assert note["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"] == "https://market.example/#/seller/2fa"
-
-    resp = await market.req("POST", f"/orders/{oid}/2fa")
-    assert resp.status == 429 and int(resp.headers["Retry-After"]) >= 1
-
-    pending = await market.ok("GET", "/seller/2fa", SELLER_ID)
-    item = pending["items"][0]
-    assert item["app_title"] == "ВКонтакте" and item["buyer_label"].startswith("Покупатель #")
-    assert item["account_masked"] == "se***@icloud.com" and "code" not in item
-    assert (await market.ok("GET", "/seller/dashboard", SELLER_ID))["pending_2fa"] == 1
-
-    for bad in ("12345", "1234567", "12a456", " 123456", 123456):
-        assert (await market.req("POST", f"/seller/2fa/{req['id']}", SELLER_ID, json_body={"code": bad})).status == 422
-    await market.make_seller(4000, "Другой")
-    assert (await market.req("POST", f"/seller/2fa/{req['id']}", 4000, json_body={"code": "111111"})).status == 404
-
-    answered = await market.ok("POST", f"/seller/2fa/{req['id']}", SELLER_ID, json_body={"code": "654321"})
-    assert answered["status"] == "answered" and "code" not in answered
-    assert all("654321" not in m["text"] for m in market.tg.by_method("sendMessage"))
-    assert (await market.req("POST", f"/seller/2fa/{req['id']}", SELLER_ID, json_body={"code": "111111"})).status == 409
-
-    seen = await market.ok("GET", f"/orders/{oid}/2fa")
-    assert seen["code"] == "654321" and seen["status"] == "answered" and seen["answered_at"]
-    assert b"654321" not in market.db("SELECT code_enc FROM twofa_requests")[0][0]
-    assert "654321" not in str(await market.ok("GET", "/admin/audit", ADMIN_ID))
-
-    market.clock.advance(301)
-    gone = await market.ok("GET", f"/orders/{oid}/2fa")
-    assert gone["status"] == "expired" and "code" not in gone
-    await tasks.run_once(market.ctx)
-    row = market.db("SELECT status, code_enc FROM twofa_requests")[0]
-    assert row["status"] == "expired" and row["code_enc"] is None
-    assert (await market.ok("GET", f"/orders/{oid}"))["twofa_requests_left"] == 4
+    for method, endpoint in (("POST", "reveal"), ("POST", "2fa"), ("GET", "2fa")):
+        result = await market.req(method, f"/orders/{order['id']}/{endpoint}")
+        assert result.status in (404, 405)
+    assert market.db("SELECT * FROM twofa_requests") == []
 
 
-async def test_twofa_limits_and_wait_expiry(market):
-    _, order = await market.paid_order()
-    oid = order["id"]
-    for _ in range(5):
-        await market.ok("POST", f"/orders/{oid}/2fa")
-        market.clock.advance(61)
-    resp = await market.req("POST", f"/orders/{oid}/2fa")
-    assert resp.status == 409 and (await resp.json())["error"]["code"] == "twofa_limit"
-    assert (await market.ok("GET", f"/orders/{oid}"))["twofa_requests_left"] == 0
-    assert len((await market.ok("GET", "/seller/2fa", SELLER_ID))["items"]) == 1
-    market.clock.advance(600)
-    assert (await market.ok("GET", "/seller/2fa", SELLER_ID))["items"] == []
-    await tasks.run_once(market.ctx)
-    assert {r[0] for r in market.db("SELECT status FROM twofa_requests")} == {"expired"}
+async def test_no_broker_no_payment(market, monkeypatch):
+    monkeypatch.delenv("SIGNUM_INSTALL_KEY")
+    offer = await market.make_offer()
+    result = await market.req("POST", "/orders", json_body={"offer_id": offer["id"], "device": DEVICE})
+    assert result.status == 503
+    assert not market.yk.requests
 
 
 # ── споры и возвраты ────────────────────────────────────────────────────────
@@ -601,8 +555,8 @@ async def test_account_login_with_code_and_sync(market):
     await market.ok("POST", f"/seller/accounts/{account['id']}/code", SELLER_ID, json_body={"code": "123456"})
     assert (await market.ok("GET", "/apps/vk"))["offers"]
     _, order = await market.paid_order(OTHER_BUYER_ID, apple_id="owner.us@icloud.com")
-    creds = await market.ok("POST", f"/orders/{order['id']}/reveal", OTHER_BUYER_ID)
-    assert creds["password"] == "Pass-2" and creds["apple_id"] == "owner.us@icloud.com"
+    link = await market.ok("POST", f"/orders/{order['id']}/install", OTHER_BUYER_ID)
+    assert set(link) == {"url"}
 
 
 async def test_auto_publish_makes_new_apps_visible(make_env):

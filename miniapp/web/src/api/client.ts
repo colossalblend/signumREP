@@ -441,3 +441,7 @@ export const httpApi: Api = {
     },
   },
 };
+
+export function requestInstallLink(orderId: string): Promise<{ url: string }> {
+  return request("POST", `/orders/${seg(orderId)}/install`);
+}

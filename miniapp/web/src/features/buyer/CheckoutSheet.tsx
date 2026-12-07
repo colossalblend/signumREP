@@ -201,7 +201,7 @@ export default function CheckoutSheet({ open, onClose, app, offer, onOrderCreate
                 </Glass>
                 <p className="checkout__next">
                   <ShieldCheck aria-hidden="true" />
-                  <span>Сразу после оплаты откроются данные для входа и кнопка установки. На всё — 24 часа.</span>
+                  <span>После оплаты откройте заказ и нажмите «Установить через сервер».</span>
                 </p>
                 <p className="checkout__terms">
                   Нажимая «Оплатить», вы соглашаетесь с{" "}

@@ -163,8 +163,7 @@ def _order_plan(conn: sqlite3.Connection, c: Context, order_id: str, event: str,
         admin(f"Новый заказ: {app}, {price}, продавец {seller_name}. Ждём оплату.", ALL)
     elif event == "paid":
         plan.direct.append(Message(buyer, "", continue_order=row["id"]))
-        to_seller(Message(seller, f"Заказ оплачен: {app}, {price}. Покупатель может попросить код — "
-                                  f"будьте на связи.", "Открыть продажи", SELLER_ORDERS))
+        to_seller(Message(seller, f"Заказ оплачен: {app}, {price}. Установка через сервер.", "Открыть продажи", SELLER_ORDERS))
         admin(f"Новая продажа: {app}, {price}, продавец {seller_name}.")
     elif event == "delivered":
         to_seller(Message(seller, f"Покупатель открыл данные для входа по {app}. "

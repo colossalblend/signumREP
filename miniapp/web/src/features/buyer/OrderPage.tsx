@@ -1,25 +1,19 @@
 // Экран заказа (/orders/:orderId) — открывается и по кнопке «Продолжить» из бота (холодный старт).
-// Сверху: приложение и статус. Затем «Установить» с короткой инструкцией, ниже — «Данные для входа»
-// и «Код подтверждения», в конце «Всё установилось» / «Есть проблема».
-
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { AnimatePresence, m as motion } from "motion/react";
 import { CircleAlert, Clock3, Download, RefreshCw, RotateCcw, Search, Undo2 } from "lucide-react";
-import { api, errorMessage } from "../../api";
-import type { Credentials, Order } from "../../api/types";
+import { api, errorMessage, requestInstallLink } from "../../api";
+import type { Order } from "../../api/types";
 import { AppIcon, EmptyState, Glass, GlassButton, PageHeader, Price, Skeleton, StatusPill, SuccessBurst, toast } from "../../components/ui";
-import { appStoreUrl, confirmDialog, haptic, openExternal } from "../../lib/telegram";
+import { confirmDialog, haptic, openInstallLink } from "../../lib/telegram";
 import { usePollOrder } from "../../lib/payments";
 import { formatCountdown, formatDateTime } from "../../lib/format";
 import { storefrontLabel } from "../../lib/labels";
 import { useAsync, useNow } from "../../lib/useAsync";
 import { springs } from "../../lib/motion";
 import { PaymentWaiting } from "./components/PaymentWaiting";
-import { CredentialsBlock } from "./components/CredentialsBlock";
-import { TwoFaBlock } from "./components/TwoFaBlock";
 import { DisputeSheet } from "./components/DisputeSheet";
-import { useHiddenTooLong } from "./lib";
 import "./buyer.css";
 
 type Moment = "paid" | "completed" | null;
@@ -29,9 +23,7 @@ export default function OrderPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const { data: order, error, setData, reload } = useAsync((signal) => api.orders.get(orderId, { signal }), [orderId]);
-  // Данные для входа — только в памяти этого экрана.
-  const [creds, setCreds] = useState<Credentials | null>(null);
-  const [revealing, setRevealing] = useState(false);
+  const [installing, setInstalling] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [disputeOpen, setDisputeOpen] = useState(false);
   const [arrivedPaid] = useState(() => !!(location.state as { justPaid?: boolean } | null)?.justPaid);
@@ -39,18 +31,11 @@ export default function OrderPage() {
   // Вибро при оплате уже было в шите оформления — здесь только если оплату увидели на этом экране.
   const [paidHere, setPaidHere] = useState(false);
   const now = useNow(1000);
-  const credsRef = useRef<Credentials | null>(null);
-  credsRef.current = creds;
-
   // Флаг «только что оплатили» — одноразовый: на «Назад/Вперёд» не повторяем.
   useEffect(() => {
     if (arrivedPaid) navigate(location.pathname, { replace: true, state: null });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const forget = useCallback(() => setCreds(null), []);
-  useEffect(() => () => setCreds(null), [orderId]);
-  useHiddenTooLong(60_000, forget);
 
   const onPolled = useCallback(
     (next: Order) => {
@@ -70,38 +55,17 @@ export default function OrderPage() {
   const accessLeft = order?.access_until ? new Date(order.access_until).getTime() - now : null;
   const accessOver = accessLeft !== null && accessLeft <= 0;
 
-  // Доступ закрыт или заказ ушёл из активных — стираем данные.
-  useEffect(() => {
-    if ((!active || accessOver) && credsRef.current) setCreds(null);
-  }, [active, accessOver]);
-
   // Доступ кончился — перечитаем заказ (сервер переведёт его в «Готово»).
   useEffect(() => {
     if (active && accessOver) void reload(true);
   }, [active, accessOver, reload]);
 
-  const reveal = async () => {
-    if (!order || creds) return;
-    setRevealing(true);
-    try {
-      const c = await api.orders.reveal(order.id);
-      setCreds(c);
-      haptic.success();
-      if (order.status === "paid") setData({ ...order, status: "delivered", revealed: true });
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setRevealing(false);
-    }
-  };
-
   const confirm = async () => {
     if (!order) return;
-    if (!(await confirmDialog("Приложение установилось? После этого данные для входа закроются."))) return;
+    if (!(await confirmDialog("Приложение установилось? После подтверждения ссылка станет недоступна."))) return;
     setConfirming(true);
     try {
       const next = await api.orders.confirm(order.id);
-      setCreds(null);
       setData(next);
       setMoment("completed");
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -112,10 +76,18 @@ export default function OrderPage() {
     }
   };
 
-  const install = () => {
-    if (!order) return;
+  const install = async () => {
+    if (!order || installing || !active || accessOver) return;
     haptic.press();
-    if (!openExternal(appStoreUrl(order.app.app_store_id))) toast.error("Не получилось открыть App Store");
+    setInstalling(true);
+    try {
+      const { url } = await requestInstallLink(order.id);
+      if (!openInstallLink(url)) toast.error("Не получилось открыть страницу установки");
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setInstalling(false);
+    }
   };
 
   if (error && !order) {
@@ -197,18 +169,11 @@ export default function OrderPage() {
           {active && (
             <div className="order-flow">
               <Glass className="block install" radius="xl" refract={false} tint="tangerine">
-                <GlassButton size="lg" block icon={<Download />} onClick={install} haptic={false}>
-                  Установить
+                <GlassButton size="lg" block icon={<Download />} loading={installing}
+                  disabled={accessOver} onClick={install} haptic={false}>
+                  Установить через сервер
                 </GlassButton>
-                <ol className="steps">
-                  <Step n={1}>Войдите в App Store с данными ниже</Step>
-                  <Step n={2}>Нажмите «Установить» и дождитесь загрузки</Step>
-                  <Step n={3}>Выйдите из аккаунта после установки</Step>
-                </ol>
               </Glass>
-
-              <CredentialsBlock creds={creds} loading={revealing} onReveal={reveal} />
-              <TwoFaBlock order={order} onOrder={setData} />
 
               <div className="order-final">
                 <GlassButton variant="success" size="lg" block loading={confirming} onClick={confirm}>
@@ -224,13 +189,13 @@ export default function OrderPage() {
           {order.status === "completed" &&
             (moment === "completed" ? (
               <Glass className="block outcome outcome--lime" radius="xl" refract={false}>
-                <SuccessBurst title="Готово" text="Не забудьте выйти из аккаунта продавца в App Store" />
+                <SuccessBurst title="Готово" text="Установка подтверждена" />
                 <GlassButton variant="glass" block onClick={() => navigate("/", { replace: true })}>
                   В Маркет
                 </GlassButton>
               </Glass>
             ) : (
-              <Outcome tone="lime" art={<DoneArt />} title="Приложение установлено" text="Если вы ещё в аккаунте продавца — выйдите: App Store → ваш профиль → «Выйти».">
+              <Outcome tone="lime" art={<DoneArt />} title="Приложение установлено" text="Заказ завершён.">
                 <GlassButton variant="glass" block onClick={() => navigate("/")}>
                   В Маркет
                 </GlassButton>
@@ -283,7 +248,7 @@ export default function OrderPage() {
         </Glass>
       </section>
 
-      <DisputeSheet open={disputeOpen} onClose={() => setDisputeOpen(false)} order={order} onOrder={(o) => (setCreds(null), setData(o))} />
+      <DisputeSheet open={disputeOpen} onClose={() => setDisputeOpen(false)} order={order} onOrder={setData} />
     </div>
   );
 }
@@ -300,17 +265,6 @@ function MomentBurst({ title, text, withHaptic, size, onDone }: { title: string;
     <div className="moment__inner">
       <SuccessBurst size={size} title={title} text={text} withHaptic={withHaptic} />
     </div>
-  );
-}
-
-function Step({ n, children }: { n: number; children: ReactNode }) {
-  return (
-    <motion.li className="step" initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ ...springs.gentle, delay: 0.1 + n * 0.06 }}>
-      <span className="step__n t-num" aria-hidden="true">
-        {n}
-      </span>
-      <span>{children}</span>
-    </motion.li>
   );
 }
 

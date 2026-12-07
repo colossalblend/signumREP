@@ -34,8 +34,7 @@ async def test_non_admin_cannot_use_admin_api(market):
 async def test_buyer_cannot_touch_foreign_order(market):
     _, order = await market.paid_order()
     oid = order["id"]
-    for method, path in (("GET", f"/orders/{oid}"), ("POST", f"/orders/{oid}/reveal"),
-                         ("POST", f"/orders/{oid}/2fa"), ("GET", f"/orders/{oid}/2fa"),
+    for method, path in (("GET", f"/orders/{oid}"), ("POST", f"/orders/{oid}/install"),
                          ("POST", f"/orders/{oid}/confirm"), ("POST", f"/dev/orders/{oid}/mark-paid"),
                          ("POST", f"/orders/{oid}/pay"), ("POST", f"/orders/{oid}/cancel")):
         resp = await market.req(method, path, OTHER_BUYER_ID)
@@ -185,12 +184,12 @@ async def test_idempotency_replay(market):
     assert bad.status == 400
 
 
-async def test_reveal_response_not_stored_for_replay(market):
+async def test_install_response_not_stored_for_replay(market):
     _, order = await market.paid_order()
     headers = {"X-Idempotency-Key": "reveal-key-0001"}
-    await market.ok("POST", f"/orders/{order['id']}/reveal", headers=headers)
+    await market.ok("POST", f"/orders/{order['id']}/install", headers=headers)
     rows = market.db("SELECT response FROM idempotency")
-    assert all("S3cret-Pass!" not in r[0] for r in rows)
+    assert all("S3cret-Pass!" not in r[0] and "/install#" not in r[0] for r in rows)
 
 
 async def test_strict_rate_limit_returns_429(make_env):

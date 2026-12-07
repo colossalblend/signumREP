@@ -257,3 +257,14 @@ async def market(env: Env) -> Env:
     """Окружение с одобренным продавцом."""
     await env.make_seller()
     return env
+
+@pytest.fixture(autouse=True)
+def test_install_broker(monkeypatch):
+    monkeypatch.setenv("SIGNUM_INSTALL_ORIGIN", "https://install.example.invalid")
+    monkeypatch.setenv("SIGNUM_INSTALL_KEY", "x" * 43)
+
+    async def issue(order):
+        assert set(order) == {"id", "offer_id", "app_id", "access_until"}
+        return "https://install.example.invalid/install#" + "a" * 43
+
+    monkeypatch.setattr("signum_market.routes.buyer.issue_install_link", issue)

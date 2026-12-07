@@ -87,8 +87,7 @@ async def test_order_happy_path_important(m2):
     await m2.ok("POST", f"/dev/orders/{oid}/mark-paid")
     assert texts(m2, BUYER_ID) == ["Оплата прошла. Продолжите установку."]
     seller_msg = m2.tg.messages_to(SELLER_ID)
-    assert [m["text"] for m in seller_msg] == ["Заказ оплачен: «ВКонтакте», 150 ₽. Покупатель может попросить "
-                                               "код — будьте на связи."]
+    assert [m["text"] for m in seller_msg] == ["Заказ оплачен: «ВКонтакте», 150 ₽. Установка через сервер."]
     assert button_path(seller_msg[0]) == "#/seller/orders"
     for admin in (ADMIN_ID, ADMIN2):
         msgs = m2.tg.messages_to(admin)
@@ -96,22 +95,8 @@ async def test_order_happy_path_important(m2):
         assert button_path(msgs[0]) == "#/admin/orders"
 
     m2.tg.calls.clear()
-    await m2.ok("POST", f"/orders/{oid}/reveal")
-    await m2.ok("POST", f"/orders/{oid}/reveal")  # второе раскрытие — без нового сообщения
-    assert texts(m2, SELLER_ID) == ["Покупатель открыл данные для входа по «ВКонтакте». "
-                                    "Будьте на связи — может понадобиться код."]
-    assert recipients(m2) == {SELLER_ID}
-
-    m2.tg.calls.clear()
-    req = await m2.ok("POST", f"/orders/{oid}/2fa")
-    note = m2.tg.messages_to(SELLER_ID)
-    assert len(note) == 1 and note[0]["text"].startswith("Покупатель просит код для «ВКонтакте»")
-    assert button_path(note[0]) == "#/seller/2fa"
-    await m2.ok("POST", f"/seller/2fa/{req['id']}", SELLER_ID, json_body={"code": "654321"})
-    assert texts(m2, BUYER_ID) == ["Продавец прислал код. Он виден в заказе 5 минут."]
-    assert recipients(m2) == {SELLER_ID, BUYER_ID}
-
-    m2.tg.calls.clear()
+    await m2.ok("POST", f"/orders/{oid}/install")
+    assert not recipients(m2)
     await m2.ok("POST", f"/orders/{oid}/confirm")
     assert texts(m2, SELLER_ID) == ["Заказ закрыт: «ВКонтакте», покупатель подтвердил установку. "
                                     "Аккаунт снова в каталоге. +135 ₽ к балансу."]
@@ -124,14 +109,13 @@ async def test_admin_notify_all_and_off(make_env, tmp_path):
     env.tg.calls.clear()
     oid = (await env.create_order(offer["id"]))["order"]["id"]
     await env.ok("POST", f"/dev/orders/{oid}/mark-paid")
-    await env.ok("POST", f"/orders/{oid}/reveal")
+    await env.ok("POST", f"/orders/{oid}/install")
     await env.ok("POST", f"/orders/{oid}/confirm")
     oid2 = (await env.create_order(offer["id"]))["order"]["id"]
     await env.ok("POST", f"/orders/{oid2}/cancel")
     assert texts(env, ADMIN2) == texts(env, ADMIN_ID) == [
         "Новый заказ: «ВКонтакте», 150 ₽, продавец Продавец. Ждём оплату.",
         "Новая продажа: «ВКонтакте», 150 ₽, продавец Продавец.",
-        "Покупатель открыл данные для входа: «ВКонтакте», продавец Продавец.",
         "Заказ завершён: «ВКонтакте», 150 ₽, продавец Продавец.",
         "Новый заказ: «ВКонтакте», 150 ₽, продавец Продавец. Ждём оплату.",
         "Заказ не оплачен: «ВКонтакте», продавец Продавец.",
@@ -311,9 +295,7 @@ async def test_telegram_failure_does_not_break_api(m2, monkeypatch):
 async def test_no_secrets_in_any_message(m2):
     offer, order = await m2.paid_order()
     oid = order["id"]
-    await m2.ok("POST", f"/orders/{oid}/reveal")
-    req = await m2.ok("POST", f"/orders/{oid}/2fa")
-    await m2.ok("POST", f"/seller/2fa/{req['id']}", SELLER_ID, json_body={"code": "654321"})
+    await m2.ok("POST", f"/orders/{oid}/install")
     await m2.ok("POST", f"/orders/{oid}/dispute", json_body={"reason": "Пароль не подошёл, звоните 89991112233"})
     await m2.ok("POST", f"/admin/orders/{oid}/refund", ADMIN_ID, json_body={"note": "Внутренняя заметка"})
 

@@ -1,3 +1,4 @@
+import { pickInstallMethod } from "../lib/installMethod";
 import {
   AlertTriangle, ArrowDownUp, ArrowRight, ArrowUpRight, BadgeCheck, Check, CheckCircle2, ChevronRight, CreditCard,
   FlaskConical, KeyRound, LoaderCircle, RefreshCw, RotateCcw, Search, Send, ShieldCheck, Smartphone, Star,
@@ -826,7 +827,10 @@ function ImportedMarket({ showDemo }: { showDemo: () => void }) {
     setBusy(app ? "Подготовка IPA · " + app.name : "Открываем Appleseum…");
     try {
       if (app) {
+        const delivery = await pickInstallMethod();
+        if (!delivery) return;
         await command<string>("appleseum_install", {
+          delivery,
           marketId: app.id, bundle: app.bundleId, version: app.version, account,
         });
         setNotice(app.name + " добавлено в очередь установок Signum.");

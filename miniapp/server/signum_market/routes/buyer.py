@@ -1,8 +1,7 @@
-"""Покупатель: заказы, раскрытие данных, 2FA, подтверждение и спор."""
+"""Покупатель: заказы, серверная установка, подтверждение и спор."""
 
 from __future__ import annotations
 
-import logging
 import sqlite3
 from datetime import timedelta
 from typing import Any
@@ -11,14 +10,13 @@ from aiohttp import web
 
 from .. import audit, notifications, repo
 from ..context import Context, ctx, current_user, json_response, no_idempotency, path_id, rate_bucket, read_json
-from ..crypto import DecryptError
+from ..install_links import broker_config, issue_install_link
 from .. import payments
-from ..errors import ApiError, conflict, not_found, rate_limited
+from ..errors import ApiError, conflict, not_found
 from ..schemas import CreateOrderBody, DisputeBody
 from ..yookassa import YooKassaError
-from ..timeutil import iso, parse
+from ..timeutil import iso
 
-log = logging.getLogger(__name__)
 
 routes = web.RouteTableDef()
 
@@ -134,6 +132,7 @@ async def _payment_response(c: Context, order: sqlite3.Row, app_title: str, sell
 @rate_bucket("orders")
 async def create_order(request: web.Request) -> web.Response:
     c = ctx(request)
+    broker_config()
     user = current_user(request)
     body = await read_json(request, CreateOrderBody)
 
@@ -160,6 +159,7 @@ async def create_order(request: web.Request) -> web.Response:
 async def pay_order(request: web.Request) -> web.Response:
     """Ссылка на оплату ещё раз. Если прежний платёж ЮKassa отменён — создаётся новый."""
     c = ctx(request)
+    broker_config()
     user = current_user(request)
     order_id = path_id(request)
 
@@ -236,124 +236,45 @@ async def get_order(request: web.Request) -> web.Response:
     return json_response(await c.db.tx(load))
 
 
-# ── раскрытие данных Apple ID ───────────────────────────────────────────────
+# ── установка через доверенный сервер ───────────────────────────────────────
 
-def _reveal(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, order_id: str
-            ) -> tuple[dict[str, Any], bool]:
-    now_dt = c.clock.now()
-    now = iso(now_dt)
-    order = owned_order(conn, order_id, user["id"])
-    require_access(order, now)
-    account = conn.execute("SELECT id, credentials_enc FROM apple_accounts WHERE id = ?",
-                           (order["account_id"],)).fetchone()
-    if account is None or account["credentials_enc"] is None:
-        raise conflict("Данные продавца недоступны. Напишите в поддержку", "credentials_unavailable")
-    try:
-        apple_id, password = repo.decrypt_credentials(c.cipher, account["id"], account["credentials_enc"])
-    except (DecryptError, ValueError, KeyError):
-        log.error("credentials decrypt failed for account %s", account["id"])
-        raise ApiError(500, "internal", "Не получилось показать данные. Напишите в поддержку") from None
-    conn.execute(
-        "UPDATE orders SET revealed = 1, revealed_at = COALESCE(revealed_at, ?), "
-        "status = CASE WHEN status = 'paid' THEN 'delivered' ELSE status END, updated_at = ? WHERE id = ?",
-        (now, now, order_id),
-    )
-    audit.record(conn, now_dt, user, "order.reveal", f"order:{order_id}")
-    return {
-        "order_id": order_id,
-        "apple_id": apple_id,
-        "password": password,
-        "storefront": order["storefront"],
-        "access_until": order["access_until"],
-    }, order["status"] == "paid"
-
-
-@routes.post("/orders/{id}/reveal")
+@routes.post("/orders/{id}/install")
 @rate_bucket("reveal")
 @no_idempotency
-async def reveal(request: web.Request) -> web.Response:
+async def install(request: web.Request) -> web.Response:
     c = ctx(request)
     user = current_user(request)
-    order_id = path_id(request)
-    data, first = await c.db.tx(_reveal, c, user, order_id)
-    if first:  # paid → delivered: только при первом раскрытии
-        notifications.order_event(c, order_id, "delivered")
-    return json_response(data)
-
-
-# ── 2FA ─────────────────────────────────────────────────────────────────────
-
-def _request_2fa(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, order_id: str
-                 ) -> tuple[sqlite3.Row, int, str]:
-    now_dt = c.clock.now()
-    now = iso(now_dt)
-    order = owned_order(conn, order_id, user["id"])
-    require_access(order, now)
-    rows = conn.execute(
-        "SELECT * FROM twofa_requests WHERE order_id = ? ORDER BY created_at DESC, rowid DESC", (order_id,)
-    ).fetchall()
-    if len(rows) >= c.cfg.twofa_max_per_order:
-        raise conflict(f"Код можно запросить не больше {c.cfg.twofa_max_per_order} раз за заказ", "twofa_limit")
-    if rows:
-        elapsed = (now_dt - parse(rows[0]["created_at"])).total_seconds()
-        if elapsed < c.cfg.twofa_min_interval:
-            raise rate_limited(c.cfg.twofa_min_interval - elapsed)
-    conn.execute(
-        "UPDATE twofa_requests SET status = 'expired', code_enc = NULL WHERE order_id = ? "
-        "AND status IN ('waiting', 'answered')",
-        (order_id,),
-    )
-    request_id = repo.new_id("tfa")
-    conn.execute(
-        "INSERT INTO twofa_requests (id, order_id, seller_id, status, created_at, expires_at) "
-        "VALUES (?, ?, ?, 'waiting', ?, ?)",
-        (request_id, order_id, order["seller_id"], now, iso(now_dt + timedelta(seconds=c.cfg.twofa_wait_ttl))),
-    )
-    audit.record(conn, now_dt, user, "twofa.request", f"order:{order_id}", f"twofa:{request_id}")
-    seller = repo.get_seller(conn, order["seller_id"])
-    app = repo.get_app(conn, order["app_id"])
-    row = conn.execute("SELECT * FROM twofa_requests WHERE id = ?", (request_id,)).fetchone()
-    return row, seller["user_id"], app["title"]
-
-
-@routes.post("/orders/{id}/2fa")
-@rate_bucket("twofa")
-async def request_2fa(request: web.Request) -> web.Response:
-    c = ctx(request)
-    user = current_user(request)
-    order_id = path_id(request)
-    row, _seller_user_id, _app_title = await c.db.tx(_request_2fa, c, user, order_id)
-    notifications.order_event(c, order_id, "twofa_requested")
-    return json_response(repo.twofa_json(row, c.clock.now()))
-
-
-@routes.get("/orders/{id}/2fa")
-async def get_2fa(request: web.Request) -> web.Response:
-    c = ctx(request)
-    user = current_user(request)
+    buyer_id = user["id"]
     order_id = path_id(request)
 
-    def load(conn: sqlite3.Connection) -> dict[str, Any] | None:
-        order = owned_order(conn, order_id, user["id"])
-        row = conn.execute(
-            "SELECT * FROM twofa_requests WHERE order_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (order_id,),
+    def authorize(conn: sqlite3.Connection) -> dict[str, str]:
+        order = owned_order(conn, order_id, buyer_id)
+        require_access(order, iso(c.clock.now()))
+        available = conn.execute(
+            "SELECT 1 FROM account_apps aa JOIN apple_accounts a ON a.id=aa.account_id "
+            "JOIN sellers s ON s.id=a.seller_id JOIN users u ON u.id=s.user_id "
+            "JOIN users buyer ON buyer.id=? JOIN apps app ON app.id=aa.app_id "
+            "WHERE aa.id=? AND aa.app_id=? AND a.id=? AND s.id=? AND a.deleted=0 "
+            "AND s.status='approved' AND u.banned=0 AND buyer.banned=0 AND app.hidden=0",
+            (buyer_id, order["offer_id"], order["app_id"], order["account_id"], order["seller_id"]),
         ).fetchone()
-        if row is None:
-            return None
-        now = c.clock.now()
-        code = None
-        open_order = (order["status"] in ("paid", "delivered") and order["access_until"]
-                      and iso(now) < order["access_until"])
-        if open_order and row["status"] == "answered" and row["code_enc"] is not None \
-                and iso(now) < row["expires_at"]:
-            try:
-                code = c.cipher.decrypt(row["code_enc"], associated_data=row["id"])
-            except DecryptError:
-                log.error("2fa code decrypt failed for %s", row["id"])
-        return repo.twofa_json(row, now, code=code)
+        if available is None:
+            raise conflict("Установка недоступна. Обратитесь в поддержку", "not_available")
+        return {key: order[key] for key in ("id", "offer_id", "app_id", "access_until")}
 
-    return json_response(await c.db.tx(load))
+    order = await c.db.tx(authorize)
+    url = await issue_install_link(order)
+    # The order may have been refunded or disputed while the broker was responding.
+    def record_issue(conn: sqlite3.Connection) -> None:
+        if authorize(conn) != order:
+            raise conflict("Заказ изменился", "order_changed")
+        audit.record(conn, c.clock.now(), user, "order.install", f"order:{order_id}")
+
+    await c.db.tx(record_issue)
+    response = json_response({"url": url})
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 # ── подтверждение и спор ────────────────────────────────────────────────────

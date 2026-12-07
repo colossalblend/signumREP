@@ -518,3 +518,15 @@ export function startRoute(): string | null {
   const m = /^order_([A-Za-z0-9_-]{1,64})$/.exec(sp);
   return m ? `/orders/${m[1]}` : null;
 }
+
+/** Отдельный разрешённый адрес только для выдачи установки. */
+export function openInstallLink(url: string): boolean {
+  const origin = String(import.meta.env.VITE_SIGNUM_INSTALL_ORIGIN || "").replace(/\/+$/, "");
+  if (!/^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,63}$/i.test(origin)) return false;
+  const prefix = origin + "/install#";
+  if (!url.startsWith(prefix) || !/^[A-Za-z0-9_-]{43,128}$/.test(url.slice(prefix.length))) return false;
+  const wa = webApp();
+  if (wa && isInTelegram()) wa.openLink(url);
+  else window.open(url, "_blank", "noopener,noreferrer");
+  return true;
+}

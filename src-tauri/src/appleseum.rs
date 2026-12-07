@@ -213,6 +213,7 @@ pub async fn appleseum_catalog(app: AppHandle, market: Option<bool>) -> Result<V
 pub async fn appleseum_install(
     app: AppHandle, state: State<'_, super::AppState>, bundle: String, version: String, account: String,
     market_id: Option<String>,
+    delivery: Option<super::IpaDelivery>,
 ) -> Result<String, String> {
     let session = Session::connect(&app).await?;
     let package = if let Some(id) = market_id {
@@ -246,11 +247,11 @@ pub async fn appleseum_install(
         file.flush().await.map_err(err)?;
         drop(file);
         let archive = zip::ZipArchive::new(std::fs::File::open(&path).map_err(err)?).map_err(err)?;
-        if !archive.file_names().any(|n| n.starts_with("Payload/") && n.ends_with(".app/Info.plist")) {
+        if !archive.file_names().any(|entry| entry.is_ok_and(|n| n.starts_with("Payload/") && n.ends_with(".app/Info.plist"))) {
             return Err("Appleseum вернул некорректный IPA".to_string());
         }
         drop(archive);
-        super::enqueue_local_install(app, state, path.to_string_lossy().into_owned()).await
+        super::enqueue_local_with_delivery(app, state, path.to_string_lossy().into_owned(), delivery).await
     }.await;
     if result.is_err() { let _ = tokio::fs::remove_file(&path).await; }
     result

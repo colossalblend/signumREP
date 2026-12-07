@@ -565,11 +565,18 @@ fn default_job_kind() -> String {
     "install".into()
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum IpaDelivery {
+    Usb,
+    Server,
+}
+
 #[derive(Debug, Clone)]
 enum RetryPayload {
     Catalog(CatalogInstallInput),
     Export(CatalogInstallInput),
-    Local(PathBuf),
+    Local(PathBuf, Option<IpaDelivery>),
     OpenExportsFolder,
     SignAndInstall(apple_signing::SignAndInstallInput),
 }
@@ -746,6 +753,7 @@ enum QueuedInstall {
     Local {
         job_id: String,
         path: PathBuf,
+        delivery: Option<IpaDelivery>,
     },
     OpenExportsFolder {
         job_id: String,
@@ -8858,6 +8866,8 @@ struct PendingJobRecord {
     #[serde(default)]
     local_path: Option<String>,
     #[serde(default)]
+    delivery: Option<IpaDelivery>,
+    #[serde(default)]
     sign_input: Option<apple_signing::SignAndInstallInput>,
     created_at: u64,
     /// Сколько раз задачу уже возобновляли после перезапуска Signum. Если
@@ -15888,6 +15898,7 @@ async fn push_sign_job(
             subtitle: job.subtitle.clone(),
             catalog_input: None,
             local_path: None,
+            delivery: None,
             sign_input: Some(input.clone()),
             created_at: job.created_at,
             resume_attempts: 0,
@@ -17719,6 +17730,7 @@ async fn install_ipa(
     path: &Path,
     progress_from: f64,
     progress_to: f64,
+    delivery: Option<IpaDelivery>,
 ) -> Result<(), String> {
     if demo_active() {
         let state = app.state::<AppState>();
@@ -17742,9 +17754,11 @@ async fn install_ipa(
     // Метод установки из настроек: usb | wifi | server. Wi-Fi-сервер не
     // нуждается в idevice-инструментах — он поднимает свой HTTP-сервер, а
     // iPhone сам скачивает приложение через itms-services.
-    let install_method = load_settings(app)
-        .map(|s| s.install_method.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+    let install_method = match delivery {
+        Some(IpaDelivery::Usb) => "usb".to_owned(),
+        Some(IpaDelivery::Server) => "server".to_owned(),
+        None => load_settings(app).map(|s| s.install_method.trim().to_ascii_lowercase()).unwrap_or_default(),
+    };
     if install_method == "server" {
         return install_server::install_via_server(app, job_id, path, progress_from, progress_to).await;
     }
@@ -17764,11 +17778,14 @@ async fn install_ipa(
     let base = vec!["install".into(), path.to_string_lossy().into_owned()];
     // «wifi» — всегда сеть: берём -n напрямую, а не падаем в Wi-Fi-ретрай
     // только после ошибки USB.
-    let args = if install_method == "wifi" {
-        idevice_args_network(app, base.clone())
-    } else {
-        idevice_args_with_udid(app, base.clone())
+    let device_args = |base: Vec<String>| {
+        if install_method == "wifi" {
+            idevice_args_network(app, base)
+        } else {
+            idevice_args_with_udid(app, base)
+        }
     };
+    let args = device_args(base.clone());
     let install_error = match run_process(
         &tools.ideviceinstaller,
         &args,
@@ -17842,14 +17859,7 @@ async fn install_ipa(
         "install refused, trying upgrade: {}",
         technical_excerpt(&install_error, 400)
     ));
-    let upgrade = if install_method == "wifi" {
-        idevice_args_network(app, vec!["upgrade".into(), path.to_string_lossy().into_owned()])
-    } else {
-        idevice_args_with_udid(
-            app,
-            vec!["upgrade".into(), path.to_string_lossy().into_owned()],
-        )
-    };
+    let upgrade = device_args(vec!["upgrade".into(), path.to_string_lossy().into_owned()]);
     match run_process(
         &tools.ideviceinstaller,
         &upgrade,
@@ -19829,7 +19839,7 @@ async fn process_catalog(
             None,
         )
         .await;
-        install_ipa(app, job_id, &ipa, install_from, install_to)
+        install_ipa(app, job_id, &ipa, install_from, install_to, None)
             .await
             .map_err(|e| match rollback_udid {
                 Some(_) => app_data_backup::plan::install_error_message(&e, true),
@@ -20374,7 +20384,7 @@ async fn process_sign_and_install_inner(
             Some((udid, link)) => {
                 auto_resign::install_signed(app, job_id, &result.signed_ipa, udid, link).await
             }
-            None => install_ipa(app, job_id, &result.signed_ipa, 90.0, 99.0).await,
+            None => install_ipa(app, job_id, &result.signed_ipa, 90.0, 99.0, None).await,
         };
         installed.map_err(|e| {
             if e.starts_with("SIGN_IPA_") {
@@ -20583,7 +20593,7 @@ async fn process_bank_plist_install(
         "Устанавливаем на iPhone… Войдите в App Store, если ещё не вошли.",
         "running",
     );
-    match install_ipa(app, job_id, &ipa_path, 85.0, 99.0).await {
+    match install_ipa(app, job_id, &ipa_path, 85.0, 99.0, None).await {
         Ok(()) => {
             push_phone(
                 "done",
@@ -20634,7 +20644,7 @@ async fn install_worker(app: AppHandle) {
                     )
                 }
             }
-            QueuedInstall::Local { job_id, path } => {
+            QueuedInstall::Local { job_id, path, delivery } => {
                 if is_job_cancelled(&state, job_id) {
                     (job_id.clone(), Err("Установка отменена".into()), false)
                 } else {
@@ -20650,7 +20660,7 @@ async fn install_worker(app: AppHandle) {
                     .await;
                     (
                         job_id.clone(),
-                        install_ipa(&app, job_id, path, 0.0, 99.0).await,
+                        install_ipa(&app, job_id, path, 0.0, 99.0, *delivery).await,
                         false,
                     )
                 }
@@ -21163,6 +21173,7 @@ async fn enqueue_catalog_install_inner(
             subtitle: job.subtitle.clone(),
             catalog_input: Some(input.clone()),
             local_path: None,
+            delivery: None,
             sign_input: None,
             created_at: job.created_at,
             resume_attempts: 0,
@@ -21242,6 +21253,7 @@ async fn enqueue_catalog_export(
             subtitle: job.subtitle.clone(),
             catalog_input: Some(input.clone()),
             local_path: None,
+            delivery: None,
             sign_input: None,
             created_at: job.created_at,
             resume_attempts: 0,
@@ -21291,6 +21303,7 @@ async fn enqueue_open_exports_folder(
             subtitle: job.subtitle.clone(),
             catalog_input: None,
             local_path: None,
+            delivery: None,
             sign_input: None,
             created_at: job.created_at,
             resume_attempts: 0,
@@ -21414,7 +21427,7 @@ async fn retry_install_job(
         .retry_payload
         .clone()
         .ok_or_else(|| "Для этой задачи не сохранены параметры повтора".to_string())?;
-    if let RetryPayload::Local(path) = &payload {
+    if let RetryPayload::Local(path, _) = &payload {
         if !path.exists() {
             return Err(format!("Исходный IPA больше не найден: {}", path.display()));
         }
@@ -21435,6 +21448,10 @@ async fn retry_install_job(
         retryable: original.retryable,
         retry_payload: Some(payload.clone()),
     };
+    let delivery = match &payload {
+        RetryPayload::Local(_, method) => *method,
+        _ => None,
+    };
     let (catalog_input, local_path, sign_input, queued) = match payload {
         RetryPayload::Catalog(input) => (
             Some(input.clone()),
@@ -21454,13 +21471,14 @@ async fn retry_install_job(
                 input,
             },
         ),
-        RetryPayload::Local(path) => (
+        RetryPayload::Local(path, _) => (
             None,
             Some(path.to_string_lossy().into_owned()),
             None,
             QueuedInstall::Local {
                 job_id: job_id.clone(),
                 path,
+                delivery,
             },
         ),
         RetryPayload::OpenExportsFolder => (
@@ -21508,6 +21526,7 @@ async fn retry_install_job(
             subtitle: job.subtitle,
             catalog_input,
             local_path,
+            delivery,
             sign_input,
             created_at: job.created_at,
             resume_attempts: 0,
@@ -21526,6 +21545,15 @@ async fn enqueue_local_install(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
+) -> Result<String, String> {
+    enqueue_local_with_delivery(app, state, path, None).await
+}
+
+async fn enqueue_local_with_delivery(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    delivery: Option<IpaDelivery>,
 ) -> Result<String, String> {
     let path = PathBuf::from(path);
     if path
@@ -21556,7 +21584,7 @@ async fn enqueue_local_install(
         created_at: now(),
         kind: "install".into(),
         retryable: true,
-        retry_payload: Some(RetryPayload::Local(path.clone())),
+        retry_payload: Some(RetryPayload::Local(path.clone(), delivery)),
     };
     state.jobs.lock().await.insert(id.clone(), job.clone());
     register_cancel_flag(&state, &id);
@@ -21569,6 +21597,7 @@ async fn enqueue_local_install(
             subtitle: job.subtitle.clone(),
             catalog_input: None,
             local_path: Some(path.to_string_lossy().into_owned()),
+            delivery,
             sign_input: None,
             created_at: job.created_at,
             resume_attempts: 0,
@@ -21579,6 +21608,7 @@ async fn enqueue_local_install(
         .send(QueuedInstall::Local {
             job_id: id.clone(),
             path,
+            delivery,
         })
         .await
         .map_err(|_| "Очередь установок остановлена".to_string())?;
@@ -21732,7 +21762,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
                     .local_path
                     .as_ref()
                     .map(PathBuf::from)
-                    .map(RetryPayload::Local),
+                    .map(|path| RetryPayload::Local(path, record.delivery)),
                 "install" => record.catalog_input.clone().map(RetryPayload::Catalog),
                 "open_exports" => Some(RetryPayload::OpenExportsFolder),
                 "sign_install" => record.sign_input.clone().map(RetryPayload::SignAndInstall),
@@ -21768,6 +21798,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
                 record.local_path.map(|path| QueuedInstall::Local {
                     job_id: record.id.clone(),
                     path: PathBuf::from(path),
+                    delivery: record.delivery,
                 })
             }
             "install" => record.catalog_input.map(|input| QueuedInstall::Catalog {

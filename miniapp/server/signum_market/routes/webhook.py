@@ -10,6 +10,7 @@ from typing import Any
 
 from aiohttp import web
 
+from ..install_links import broker_config
 from .. import bot, payments
 from ..context import Context, ctx, json_response, no_idempotency, public
 from ..errors import ApiError, bad_request, rate_limited, unauthorized
@@ -66,6 +67,11 @@ async def handle_pre_checkout(c: Context, query: dict[str, Any]) -> None:
     payer = _int((query.get("from") or {}).get("id"))
     amount = _int(query.get("total_amount"))
     if not query_id:
+        return
+    try:
+        broker_config()
+    except ApiError:
+        await c.telegram.answer_pre_checkout_query(query_id, ok=False, error_message="Установка временно недоступна")
         return
     if payer is None or amount is None:
         error: str | None = "Не получилось проверить заказ"
