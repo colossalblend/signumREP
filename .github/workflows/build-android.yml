@@ -128,3 +128,13 @@ jobs:
           path: android/out/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      # Карта R8: без неё трассировка падения release-сборки (logcat, тестер
+      # android-smoke.yml) состоит из a.b.c. Людям не нужна — отдельный артефакт.
+      - name: Upload R8 mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: signum-android-mapping
+          path: android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+          retention-days: 30

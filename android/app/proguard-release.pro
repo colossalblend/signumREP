@@ -15,3 +15,7 @@
     public static void logFail(...);
     public static void pair(...);
 }
+
+# Номера строк в трассировке падений (обратная трассировка по mapping.txt).
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile

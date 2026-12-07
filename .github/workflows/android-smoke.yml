@@ -1,0 +1,108 @@
+name: Android smoke test
+
+# Прогон собранного release-APK на эмуляторе: установка, запуск, случайные
+# нажатия по всем экранам (monkey), сбор logcat. Ищет падения приложения —
+# FATAL EXCEPTION / ANR — с трассировкой стека. APK берётся из запуска
+# «Build Android» (тот же файл, что получают люди).
+
+"on":
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: "ID запуска Build Android, из которого взять APK"
+        required: true
+      events:
+        description: "Сколько случайных событий monkey на один проход"
+        required: false
+        default: "4000"
+  push:
+    branches:
+      - work/ipatool-1.3.6-design
+    paths:
+      - ".github/workflows/android-smoke.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    name: Emulator smoke (API 33, x86_64 + ARM translation)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # При запуске по push — последний удачный Build Android на этой ветке.
+      BUILD_RUN_ID: ${{ github.event.inputs.build_run_id }}
+      EVENTS: ${{ github.event.inputs.events || '4000' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download release APK
+        run: |
+          set -euo pipefail
+          run_id="$BUILD_RUN_ID"
+          if [ -z "$run_id" ]; then
+            run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-android.yml/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=1" --jq '.workflow_runs[0].id')"
+          fi
+          echo "APK from Build Android run $run_id"
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n signum-android-release -D apk
+          # Карта R8 для обратной трассировки (есть у сборок после её добавления).
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n signum-android-mapping -D apk \
+            || echo "mapping.txt нет — трассировка останется обфусцированной"
+          ls -l apk
+          echo "APK=$(ls apk/*.apk | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash ./scripts/android-smoke.sh
+
+      - name: Summarize
+        if: always()
+        run: |
+          set +e
+          echo "## Android smoke" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f out/crashes.txt ] && [ -s out/crashes.txt ]; then
+            echo "### Падения" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            head -c 60000 out/crashes.txt >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Падений не найдено." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cat out/status.txt 2>/dev/null
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-smoke-logs
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail on crash
+        if: always()
+        run: |
+          if [ -s out/crashes.txt ]; then
+            echo "::error::Приложение упало, трассировка в сводке и в android-smoke-logs"
+            exit 1
+          fi
+          grep -q "^install=ok" out/status.txt || { echo "::error::APK не установился"; exit 1; }
+    defaults:
+      run:
+        shell: bash
