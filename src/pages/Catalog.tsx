@@ -1944,8 +1944,54 @@ function AppleseumStore() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
+  type StoreResult = {
+    apps: { name: string; bundleId: string; version: string }[];
+    accounts: { id: string; label: string }[];
+    warning: string;
+  };
+  const [catalog, setCatalog] = useState<StoreResult | null>(null);
+  const [account, setAccount] = useState("");
+  const [busy, setBusy] = useState("");
+  const [status, setStatus] = useState("");
+
+  async function refresh() {
+    if (busy) return;
+    setBusy("Обновляем каталог…");
+    setError("");
+    try {
+      const data = await command<StoreResult>("appleseum_catalog");
+      if (!data.apps.length) throw new Error("Каталог Appleseum пуст. Повторите обновление.");
+      setCatalog(data);
+      setAccount(previous => data.accounts.some(item => item.id === previous)
+        ? previous : data.accounts.length === 1 ? data.accounts[0].id : "");
+      setError(data.warning);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function install(bundle: string, version: string) {
+    setBusy("Подготовка IPA · " + bundle);
+    setStatus("");
+    setError("");
+    try {
+      await command<string>("appleseum_install", { bundle, version, account });
+      setStatus(bundle + " добавлено в очередь установок Signum.");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const entries = catalog ? catalog.apps.map(item => ({
+    title: item.name || item.bundleId, bundle: item.bundleId, version: item.version,
+    url: appleseumApps.find(row => row.bundle === item.bundleId && row.version === item.version)?.url,
+  })) : appleseumApps;
   const search = query.trim().toLowerCase();
-  const apps = appleseumApps.filter(app =>
+  const apps = entries.filter(app =>
     [app.title, app.bundle, app.version].some(value => value.toLowerCase().includes(search))
   );
 
@@ -1960,20 +2006,31 @@ function AppleseumStore() {
 
   return (
     <>
-      <button className="btn-secondary" onClick={() => dialog.current?.showModal()}>
+      <button className="btn-secondary" onClick={() => { dialog.current?.showModal(); void refresh(); }}>
         <Store size={15} /> Appleseum Store
       </button>
       <dialog ref={dialog} aria-label="Appleseum Store"
         className="m-auto w-[min(92vw,640px)] rounded-2xl bg-slate-900 p-5 text-slate-100 backdrop:bg-black/60"
-        onClose={() => { setQuery(""); setError(""); }}>
+        onClose={() => setQuery("")}>
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold">Appleseum Store</h2>
           <button aria-label="Закрыть" className="btn-secondary" onClick={() => dialog.current?.close()}><X size={16} /></button>
         </div>
         <p className="my-3 text-sm text-slate-300">
-          Каталог от 07.12.2026. IPA скачивается через браузер. Для установки используйте{" "}
-          <button className="underline" onClick={() => void openLink("https://github.com/hyperion-cs/appleseum")}>Appleseum</button>.
+          {catalog ? "Приложений: " + entries.length : "Резервный каталог от 07.12.2026."} Для установки запустите локальный{" "}
+          <button className="underline" onClick={() => void openLink("https://github.com/hyperion-cs/appleseum")}>Appleseum</button> на порту 8080 и настройте аккаунт.
         </p>
+        <div className="mb-3 flex flex-wrap gap-2">
+          <button className="btn-secondary" disabled={!!busy} onClick={() => void refresh()}>
+            <RefreshCw size={15} /> Обновить
+          </button>
+          {catalog && <select aria-label="Аккаунт Appleseum" className="min-w-0 rounded-xl bg-slate-800 p-2 text-sm"
+            value={account} disabled={!!busy} onChange={event => setAccount(event.target.value)}>
+            <option value="">{catalog.accounts.length ? "Выберите аккаунт" : "Нет доступных аккаунтов"}</option>
+            {catalog.accounts.map(item => <option key={item.id} value={item.id}>{item.label || item.id}</option>)}
+          </select>}
+        </div>
+        {(busy || status) && <p role="status" className="mb-2 text-sm">{busy || status}</p>}
         <input type="search" aria-label="Поиск в Appleseum Store" placeholder="Название, Bundle ID или версия"
           className="w-full rounded-xl border border-slate-600 bg-slate-800 p-3 text-sm"
           value={query} onChange={event => setQuery(event.target.value)} />
@@ -1981,14 +2038,14 @@ function AppleseumStore() {
         <div className="mt-3 max-h-[50vh] divide-y divide-slate-700 overflow-y-auto">
           {apps.length === 0 && <p className="py-4">Ничего не найдено</p>}
           {apps.map(app => (
-            <div key={app.url} className="flex items-center justify-between gap-3 py-3">
+            <div key={app.bundle} className="flex items-center justify-between gap-3 py-3">
               <div className="min-w-0 break-words text-sm">
                 <strong>{app.title}</strong> · {app.version}
                 {app.title !== app.bundle && <div className="text-xs text-slate-400">{app.bundle}</div>}
               </div>
-              <button className="btn-secondary shrink-0" onClick={() => void openLink(app.url)}>
+              {catalog ? <button className="btn-primary shrink-0" disabled={!!busy || !account} onClick={() => void install(app.bundle, app.version)}>Установить</button> : app.url && <button className="btn-secondary shrink-0" onClick={() => void openLink(app.url!)}>
                 <Download size={15} /> Скачать IPA
-              </button>
+              </button>}
             </div>
           ))}
         </div>
