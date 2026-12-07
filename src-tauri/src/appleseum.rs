@@ -170,58 +170,60 @@ fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str, String> {
     row[key].as_str().filter(|s| !s.is_empty()).ok_or_else(|| format!("Appleseum: отсутствует {key}"))
 }
 
+async fn market_apps(session: &Session) -> Result<Vec<Value>, String> {
+    let mut apps = Vec::new();
+    for row in session.pages("/library?mine=true").await? {
+        if row["status"] != "done" { continue; }
+        let id = field(&row, "id")?;
+        let details = session.request(&format!("/library/details/{}", super::urlencoding_component(id)), None).await?;
+        if details["source"] != "import" { continue; }
+        apps.push(json!({
+            "id": id, "name": details["name"], "bundleId": details["bundle"],
+            "version": details["version"], "minimumOs": details["minimumOs"],
+            "developer": details["developer"]
+        }));
+    }
+    Ok(apps)
+}
+
 #[tauri::command]
-pub async fn appleseum_catalog(app: AppHandle) -> Result<Value, String> {
+pub async fn appleseum_catalog(app: AppHandle, market: Option<bool>) -> Result<Value, String> {
     let session = Session::connect(&app).await?;
-    let refresh = session.request("/store/refresh", Some(json!({"storeId": STORE}))).await;
-    let apps = session.pages("/store/catalog?store=hyperion-cs%2Fappleseum-store").await?;
+    let (apps, warning) = if market.unwrap_or(false) {
+        (market_apps(&session).await?, String::new())
+    } else {
+        let refresh = session.request("/store/refresh", Some(json!({"storeId": STORE}))).await;
+        let apps = session.pages("/store/catalog?store=hyperion-cs%2Fappleseum-store").await?;
+        let warning = match refresh {
+            Err(e) => e,
+            Ok(info) => info["error"].as_str().unwrap_or_default().to_owned(),
+        };
+        (apps, warning)
+    };
     let mut accounts = Vec::new();
     if let Ok(keys) = session.request("/drm-keys", None).await {
         for key in keys["items"].as_array().into_iter().flatten() {
             accounts.push(json!({"id": key["dsid"], "label": key["label"]}));
         }
     }
-    let warning = match refresh {
-        Err(e) => e,
-        Ok(info) => info["error"].as_str().unwrap_or_default().to_owned(),
-    };
     Ok(json!({"apps": apps, "accounts": accounts, "warning": warning}))
 }
 
 #[tauri::command]
 pub async fn appleseum_install(
     app: AppHandle, state: State<'_, super::AppState>, bundle: String, version: String, account: String,
+    market_id: Option<String>,
 ) -> Result<String, String> {
     let session = Session::connect(&app).await?;
-    let apps = session.pages("/store/catalog?store=hyperion-cs%2Fappleseum-store").await?;
-    let selected = apps.iter().find(|a| a["bundleId"] == bundle && a["version"] == version)
-        .ok_or("Версия изменилась. Обновите каталог.")?;
-    let app_id = field(selected, "appId")?;
-    if selected["inLibrary"] != true {
-        session.request("/store/downloads", Some(json!({
-            "storeId": STORE, "selection": {"ids": [bundle]}
-        }))).await?;
-    }
-    let deadline = std::time::Instant::now() + Duration::from_secs(1800);
-    let package = loop {
-        if std::time::Instant::now() > deadline { return Err("Истекло время загрузки Appleseum".into()); }
-        let rows = session.pages("/library?mine=false").await?;
-        let mut found = None;
-        for row in rows.iter().filter(|r| r["appId"] == app_id) {
-            if row["status"] == "failed" { return Err(format!("Ошибка загрузки: {}", row["error"])); }
-            if row["status"] != "done" { continue; }
-            let id = field(row, "id")?;
-            let details = session.request(&format!("/library/details/{}", super::urlencoding_component(id)), None).await?;
-            if details["bundle"] != bundle { continue; }
-            if details["version"] == version {
-                found = Some(id.to_owned());
-            } else if let Some(item) = details["versions"].as_array().into_iter().flatten().find(|v| v["version"] == version) {
-                found = Some(field(item, "id")?.to_owned());
-            }
-            if found.is_some() { break; }
+    let package = if let Some(id) = market_id {
+        let details = session.request(&format!("/library/details/{}", super::urlencoding_component(&id)), None).await?;
+        if details["source"] != "import" || details["id"] != id
+            || details["bundle"] != bundle || details["version"] != version {
+            return Err("Приложение изменилось. Обновите Маркет.".into());
         }
-        if let Some(id) = found { break id; }
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        id
+    } else {
+        store_package(&session, &bundle, &version).await?
     };
     let export = session.request("/library/export", Some(json!({
         "ids": [package], "mode": "account", "targetDsid": account
@@ -252,4 +254,38 @@ pub async fn appleseum_install(
     }.await;
     if result.is_err() { let _ = tokio::fs::remove_file(&path).await; }
     result
+}
+
+async fn store_package(session: &Session, bundle: &str, version: &str) -> Result<String, String> {
+    let apps = session.pages("/store/catalog?store=hyperion-cs%2Fappleseum-store").await?;
+    let selected = apps.iter().find(|a| a["bundleId"] == bundle && a["version"] == version)
+        .ok_or("Версия изменилась. Обновите каталог.")?;
+    let app_id = field(selected, "appId")?;
+    if selected["inLibrary"] != true {
+        session.request("/store/downloads", Some(json!({
+            "storeId": STORE, "selection": {"ids": [bundle]}
+        }))).await?;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(1800);
+    let package = loop {
+        if std::time::Instant::now() > deadline { return Err("Истекло время загрузки Appleseum".into()); }
+        let rows = session.pages("/library?mine=false").await?;
+        let mut found = None;
+        for row in rows.iter().filter(|r| r["appId"] == app_id) {
+            if row["status"] == "failed" { return Err(format!("Ошибка загрузки: {}", row["error"])); }
+            if row["status"] != "done" { continue; }
+            let id = field(row, "id")?;
+            let details = session.request(&format!("/library/details/{}", super::urlencoding_component(id)), None).await?;
+            if details["bundle"] != bundle { continue; }
+            if details["version"] == version {
+                found = Some(id.to_owned());
+            } else if let Some(item) = details["versions"].as_array().into_iter().flatten().find(|v| v["version"] == version) {
+                found = Some(field(item, "id")?.to_owned());
+            }
+            if found.is_some() { break; }
+        }
+        if let Some(id) = found { break id; }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    };
+    Ok(package)
 }

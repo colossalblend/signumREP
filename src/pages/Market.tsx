@@ -14,7 +14,7 @@ import {
   type DeviceSnapshot, type MarketApp, type MarketFilter, type MarketSeller, type MarketSellerSummary,
   type MarketSort, type PurchaseStage,
 } from "../lib/market";
-import { extractInvokeError } from "../lib/tauri";
+import { command, extractInvokeError } from "../lib/tauri";
 import "./Market.css";
 
 // ───────────────────────── Общее ─────────────────────────
@@ -765,7 +765,122 @@ function MarketSkeleton() {
 
 type Selection = { app: MarketApp; sellers: MarketSeller[]; seller?: MarketSeller };
 
+type ImportedApp = {
+  id: string;
+  name: string;
+  bundleId: string;
+  version: string;
+  minimumOs: string;
+  developer: string;
+};
+
+type MarketLibrary = {
+  apps: ImportedApp[];
+  accounts: { id: string; label: string }[];
+};
+
 export default function Market() {
+  const [demo, setDemo] = useState(false);
+  if (demo) return <>
+    <button className="btn-secondary mb-4" onClick={() => setDemo(false)}>Мои приложения</button>
+    <DemoMarket />
+  </>;
+  return <ImportedMarket showDemo={() => setDemo(true)} />;
+}
+
+function ImportedMarket({ showDemo }: { showDemo: () => void }) {
+  const [library, setLibrary] = useState<MarketLibrary>();
+  const [account, setAccount] = useState("");
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const request = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const id = ++request.current;
+    setBusy("Загружаем библиотеку…");
+    setError("");
+    setNotice("");
+    try {
+      const data = await command<MarketLibrary>("appleseum_catalog", { market: true });
+      if (request.current !== id) return;
+      setLibrary(data);
+      setAccount(old => data.accounts.some(a => a.id === old) ? old :
+        data.accounts.length === 1 ? data.accounts[0].id : "");
+    } catch (e) {
+      if (request.current === id) setError(extractInvokeError(e) || "Не удалось открыть библиотеку.");
+    } finally {
+      if (request.current === id) setBusy("");
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    return () => { request.current++; };
+  }, [refresh]);
+
+  async function run(app?: ImportedApp) {
+    setError("");
+    setNotice("");
+    setBusy(app ? "Подготовка IPA · " + app.name : "Открываем Appleseum…");
+    try {
+      if (app) {
+        await command<string>("appleseum_install", {
+          marketId: app.id, bundle: app.bundleId, version: app.version, account,
+        });
+        setNotice(app.name + " добавлено в очередь установок Signum.");
+      } else {
+        await command<void>("appleseum_setup");
+        setNotice("Импортируйте IPA или настройте аккаунт в браузере, затем нажмите «Обновить».");
+      }
+    } catch (e) {
+      setError(extractInvokeError(e) || "Не удалось выполнить действие.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const search = query.trim().toLowerCase();
+  const apps = library?.apps.filter(app =>
+    [app.name, app.bundleId, app.developer, app.version].some(value => value?.toLowerCase().includes(search))
+  );
+  return (
+    <div>
+      <PageHeader title="Маркет" subtitle="Мои приложения на этом компьютере" actions={<>
+        <button className="btn-secondary" disabled={!!busy} onClick={showDemo}><FlaskConical size={15} />Демо</button>
+        <button className="btn-secondary" disabled={!!busy} onClick={() => void refresh()}><RefreshCw size={15} />Обновить</button>
+        <button className="btn-primary" disabled={!!busy} onClick={() => void run()}>Импорт IPA и аккаунты</button>
+      </>} />
+      <div className="my-5 flex flex-wrap gap-3">
+        <input type="search" className="min-w-0 flex-1 rounded-xl bg-slate-800 p-3 text-sm" placeholder="Название, разработчик или Bundle ID"
+          aria-label="Поиск в Маркете" value={query} onChange={e => setQuery(e.target.value)} />
+        <select className="rounded-xl bg-slate-800 p-3 text-sm" aria-label="Аккаунт Appleseum"
+          disabled={!!busy} value={account} onChange={e => setAccount(e.target.value)}>
+          <option value="">{library?.accounts.length ? "Выберите аккаунт" : "Настройте аккаунт Appleseum"}</option>
+          {library?.accounts.map(a => <option key={a.id} value={a.id}>{a.label || a.id}</option>)}
+        </select>
+      </div>
+      {(busy || notice) && <p className="mb-4 text-sm" role="status">{busy || notice}</p>}
+      {error && <p className="mb-4 text-sm text-red-300" role="alert">{error}</p>}
+      {!busy && !error && apps?.length === 0 && <p className="text-sm text-slate-400">
+        {library?.apps.length ? "Ничего не найдено." : "Добавьте свой IPA через «Импорт IPA и аккаунты», затем обновите список."}
+      </p>}
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {apps?.map(app => <article key={app.id} className="flex flex-col gap-2 rounded-2xl border border-white/10 bg-white/5 p-5">
+          <h2 className="break-words font-semibold">{app.name || app.bundleId}</h2>
+          <p className="break-all text-xs text-slate-400">{app.bundleId}</p>
+          <p className="mb-3 text-sm text-slate-300">{[app.developer, app.version, app.minimumOs && "iOS " + app.minimumOs + "+"].filter(Boolean).join(" · ")}</p>
+          <button className="btn-primary mt-auto" disabled={!!busy || !account} onClick={() => void run(app)}>
+            <Smartphone size={16} />Установить
+          </button>
+        </article>)}
+      </div>
+    </div>
+  );
+}
+
+function DemoMarket() {
   const [apps, setApps] = useState<MarketApp[] | null>(() => cachedMarketCatalog());
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
