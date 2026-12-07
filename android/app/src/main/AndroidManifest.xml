@@ -8,6 +8,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Android 14+: служба с типом connectedDevice запускается, только если у
+         приложения есть одно из «сопутствующих» разрешений (CHANGE_NETWORK_STATE,
+         Bluetooth, NFC…) или уже выдан доступ к USB-устройству. Без него
+         startForeground бросал SecurityException, и Signum вылетал при старте
+         установки по Wi-Fi. Разрешение обычное, выдаётся без запроса. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Своё обновление ставим сами: Signum распространяется файлом, и
          без этого разрешения системный установщик не открыть. -->

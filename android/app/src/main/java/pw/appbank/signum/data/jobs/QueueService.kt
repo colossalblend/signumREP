@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import pw.appbank.signum.MainActivity
 import pw.appbank.signum.SignumApp
+import pw.appbank.signum.data.api.DiagLog
 import pw.appbank.signum.data.models.InstallJob
 import pw.appbank.signum.data.models.JobKind
 import pw.appbank.signum.data.models.JobStatus
@@ -72,13 +73,30 @@ class QueueService : Service() {
         val snapshot = queue().snapshot()
         val first = snapshot.firstOrNull { it.status == JobStatus.running }
             ?: snapshot.firstOrNull { it.status == JobStatus.queued }
-        ServiceCompat.startForeground(
-            this,
-            PROGRESS_ID,
-            progressNotification(first, 0),
-            foregroundType(),
-        )
+        val notification = progressNotification(first, 0)
+        // Отказ системы здесь — исключение в onCreate/onStartCommand службы, то
+        // есть падение всего приложения в момент старта установки. Отказывают
+        // по типу (connectedDevice на Android 14+ без сопутствующего разрешения
+        // или доступа к USB) и по моменту (запуск из фона на Android 12+).
+        // Сначала полный тип, затем только dataSync; если и так нельзя —
+        // очередь работает без уведомления, служба тихо останавливается.
+        val types = listOf(foregroundType(), dataSyncType()).distinct()
+        for (type in types) {
+            try {
+                ServiceCompat.startForeground(this, PROGRESS_ID, notification, type)
+                return
+            } catch (e: RuntimeException) {
+                // SecurityException, ForegroundServiceStartNotAllowedException,
+                // InvalidForegroundServiceTypeException — все RuntimeException.
+                DiagLog.note("queue", "служба очереди: тип $type отклонён: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+        stopping = true
+        stopSelf()
     }
+
+    private fun dataSyncType(): Int =
+        if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
 
     override fun onDestroy() {
         scope.cancel()

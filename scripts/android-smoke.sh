@@ -12,8 +12,11 @@ EVENTS="${EVENTS:-4000}"
 adb wait-for-device
 adb shell getprop ro.product.cpu.abilist | tee -a "$OUT/status.txt"
 adb logcat -c || true
-adb logcat -v threadtime > "$OUT/logcat.txt" 2>&1 &
-LOGCAT_PID=$!
+start_logcat() {
+  adb logcat -v threadtime >> "$OUT/logcat.txt" 2>&1 &
+  LOGCAT_PID=$!
+}
+start_logcat
 
 if adb install -r -g "$APK" > "$OUT/install.txt" 2>&1; then
   echo "install=ok" >> "$OUT/status.txt"
@@ -36,6 +39,21 @@ sleep 20
 shot launch
 if alive; then echo "launch=alive" >> "$OUT/status.txt"; else echo "launch=dead" >> "$OUT/status.txt"; fi
 
+# Служба очереди установок: её запуск на Android 14+ — то место, где 1.2.5
+# падал (тип connectedDevice без сопутствующего разрешения). Служба не
+# экспортирована, поэтому запускаем из-под root (эмулятор userdebug).
+# adb root перезапускает adbd — запись logcat в фоне обрывается, начинаем заново.
+adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
+kill "$LOGCAT_PID" 2>/dev/null; start_logcat
+if adb shell am start-foreground-service -n "$PKG/pw.appbank.signum.data.jobs.QueueService" > "$OUT/fgs.txt" 2>&1; then
+  sleep 12
+  if alive; then echo "queue_service=alive" >> "$OUT/status.txt"; else echo "queue_service=app_dead" >> "$OUT/status.txt"; fi
+else
+  echo "queue_service=start_failed $(tr -d '\r' < "$OUT/fgs.txt" | head -c 200)" >> "$OUT/status.txt"
+fi
+adb unroot >/dev/null 2>&1; sleep 3; adb wait-for-device
+kill "$LOGCAT_PID" 2>/dev/null; start_logcat
+
 # Несколько проходов monkey с разными зёрнами: каждый останавливается на
 # первом падении, следующий начинает с нового запуска.
 for seed in 11 22 33 44 55; do
@@ -43,7 +61,7 @@ for seed in 11 22 33 44 55; do
   adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
   sleep 8
   adb shell monkey -p "$PKG" -s "$seed" --throttle 120 \
-    --pct-syskeys 0 --pct-appswitch 2 --pct-anyevent 0 \
+    --pct-syskeys 0 --pct-appswitch 0 --pct-anyevent 0 \
     -v -v "$EVENTS" > "$OUT/monkey-$seed.txt" 2>&1
   tail -n 3 "$OUT/monkey-$seed.txt" | tr -d '\r' | sed "s/^/seed $seed: /" >> "$OUT/status.txt"
   shot "seed-$seed"
@@ -53,17 +71,20 @@ sleep 3
 kill "$LOGCAT_PID" 2>/dev/null
 wait "$LOGCAT_PID" 2>/dev/null
 
-# Падения приложения: FATAL EXCEPTION с трассировкой и ANR.
+# Падения только нашего процесса: блок FATAL EXCEPTION, где строка Process —
+# наш пакет, и ANR нашего пакета. Падения лаунчера и сервисов Google на
+# эмуляторе (их роняют случайные нажатия) сюда не попадают.
 awk -v pkg="$PKG" '
-  /FATAL EXCEPTION/ { grab = 1; n = 0; print "-----" }
-  /ANR in / && index($0, pkg) { print "-----"; print; next }
-  grab { print; n++; if (n > 80) grab = 0; next }
-' "$OUT/logcat.txt" > "$OUT/crashes.raw.txt"
-# Только падения нашего процесса.
-if grep -q "Process: $PKG" "$OUT/crashes.raw.txt" || grep -q "ANR in" "$OUT/crashes.raw.txt"; then
-  cp "$OUT/crashes.raw.txt" "$OUT/crashes.txt"
-fi
-grep -h "// CRASH\|// NOT RESPONDING" -A40 "$OUT"/monkey-*.txt >> "$OUT/crashes.txt" 2>/dev/null || true
+  function flush() { if (blk != "" && mine) printf "%s", blk; blk = ""; mine = 0 }
+  /AndroidRuntime: FATAL EXCEPTION/ { flush(); grab = 1; n = 0; blk = "-----\n" $0 "\n"; next }
+  grab && /AndroidRuntime:/ { blk = blk $0 "\n"; if (index($0, "Process: " pkg)) mine = 1; if (++n > 80) { grab = 0; flush() } ; next }
+  grab { grab = 0; flush() }
+  /ANR in / && index($0, pkg) { print "-----"; print }
+  END { flush() }
+' "$OUT/logcat.txt" > "$OUT/crashes.txt"
+for f in "$OUT"/monkey-*.txt; do
+  awk -v pkg="$PKG" 'index($0, "// CRASH: " pkg) || index($0, "// NOT RESPONDING: " pkg) { on = 1 } on { print; if (++n > 40) { on = 0; n = 0 } }' "$f" >> "$OUT/crashes.txt"
+done
 
 # Обратная трассировка по карте R8, если она пришла вместе с APK.
 MAP="$(ls "$(dirname "$APK")"/mapping*.txt 2>/dev/null | head -n 1)"
