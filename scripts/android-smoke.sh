@@ -59,8 +59,16 @@ if adb shell am start-foreground-service -n "$PKG/pw.appbank.signum.data.jobs.Qu
 else
   echo "queue_service=start_failed $(tr -d '\r' < "$OUT/fgs.txt" | head -c 200)" >> "$OUT/status.txt"
 fi
-adb unroot >/dev/null 2>&1; sleep 3; adb wait-for-device
-kill "$LOGCAT_PID" 2>/dev/null; start_logcat
+# root оставляем до конца: сценарий читает журнал Signum из данных приложения.
+
+# Сеть внутри эмулятора: без неё пустой каталог и молчащий вход ничего не значат.
+{
+  echo "dns1=$(adb shell getprop net.dns1 | tr -d '\r')"
+  adb shell ping -c 2 -W 3 8.8.8.8 2>&1 | tail -n 2
+  for h in api.appbank.pw ani.stikstore.app gsa.apple.com itunes.apple.com; do
+    echo "$h: $(adb shell "ping -c 1 -W 3 $h 2>&1 | head -n 1" | tr -d '\r')"
+  done
+} | sed 's/^/net: /' >> "$OUT/status.txt"
 
 # Сценарий как у человека: обучение, вкладки, каталог, поиск, вход в Apple ID
 # с несуществующим аккаунтом (ответ Apple), повторный запуск.

@@ -259,6 +259,16 @@ if len(fields) >= 2:
 else:
     step("07-login-sent", f"полей ввода найдено: {len(fields)}")
 
+# Журнал Signum (DiagLog): что приложение делало при каталоге, поиске и входе.
+# Нужен root (эмулятор userdebug); при выходе из приложения файл отправляется
+# и удаляется, поэтому читаем до перезапуска.
+diag = adb("shell", f"cat /data/data/{PKG}/files/support-session.log", timeout=30)
+with open(f"{OUT}/support-session.log", "w", encoding="utf-8") as f:
+    f.write(diag)
+log("== журнал Signum (support-session.log), последние строки:")
+for line in diag.splitlines()[-150:]:
+    log(f"   ~ {line[:300]}")
+
 # 7. Повторный запуск после всего — приложение открывается.
 restart()
 step("09-relaunch")

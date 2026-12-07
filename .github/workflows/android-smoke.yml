@@ -26,6 +26,8 @@ name: Android smoke test
       - work/ipatool-1.3.6-design
     paths:
       - ".github/workflows/android-smoke.yml"
+      - "scripts/android-smoke.sh"
+      - "scripts/android-ui-scenario.py"
 
 permissions:
   contents: read
