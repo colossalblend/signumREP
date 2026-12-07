@@ -924,6 +924,7 @@ export default function Catalog() {
             </>
           ) : (
             <>
+              <AppleseumStore />
               <button className="btn-secondary" onClick={() => setSelectMode(true)}>
                 <ListChecks size={15} />Выбрать несколько
               </button>
@@ -1892,4 +1893,106 @@ function versionMatchesSearch(version: string, externalVersionId: string, query:
                            
   if (v.replace(/^v/, "").includes(q.replace(/^v/, ""))) return true;
   return false;
+}
+
+ // Snapshot of hyperion-cs/appleseum-store through 2026-12-07-001.
+const appleseumApps = [
+  { title: "Т-Банк", bundle: "com.garagebrief.ai", version: "3.0.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-07-001/com.garagebrief.ai-3.0.1-1-d1244211.ipa" },
+  { title: "MAX", bundle: "uz.yaqin.app", version: "1.3.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-06-001/uz.yaqin.app-1.3.0-0-dcf0e3b7.ipa" },
+  { title: "СберБанк Онлайн", bundle: "com.accountingonline.app", version: "15.3.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/com.accountingonline.app-15.3.0-136-30d5e84b.ipa" },
+  { title: "Т-Банк", bundle: "ru.tcsbank.mobileclient", version: "6.13.5", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/ru.tcsbank.mobileclient-6.13.5-613553-b4a37d9b.ipa" },
+  { title: "Т-Бизнес", bundle: "com.findandlearn.app", version: "1.4.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/com.findandlearn.app-1.4.1-2-6cc69eb8.ipa" },
+  { title: "Т-Бизнес", bundle: "ru.tcsbank.TCSSME", version: "2.84", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/ru.tcsbank.TCSSME-2.84-76717-3ac2ea26.ipa" },
+  { title: "Т-Бухгалтерия", bundle: "ru.tcsbank.Accounting", version: "2.15.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/ru.tcsbank.Accounting-2.15.1-3385-38939383.ipa" },
+  { title: "com.abrr.gaz.lite", bundle: "com.abrr.gaz.lite", version: "6.6.29", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/com.abrr.gaz.lite-6.6.29-111-3f55c035.ipa" },
+  { title: "com.minsvyaz.gosuslugi", bundle: "com.minsvyaz.gosuslugi", version: "28.0.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/com.minsvyaz.gosuslugi-28.0.1-8007-fcd1c9f4.ipa" },
+  { title: "com.minsvyaz.gosuslugi.auto", bundle: "com.minsvyaz.gosuslugi.auto", version: "12.0.2", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/com.minsvyaz.gosuslugi.auto-12.0.2-1686-680ccccc.ipa" },
+  { title: "llc.itdev.incy", bundle: "llc.itdev.incy", version: "2.7.6", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/llc.itdev.incy-2.7.6-0312261351-aaec5ac6.ipa" },
+  { title: "ru.avtodor-tr.mobile.new", bundle: "ru.avtodor-tr.mobile.new", version: "2.1.3", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/ru.avtodor-tr.mobile.new-2.1.3-169-0c53d3b5.ipa" },
+  { title: "ru.gazprom.mrgmobileappv2", bundle: "ru.gazprom.mrgmobileappv2", version: "1.2.25", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/ru.gazprom.mrgmobileappv2-1.2.25-1-62d6c276.ipa" },
+  { title: "ru.gosuslugi.goskey", bundle: "ru.gosuslugi.goskey", version: "2.24.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/ru.gosuslugi.goskey-2.24.0-591-4ef1cdb9.ipa" },
+  { title: "ru.gosuslugi.pos", bundle: "ru.gosuslugi.pos", version: "3.1.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/ru.gosuslugi.pos-3.1.0-317-a46aec8a.ipa" },
+  { title: "su.ffg.happ", bundle: "su.ffg.happ", version: "6.5.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-002/su.ffg.happ-6.5.0-2611270926-c110d5f0.ipa" },
+  { title: "Авито", bundle: "online.anero.app", version: "230.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/online.anero.app-230.1-1786539266-cb40a705.ipa" },
+  { title: "Авито", bundle: "ru.avito.app", version: "200.5", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.avito.app-200.5-1747751986-cd99bb42.ipa" },
+  { title: "Альфа-Банк", bundle: "com.alfabank.app", version: "12.14.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.alfabank.app-12.14.1-20316-0d66b3e3.ipa" },
+  { title: "ВКонтакте", bundle: "com.hvosty.app", version: "1.0.4", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.hvosty.app-1.0.4-29-278192d1.ipa" },
+  { title: "ВКонтакте", bundle: "com.vk.vkclient", version: "8.183.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.vk.vkclient-8.183.1-8165-5bc1facf.ipa" },
+  { title: "СберБанк Онлайн", bundle: "com.digit.budg", version: "17.0.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.digit.budg-17.0.0-1-b788c1c0.ipa" },
+  { title: "Т-Банк", bundle: "apps.homepreserves.prohome", version: "5.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/apps.homepreserves.prohome-5.1-1-458c5234.ipa" },
+  { title: "Т-Банк", bundle: "com.freelancecase", version: "3.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.freelancecase-3.1-1-4069bb2a.ipa" },
+  { title: "Т-Инвестиции", bundle: "com.dubanevich.chess", version: "1.2", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.dubanevich.chess-1.2-5-75be9775.ipa" },
+  { title: "Т-Инвестиции", bundle: "com.investtools.dividends.calendar", version: "1.0.6", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.investtools.dividends.calendar-1.0.6-1-b4984455.ipa" },
+  { title: "com.music.vk", bundle: "com.music.vk", version: "8.30.1", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.music.vk-8.30.1-1106-fe54de3c.ipa" },
+  { title: "com.spotify.client", bundle: "com.spotify.client", version: "9.2.6", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.spotify.client-9.2.6-920602785-22cc6474.ipa" },
+  { title: "com.vk.dating", bundle: "com.vk.dating", version: "1.33", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.vk.dating-1.33-1274-3d358094.ipa" },
+  { title: "com.vk.vkvideo.prod", bundle: "com.vk.vkvideo.prod", version: "8.183", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/com.vk.vkvideo.prod-8.183-2124-7b73ffa0.ipa" },
+  { title: "eae.potemka.LUKOIL", bundle: "eae.potemka.LUKOIL", version: "4.11.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/eae.potemka.LUKOIL-4.11.0-89-7404d0f4.ipa" },
+  { title: "ru.ideast.GazpromAZS-iOS", bundle: "ru.ideast.GazpromAZS-iOS", version: "7.11.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.ideast.GazpromAZS-iOS-7.11.0-6-9bd5c7be.ipa" },
+  { title: "ru.mail.cloud", bundle: "ru.mail.cloud", version: "9.92.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.mail.cloud-9.92.0-44938495-15ed1c33.ipa" },
+  { title: "ru.mail.mail", bundle: "ru.mail.mail", version: "15.92.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.mail.mail-15.92.0-90407-d44d8f2e.ipa" },
+  { title: "ru.more.yotaplay", bundle: "ru.more.yotaplay", version: "14.4.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.more.yotaplay-14.4.0-66880-d4eae3be.ipa" },
+  { title: "ru.oneme.app", bundle: "ru.oneme.app", version: "26.17.3", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.oneme.app-26.17.3-31710-75a7bf3e.ipa" },
+  { title: "ru.rencredit.RenCredit", bundle: "ru.rencredit.RenCredit", version: "149.0.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.rencredit.RenCredit-149.0.0-5-b9306273.ipa" },
+  { title: "ru.rutube.main", bundle: "ru.rutube.main", version: "46.6", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.rutube.main-46.6-46.6.8-c77f812b.ipa" },
+  { title: "ru.start.ios.reader", bundle: "ru.start.ios.reader", version: "2.1.13", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.start.ios.reader-2.1.13-1227-e31fb3e3.ipa" },
+  { title: "ru.tele2.selfcare", bundle: "ru.tele2.selfcare", version: "6.55.0", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.tele2.selfcare-6.55.0-9676-c3a04161.ipa" },
+  { title: "ru.wink.music", bundle: "ru.wink.music", version: "3.6.17", url: "https://github.com/hyperion-cs/appleseum-store/releases/download/2026-12-05-001/ru.wink.music-3.6.17-4-58b9f480.ipa" },
+];
+
+function AppleseumStore() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+  const search = query.trim().toLowerCase();
+  const apps = appleseumApps.filter(app =>
+    [app.title, app.bundle, app.version].some(value => value.toLowerCase().includes(search))
+  );
+
+  async function openLink(url: string) {
+    setError("");
+    try {
+      await command("open_external_url", { url });
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <>
+      <button className="btn-secondary" onClick={() => dialog.current?.showModal()}>
+        <Store size={15} /> Appleseum Store
+      </button>
+      <dialog ref={dialog} aria-label="Appleseum Store"
+        className="m-auto w-[min(92vw,640px)] rounded-2xl bg-slate-900 p-5 text-slate-100 backdrop:bg-black/60"
+        onClose={() => { setQuery(""); setError(""); }}>
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold">Appleseum Store</h2>
+          <button aria-label="Закрыть" className="btn-secondary" onClick={() => dialog.current?.close()}><X size={16} /></button>
+        </div>
+        <p className="my-3 text-sm text-slate-300">
+          Каталог от 07.12.2026. IPA скачивается через браузер. Для установки используйте{" "}
+          <button className="underline" onClick={() => void openLink("https://github.com/hyperion-cs/appleseum")}>Appleseum</button>.
+        </p>
+        <input type="search" aria-label="Поиск в Appleseum Store" placeholder="Название, Bundle ID или версия"
+          className="w-full rounded-xl border border-slate-600 bg-slate-800 p-3 text-sm"
+          value={query} onChange={event => setQuery(event.target.value)} />
+        {error && <p role="alert" className="mt-2 text-sm text-red-300">{error}</p>}
+        <div className="mt-3 max-h-[50vh] divide-y divide-slate-700 overflow-y-auto">
+          {apps.length === 0 && <p className="py-4">Ничего не найдено</p>}
+          {apps.map(app => (
+            <div key={app.url} className="flex items-center justify-between gap-3 py-3">
+              <div className="min-w-0 break-words text-sm">
+                <strong>{app.title}</strong> · {app.version}
+                {app.title !== app.bundle && <div className="text-xs text-slate-400">{app.bundle}</div>}
+              </div>
+              <button className="btn-secondary shrink-0" onClick={() => void openLink(app.url)}>
+                <Download size={15} /> Скачать IPA
+              </button>
+            </div>
+          ))}
+        </div>
+      </dialog>
+    </>
+  );
 }
