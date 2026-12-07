@@ -210,9 +210,18 @@ def diag_tail(tag, last=80):
 
 
 def restart():
-    adb("shell", "am", "force-stop", PKG)
-    adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
-    time.sleep(8)
+    """Холодный запуск; ждём процесс и экран Signum, при неудаче — ещё раз."""
+    for attempt in range(3):
+        adb("shell", "am", "force-stop", PKG)
+        adb("shell", "am", "start", "-W", "-n", f"{PKG}/pw.appbank.signum.MainActivity", timeout=90)
+        end = time.time() + 40
+        while time.time() < end:
+            if alive() and any(n["pkg"] == PKG for n in _dump()):
+                time.sleep(3)
+                return True
+            time.sleep(3)
+        log(f"   (запуск {attempt + 1}: экран Signum не появился, повторяем)")
+    return False
 
 
 # ── Сценарий ────────────────────────────────────────────────────────────────
@@ -247,7 +256,10 @@ step("03b-catalog-scrolled")
 layout("каталог после прокрутки")
 diag_tail("каталог", 30)
 
-# 3. Поиск в App Store из каталога.
+# 3. Поиск в App Store из каталога (с верха экрана: поле поиска в шапке).
+restart()
+tap_label("Каталог", exact=True)
+time.sleep(2)
 nodes = dump()
 fields = edits(nodes)
 if fields:
@@ -277,13 +289,15 @@ else:
 restart()
 tap_label("Каталог", exact=True)
 nodes = wait_until(lambda ns: len(texts(ns)) > 25, 30)
-cards = [n for n in nodes if n["clickable"] and n["bounds"][1] > H * 0.4 and n["bounds"][3] < H * 0.85 and n["pkg"] == PKG]
-if cards:
-    tap(*center(cards[len(cards) // 2]["bounds"]))
-    time.sleep(4)
-    step("05-app-card")
-    adb("shell", "input", "keyevent", "4")
-    time.sleep(1)
+# Карточка — по её признакам: строка версии «v… · iOS» или бейдж.
+marker = next((n for n in nodes if re.match(r"v[\d.]+ · iOS", n["text"]) or n["text"] in ("ИЗ ПОКУПОК", "НОВОЕ")), None)
+if marker:
+    tap(*center(marker["bounds"]))
+    time.sleep(5)
+    step("05-app-card", "открыта карточка приложения")
+else:
+    step("05-app-card", "карточка не найдена")
+restart()
 
 # 5. Остальные вкладки.
 for tab in ("Аккаунт", "Установки", "Очередь", "iPhone", "Устройства", "Файл", "Настройки"):
