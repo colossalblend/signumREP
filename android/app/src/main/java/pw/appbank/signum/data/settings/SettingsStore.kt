@@ -182,6 +182,21 @@ class SettingsStore(context: Context) {
         secrets.edit { remove("rap_${email.lowercase()}") }
     }
 
+    /**
+     * Доверие idmsa после принятого кода истории (токен X-Apple-TwoSV-Trust-Token
+     * и куки DES…): со следующим входом паролем Apple не просит код снова.
+     */
+    fun storeHistoryTrust(email: String, json: String) {
+        secrets.edit { putString("rap_trust_${email.lowercase()}", json) }
+    }
+
+    fun loadHistoryTrust(email: String): String? =
+        secrets.getString("rap_trust_${email.lowercase()}", null)?.takeIf { it.isNotBlank() }
+
+    fun deleteHistoryTrust(email: String) {
+        secrets.edit { remove("rap_trust_${email.lowercase()}") }
+    }
+
     fun storeHistoryPending(email: String, json: String) {
         secrets.edit { putString("rap_pending_${email.lowercase()}", json) }
     }

@@ -15333,12 +15333,55 @@ async fn read_ideviceinfo(
         args.push("-u".into());
         args.push(value.to_string());
     }
-    let output = run_process(program, &args, Duration::from_secs(14), None).await?;
-    let values = parse_key_values(&output);
-    if values.contains_key("UniqueDeviceID") {
-        return Ok(values);
+    let mut last = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            // Временный сбой lockdownd/usbmux (iPhone только что разблокировали
+            // или подключили, служба ещё занята прошлым сеансом) обычно
+            // проходит через секунду-другую.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+        match run_process(program, &args, Duration::from_secs(14), None).await {
+            Ok(output) => {
+                let values = parse_key_values(&output);
+                if values.contains_key("UniqueDeviceID") {
+                    return Ok(values);
+                }
+                last = "ideviceinfo не вернул данные устройства".into();
+            }
+            Err(error) => {
+                if !is_transient_lockdown_error(&error) {
+                    return Err(error);
+                }
+                last = error;
+            }
+        }
     }
-    Err("ideviceinfo не вернул данные устройства".into())
+    Err(last)
+}
+
+/// Сбой связи с iPhone, который стоит повторить: не «нет устройства», не
+/// «нажмите Доверять» и не «разблокируйте» — там нужен человек, а не повтор.
+fn is_transient_lockdown_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    if is_device_missing_error(error)
+        || is_trust_dialog_pair_error(error)
+        || lower.contains("password protected")
+        || lower.contains("доверять")
+        || lower.contains("разблокируйте")
+    {
+        return false;
+    }
+    lower.contains("lockdownd")
+        || lower.contains("usbmux")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("не ответил")
+        || lower.contains("ssl")
+        || lower.contains("receive")
+        || lower.contains("mux error")
+        || lower.contains("(-8)")
+        || lower.contains("(-256)")
 }
 
 async fn probe_device_info(
@@ -15413,6 +15456,49 @@ fn is_plausible_udid(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
 }
 
+/// UDID из вывода idevice_id / idevicepair в любом виде: «UDID», «UDID (USB)»,
+/// «UDID (Network)», с пробелами, \r, мусором. Порядок сохраняется, без повторов.
+fn parse_udids(output: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in output.split(|c: char| c.is_whitespace() || "()[]{},;:\"'".contains(c)) {
+        let token = token.trim();
+        if !is_udid_token(token) {
+            continue;
+        }
+        if !out.iter().any(|known| known.eq_ignore_ascii_case(token)) {
+            out.push(token.to_string());
+        }
+    }
+    out
+}
+
+/// UDID iPhone: 40 шестнадцатеричных (до iPhone XS) или 8-16 через дефис
+/// (`00008110-001A2B3C4D5E801E`). Остальное — подписи вроде «USB».
+fn is_udid_token(token: &str) -> bool {
+    let hex = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit());
+    if token.len() == 40 && hex(token) {
+        return true;
+    }
+    if let Some((left, right)) = token.split_once('-') {
+        return left.len() == 8 && right.len() == 16 && hex(left) && hex(right);
+    }
+    false
+}
+
+/// iPhone, которые usbmuxd видит по сети (Wi‑Fi синхронизация включена).
+async fn list_network_udids(tools: &ToolPaths) -> Vec<String> {
+    let Some(idevice_id) = tools.idevice_id.as_deref() else {
+        return Vec::new();
+    };
+    match run_process_raw_error(idevice_id, &["-n".into()], Duration::from_secs(12), None).await {
+        Ok(output) => parse_udids(&output),
+        Err(error) => {
+            ipatool_debug_log(&format!("device-discovery network-list: {}", technical_excerpt(&error, 180)));
+            Vec::new()
+        }
+    }
+}
+
 async fn list_paired_udids(tools: &ToolPaths) -> Vec<String> {
     let (program, args) = if let Some(idevice_id) = tools.idevice_id.as_deref() {
         (idevice_id, vec!["-l".into()])
@@ -15435,12 +15521,7 @@ async fn list_paired_udids(tools: &ToolPaths) -> Vec<String> {
             return Vec::new();
         }
     };
-    output
-        .lines()
-        .map(str::trim)
-        .filter(|value| is_plausible_udid(value))
-        .map(str::to_string)
-        .collect()
+    parse_udids(&output)
 }
 
 /// USB + Wi‑Fi discovery via libimobiledevice (`-n` network mode).
@@ -15451,12 +15532,60 @@ async fn list_connected_devices_inner(app: &AppHandle) -> Result<Vec<DeviceInfo>
     let tools = resolve_tool_paths(app)?;
     require_idevice_tools(&tools)?;
     // Inspect every paired device: transfer needs both iPhones, including the second USB device.
-    let paired = list_paired_udids(&tools).await;
+    let mut devices = discover_devices_once(&tools).await;
+    if devices.0.is_empty() && usbmuxd_reachable() {
+        // Кабель только что вставили: usbmuxd ещё поднимает устройство, и
+        // первый проход его не видит. Один повтор через пару секунд.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let retry = discover_devices_once(&tools).await;
+        if !retry.0.is_empty() || devices.1.is_none() {
+            devices = retry;
+        }
+    }
+    let (mut devices, usb_error, cable_udids) = devices;
+    if devices.is_empty() {
+        if let Ok(device) = get_device_info_inner(app).await {
+            devices.push(device);
+        }
+    }
+    if devices.is_empty() {
+        ipatool_debug_log("device-discovery result=0");
+        if !usbmuxd_reachable() {
+            return Err(usbmuxd_missing_message());
+        }
+        let explained = usb_error.filter(|error| !is_device_missing_error(error));
+        if explained.is_none() && !cable_udids.is_empty() {
+            // usbmuxd видит iPhone на кабеле, а lockdownd с ним не говорит:
+            // это не «не найден», а «не доверяет / заблокирован / занят».
+            return Err(
+                "iPhone подключён кабелем, но не отвечает Signum. Разблокируйте его, нажмите «Доверять» \
+                 (если спросит) и подождите несколько секунд. Не помогает — переподключите кабель \
+                 или закройте iTunes / «Устройства Apple»."
+                    .into(),
+            );
+        }
+        return Err(explained.unwrap_or_else(device_not_found_message));
+    }
+    devices.sort_by(|left, right| {
+        left.device_name
+            .cmp(&right.device_name)
+            .then(left.udid.cmp(&right.udid))
+    });
+    devices.dedup_by(|left, right| left.udid == right.udid);
+    ipatool_debug_log(&format!("device-discovery result={}", devices.len()));
+    Ok(devices)
+}
+
+/// Один проход поиска: (найденные, ошибка USB-опроса по умолчанию, UDID на кабеле).
+async fn discover_devices_once(tools: &ToolPaths) -> (Vec<DeviceInfo>, Option<String>, Vec<String>) {
+    let paired = list_paired_udids(tools).await;
+    let network = list_network_udids(tools).await;
     ipatool_debug_log(&format!(
-        "device-discovery tools info={} pair={} paired={}",
+        "device-discovery tools info={} pair={} usb={} network={}",
         tools.ideviceinfo,
         tools.idevicepair,
-        paired.len()
+        paired.len(),
+        network.len()
     ));
     let mut map: std::collections::HashMap<String, DeviceInfo> = std::collections::HashMap::new();
 
@@ -15485,7 +15614,15 @@ async fn list_connected_devices_inner(app: &AppHandle) -> Result<Vec<DeviceInfo>
         Ok(device) => merge_device_into_map(&mut map, device),
         Err(error) => ipatool_debug_log(&format!("device-discovery wifi-default: {}", technical_excerpt(&error, 180))),
     }
-    for chunk in paired.chunks(8) {
+    // По сети опрашиваем и кабельные (тот же iPhone бывает и там), и те, что
+    // usbmuxd видит только по Wi‑Fi.
+    let mut wifi_udids = paired.clone();
+    for udid in &network {
+        if !wifi_udids.iter().any(|known| known.eq_ignore_ascii_case(udid)) {
+            wifi_udids.push(udid.clone());
+        }
+    }
+    for chunk in wifi_udids.chunks(8) {
         let probes = chunk.iter().map(|udid| probe_device_info(&tools.ideviceinfo, Some(udid), true));
         for result in futures_util::future::join_all(probes).await {
             match result {
@@ -15495,29 +15632,7 @@ async fn list_connected_devices_inner(app: &AppHandle) -> Result<Vec<DeviceInfo>
         }
     }
 
-    let mut devices: Vec<DeviceInfo> = map.into_values().collect();
-    if devices.is_empty() {
-        if let Ok(device) = get_device_info_inner(app).await {
-            devices.push(device);
-        }
-    }
-    if devices.is_empty() {
-        ipatool_debug_log("device-discovery result=0");
-        if !usbmuxd_reachable() {
-            return Err(usbmuxd_missing_message());
-        }
-        return Err(usb_error
-            .filter(|error| !is_device_missing_error(error))
-            .unwrap_or_else(device_not_found_message));
-    }
-    devices.sort_by(|left, right| {
-        left.device_name
-            .cmp(&right.device_name)
-            .then(left.udid.cmp(&right.udid))
-    });
-    devices.dedup_by(|left, right| left.udid == right.udid);
-    ipatool_debug_log(&format!("device-discovery result={}", devices.len()));
-    Ok(devices)
+    (map.into_values().collect(), usb_error, paired)
 }
 
 #[tauri::command]
@@ -26216,6 +26331,31 @@ Download error: storefront blocked";
         assert_eq!(windows_major_from_ver("\r\nMicrosoft Windows [Version 6.3.9600]\r\n"), Some(6));
         assert_eq!(windows_major_from_ver("Microsoft Windows [Версия 10.0.19045.4529]"), Some(10));
         assert_eq!(windows_major_from_ver("garbage"), None);
+    }
+
+    #[test]
+    fn udids_are_parsed_from_any_tool_output() {
+        let out = "00008110-001A2B3C4D5E801E (USB)\r\n\
+                   0123456789abcdef0123456789abcdef01234567 (Network)\r\n\
+                   00008110-001A2B3C4D5E801E\r\nNo device found.\r\n";
+        assert_eq!(
+            parse_udids(out),
+            vec![
+                "00008110-001A2B3C4D5E801E".to_string(),
+                "0123456789abcdef0123456789abcdef01234567".to_string(),
+            ]
+        );
+        assert!(parse_udids("ERROR: Unable to retrieve device list!").is_empty());
+        assert!(!is_udid_token("USB"));
+    }
+
+    #[test]
+    fn only_link_glitches_are_retried_not_trust_prompts() {
+        assert!(is_transient_lockdown_error("ERROR: Could not connect to lockdownd: SSL error (-8)"));
+        assert!(is_transient_lockdown_error("ERROR: Could not connect to lockdownd: Mux error (-8)"));
+        assert!(!is_transient_lockdown_error("ERROR: Could not connect to lockdownd: Pairing dialog response pending (-19)"));
+        assert!(!is_transient_lockdown_error("ERROR: Could not connect to lockdownd: Password protected (-17)"));
+        assert!(!is_transient_lockdown_error("No device found with udid 0000"));
     }
 
     #[test]

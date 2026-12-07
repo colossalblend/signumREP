@@ -122,6 +122,7 @@ class PurchaseHistoryClient(
             val session = IdmsaSession.fromPending(p)
             if (!p.verified) {
                 session.verify2fa(code, p.phoneId, p.preferPhone)
+                persistTrust(mail, session)
             }
             val verified = session.toPending(mail, p.phoneId, p.preferPhone, verified = true)
             pending = verified
@@ -164,6 +165,9 @@ class PurchaseHistoryClient(
         }
 
         val session = IdmsaSession()
+        // Доверие после прошлого кода: с ним Apple пускает без нового кода.
+        val trust = loadTrust(mail)
+        trust?.second?.let { session.cookies.putAll(it) }
         session.bootstrap()
         val federate = session.postJson(
             "$AUTH/federate?isRememberMeEnabled=true",
@@ -212,7 +216,7 @@ class PurchaseHistoryClient(
                 .put("m1", b64(verifier.proof))
                 .put("c", c)
                 .put("m2", b64(verifier.m2))
-                .put("trustTokens", JSONArray()),
+                .put("trustTokens", JSONArray().apply { trust?.first?.let { put(it) } }),
             withHc = true,
         )
         val authType = runCatching { JSONObject(complete.body.ifBlank { "{}" }).optString("authType") }.getOrDefault("")
@@ -321,6 +325,34 @@ class PurchaseHistoryClient(
             val p = it.split('=', limit = 2)
             if (p.size == 2) p[0].trim() to p[1].trim() else null
         }.toMap().toMutableMap()
+    }
+
+    /** Кука доверия idmsa: DES + шестнадцатеричный хэш (и старое имя HSA-TRUST). */
+    private fun isTrustCookie(name: String): Boolean =
+        (name.length > 3 && name.startsWith("DES") && name.substring(3).all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) ||
+            name.uppercase().contains("HSA-TRUST")
+
+    private fun persistTrust(email: String, session: IdmsaSession) {
+        val trustCookies = session.cookies.filter { (k, v) -> isTrustCookie(k) && v.isNotBlank() }
+        val token = session.trustToken
+        if (token.isNullOrBlank() && trustCookies.isEmpty()) return
+        val o = JSONObject()
+            .put("token", token.orEmpty())
+            .put("cookies", JSONObject(trustCookies as Map<*, *>))
+            .put("savedAt", System.currentTimeMillis())
+        store.storeHistoryTrust(email, o.toString())
+    }
+
+    /** (токен доверия, куки доверия) или null. */
+    private fun loadTrust(email: String): Pair<String?, Map<String, String>>? {
+        val raw = store.loadHistoryTrust(email) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val token = o.optString("token").takeIf { it.isNotBlank() }
+            val c = o.optJSONObject("cookies")
+            val map = buildMap { c?.keys()?.forEach { k -> put(k, c.optString(k)) } }.filterValues { it.isNotBlank() }
+            if (token == null && map.isEmpty()) null else token to map
+        }.getOrNull()
     }
 
     private fun savePending(email: String, p: PendingAuth) {
@@ -434,6 +466,9 @@ class PurchaseHistoryClient(
         var scnt: String? = null
         var sessionId: String? = null
         var sessionToken: String? = null
+
+        /** X-Apple-TwoSV-Trust-Token из ответа 2sv/trust после принятого кода. */
+        var trustToken: String? = null
         var repairToken: String? = null
         var authAttributes: String? = null
         var hcBits: Int = 10
@@ -578,8 +613,10 @@ class PurchaseHistoryClient(
             for (headers in listOf(authHeadersMinimal(), authHeaders(false))) {
                 val get = requestOnce("GET", "$AUTH/2sv/trust", headers, null, updateSession = true)
                 takeTokens(get)
+                get.headers["x-apple-twosv-trust-token"]?.takeIf { it.isNotBlank() }?.let { trustToken = it }
                 val post = requestOnce("POST", "$AUTH/2sv/trust", headers, "{}".toByteArray(), updateSession = true)
                 takeTokens(post)
+                post.headers["x-apple-twosv-trust-token"]?.takeIf { it.isNotBlank() }?.let { trustToken = it }
                 if (!sessionToken.isNullOrBlank() || cookies.containsKey("myacinfo")) return
             }
         }

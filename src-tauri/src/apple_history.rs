@@ -668,6 +668,8 @@ struct Session {
     hc_bits: u32,
     hc_challenge: Option<String>,
     target: AuthTarget,
+    /// `X-Apple-TwoSV-Trust-Token` из ответа 2sv/trust после принятого кода.
+    twosv_trust_token: Option<String>,
     debug: DebugLog,
 }
 
@@ -703,6 +705,7 @@ impl Session {
             hc_bits: 11,
             hc_challenge: None,
             target,
+            twosv_trust_token: None,
             debug,
         })
     }
@@ -1360,6 +1363,7 @@ async fn authenticate_idmsa(
                 match verify_2fa(&mut session, code, p.phone_id, p.prefer_phone).await {
                     Ok(()) => {
                         session.debug.note("verify_2fa OK");
+                        persist_trust(&email, &session);
                         return Ok(AccountAuthOutcome::Authenticated(session));
                     }
                     Err(e) => {
@@ -1394,6 +1398,19 @@ async fn authenticate_idmsa(
                                        
     debug.phase("PATH B — full SRP login");
     let mut session = Session::new_for_target(debug, target)?;
+    // Доверие после прошлого кода: с ним Apple не просит код снова.
+    let trust = crate::history_secrets::load_history_trust(&email);
+    let trust_tokens: Vec<String> = trust.as_ref().and_then(|t| t.token.clone()).into_iter().collect();
+    if let Some(t) = trust.as_ref() {
+        for (k, v) in &t.cookies {
+            session.cookies.map.insert(k.clone(), v.clone());
+        }
+    }
+    session.debug.note(&format!(
+        "trust: token={} cookies={}",
+        !trust_tokens.is_empty(),
+        trust.as_ref().map(|t| t.cookies.len()).unwrap_or(0)
+    ));
     bootstrap_idmsa(&mut session).await?;
 
     let (st, body) = session
@@ -1460,7 +1477,7 @@ async fn authenticate_idmsa(
         "m1": B64.encode(&m1),
         "c": c,
         "m2": B64.encode(&m2),
-        "trustTokens": []
+        "trustTokens": trust_tokens
     });
     let (st, body) = session
         .post_json(
@@ -2076,7 +2093,19 @@ async fn complete_after_auth(
         .await;
     let _ = session.get_follow(&format!("{RAP_ORIGIN}/")).await;
 
-    match fetch_purchases_from_rap(session, HISTORY_PAGE_BATCHES, None, None).await {
+    let mut first = fetch_purchases_from_rap(session, HISTORY_PAGE_BATCHES, None, None).await;
+    if first.is_err() && after_2fa {
+        // Код уже принят: повторить передачу сессии один раз дешевле, чем
+        // отправить человека за новым кодом.
+        session.debug.note("fetch after 2FA failed — retry handoff once");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let _ = session
+            .get_follow("https://daiquiri-ext.itunes.apple.com/__logged_in/reportaproblem.apple.com")
+            .await;
+        let _ = session.get_follow(&format!("{RAP_ORIGIN}/")).await;
+        first = fetch_purchases_from_rap(session, HISTORY_PAGE_BATCHES, None, None).await;
+    }
+    match first {
         Ok(success) => Ok(HistoryOutcome::Apps(success)),
         Err(e) => {
             session.debug.note(&format!(
@@ -2087,7 +2116,7 @@ async fn complete_after_auth(
                 .note(&format!("LOG FILE: {}", session.debug.path_str()));
             Err(if after_2fa {
                 HistoryError::Message(
-                    "Код принят, но историю не удалось открыть. Нажмите «Загрузить историю» ещё раз."
+                    "Код принят, но Apple не открыл историю с первого раза. Нажмите «Загрузить историю» ещё раз — новый код обычно уже не нужен."
                         .into(),
                 )
             } else {
@@ -2637,7 +2666,7 @@ async fn verify_2fa(
 
                                                                                   
 async fn trust_after_2fa(session: &mut Session) -> Result<(), HistoryError> {
-    let (st_t, _, _, _) = session
+    let (st_t, h_t, _, _) = session
         .request_once(
             "GET",
             &format!("{AUTH}/2sv/trust"),
@@ -2651,7 +2680,10 @@ async fn trust_after_2fa(session: &mut Session) -> Result<(), HistoryError> {
         "GET 2sv/trust -> {st_t} token={}",
         session.session_token.is_some()
     ));
-    let (st_t2, _, _, _) = session
+    if let Some(t) = header_str(&h_t, "x-apple-twosv-trust-token") {
+        session.twosv_trust_token = Some(t);
+    }
+    let (st_t2, h_t2, _, _) = session
         .request_once(
             "POST",
             &format!("{AUTH}/2sv/trust"),
@@ -2661,11 +2693,50 @@ async fn trust_after_2fa(session: &mut Session) -> Result<(), HistoryError> {
         )
         .await
         .unwrap_or((0, HeaderMap::new(), Vec::new(), None));
+    if let Some(t) = header_str(&h_t2, "x-apple-twosv-trust-token") {
+        session.twosv_trust_token = Some(t);
+    }
     session.debug.note(&format!(
-        "POST 2sv/trust -> {st_t2} token={}",
-        session.session_token.is_some()
+        "POST 2sv/trust -> {st_t2} token={} trust_token={}",
+        session.session_token.is_some(),
+        session.twosv_trust_token.is_some()
     ));
     Ok(())
+}
+
+/// Кука доверия idmsa: `DES` + шестнадцатеричный хэш (и старое имя HSA-TRUST).
+fn is_trust_cookie(name: &str) -> bool {
+    (name.len() > 3 && name.starts_with("DES") && name[3..].chars().all(|c| c.is_ascii_hexdigit()))
+        || name.to_ascii_uppercase().contains("HSA-TRUST")
+}
+
+/// Сохранить доверие после принятого кода — следующий вход паролем пройдёт
+/// без кода (см. history_secrets::HistoryTrust).
+fn persist_trust(email: &str, session: &Session) {
+    let cookies: HashMap<String, String> = session
+        .cookies
+        .map
+        .iter()
+        .filter(|(k, v)| is_trust_cookie(k) && !v.is_empty())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let token = session.twosv_trust_token.clone();
+    session.debug.note(&format!(
+        "trust after 2FA: token={} cookies={}",
+        token.is_some(),
+        cookies.len()
+    ));
+    if token.is_none() && cookies.is_empty() {
+        return;
+    }
+    let saved_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = crate::history_secrets::store_history_trust(
+        email,
+        &crate::history_secrets::HistoryTrust { token, cookies, saved_at_unix },
+    );
 }
 
 fn looks_like_2fa_body(body: &[u8]) -> bool {
@@ -2682,6 +2753,15 @@ fn looks_like_2fa_body(body: &[u8]) -> bool {
 mod tests {
     use super::{AccountAuthSession, AuthTarget, HistoryError, ACCOUNT_WIDGET_KEY};
     use std::collections::HashMap;
+
+    #[test]
+    fn recognizes_idmsa_trust_cookies() {
+        assert!(super::is_trust_cookie("DES58b0eba556d80ed2b98707e15ffafd344"));
+        assert!(super::is_trust_cookie("X-APPLE-WEBAUTH-HSA-TRUST"));
+        assert!(!super::is_trust_cookie("DESKTOP"));
+        assert!(!super::is_trust_cookie("myacinfo"));
+        assert!(!super::is_trust_cookie("DES"));
+    }
 
     #[test]
     fn retryable_2fa_errors_keep_the_frozen_session() {

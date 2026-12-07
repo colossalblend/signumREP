@@ -312,6 +312,7 @@ class SignumEngine(context: Context) {
             // сессия App Store, её и проверяет authStatus().
             settings.deleteSessionBlob("store_$it")
             settings.deleteHistoryCookies(it)
+            settings.deleteHistoryTrust(it)
         }
         settings.setActiveEmail(null)
     }

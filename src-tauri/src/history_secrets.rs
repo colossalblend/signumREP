@@ -554,6 +554,54 @@ pub fn delete_history_session(email: &str) {
 pub fn delete_all_history_secrets(email: &str) {
     delete_history_password(email);
     delete_history_session(email);
+    delete_history_trust(email);
+}
+
+/// Доверие idmsa.apple.com к Signum после принятого кода 2FA.
+///
+/// Браузер после кода получает от Apple токен доверия
+/// (`X-Apple-TwoSV-Trust-Token`) и куки `DES…`, а при следующем входе
+/// паролем отправляет их — и Apple не просит код, пока доверяет (обычно
+/// около 30 дней). Signum их выбрасывал: сессия reportaproblem живёт ~30 мин,
+/// и каждый новый вход в историю после этого снова требовал код, а если
+/// открыть историю сразу после кода не удавалось — человек получал новый
+/// код по кругу. Храним зашифрованно, рядом с паролем истории.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryTrust {
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub cookies: HashMap<String, String>,
+    #[serde(default)]
+    pub saved_at_unix: u64,
+}
+
+pub fn store_history_trust(email: &str, trust: &HistoryTrust) -> Result<(), String> {
+    let email = normalize_email(email);
+    if email.is_empty() || (trust.token.is_none() && trust.cookies.is_empty()) {
+        return Ok(());
+    }
+    let json = serde_json::to_vec(trust).map_err(|e| e.to_string())?;
+    store_file_blob(&email, ".trust.bin", &json)
+}
+
+pub fn load_history_trust(email: &str) -> Option<HistoryTrust> {
+    let email = normalize_email(email);
+    if email.is_empty() {
+        return None;
+    }
+    let bytes = load_file_blob(&email, ".trust.bin")?;
+    serde_json::from_slice::<HistoryTrust>(&bytes)
+        .ok()
+        .filter(|t| t.token.is_some() || !t.cookies.is_empty())
+}
+
+pub fn delete_history_trust(email: &str) {
+    let email = normalize_email(email);
+    if let Ok(dir) = secrets_dir() {
+        let _ = fs::remove_file(dir.join(format!("{}.trust.bin", email_key(&email))));
+    }
 }
 
                                                                               
