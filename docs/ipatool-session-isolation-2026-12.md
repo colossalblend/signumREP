@@ -1,4 +1,30 @@
-# Отдельная папка сессии движка для Signum + перенос аккаунта из IPA_Downloader (проект, декабрь 2026)
+# Отдельная папка сессии движка для Signum + перенос аккаунта из IPA_Downloader (декабрь 2026)
+
+## Статус: сделано
+
+* Код: `src-tauri/src/engine_home.rs` (папка, переезд, перенос), `apple_store.rs`
+  (`encrypt_ipatool_account`, `ipatool_machine_id`), `main.rs` (`ipatool_data_dir`,
+  `ipatool_home_for_child`, `cookie_lock_path`, `adi-state` в копиях сессий, запуск в `setup()`),
+  `uninstall.rs` (общий `~/.ipatool` больше не удаляется), UI —
+  `src/components/IpaDownloaderImport.tsx` на странице «Аккаунт».
+* Папка движка: `<app_local_data_dir>/engine-home/.ipatool` — Windows
+  `%LOCALAPPDATA%\pw.appbank.signum\engine-home`, macOS
+  `~/Library/Application Support/pw.appbank.signum/engine-home`, Linux
+  `~/.local/share/pw.appbank.signum/engine-home`. Подменённый дом получает только сам движок
+  (`ipatool*`), остальные утилиты — настоящий профиль.
+* Проверено на собранном из `third_party/ipatool-cpp` движке (Linux):
+  `IPATOOL_BIN=… cargo test engine_reads_reencrypted -- --ignored` — файл IPA_Downloader (пустой ключ)
+  открывается, перешифрованный ключом Signum открывает сам движок с подменённым `HOME`, исходный файл
+  не меняется.
+* Перенос всегда делает аккаунт активным и сразу проверяет его `auth info`; при неудаче возвращаются
+  прежняя копия сессии и прежний активный аккаунт.
+* Не проверено руками: Windows с `KeychainEnabled=True` в IPA_Downloader (снятие DPAPI через PowerShell,
+  пробуются `ConvertTo-SecureString` и `ProtectedData`+Base64) и живой сценарий «оба приложения на одной
+  машине» (п. 4).
+
+---
+
+Ниже — исходный проект.
 
 ## 1. Что ломается сейчас
 

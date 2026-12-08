@@ -1140,34 +1140,82 @@ async fn ensure_session_locked(
     authenticate_locked(anisette, email, &password).await
 }
 
-fn decrypt_ipatool_account(raw: &[u8], machine: &str, passphrase: &str) -> Option<serde_json::Value> {
+/// Ключ файла `account` движка ipatool-cpp: PBKDF2-SHA256 от
+/// `machine_id + "nice_key_is_nice" + passphrase` (main.cpp, derive_file_key).
+fn ipatool_account_key(machine: &str, passphrase: &str, salt: &[u8]) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<Sha256>(
+        format!("{machine}nice_key_is_nice{passphrase}").as_bytes(), salt, 100_000, &mut key,
+    );
+    key
+}
+
+/// Открытый текст файла `account` (формат v2:
+/// `[0x02][salt_len=16 LE][salt 16][IV 12][GCM tag 16][ciphertext]`).
+pub(crate) fn decrypt_ipatool_account_bytes(raw: &[u8], machine: &str, passphrase: &str) -> Option<Vec<u8>> {
     use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
     if raw.len() < 49 || raw[0] != 2 || raw.get(1..5)? != 16u32.to_le_bytes() {
         return None;
     }
-    let mut key = [0u8; 32];
-    pbkdf2::pbkdf2_hmac::<Sha256>(
-        format!("{machine}nice_key_is_nice{passphrase}").as_bytes(), &raw[5..21], 100_000, &mut key,
-    );
+    let key = ipatool_account_key(machine, passphrase, &raw[5..21]);
     let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
     let mut ciphertext = raw[49..].to_vec();
     ciphertext.extend_from_slice(&raw[33..49]);
-    let plaintext = cipher.decrypt(Nonce::from_slice(&raw[21..33]), ciphertext.as_ref()).ok()?;
-    serde_json::from_slice(&plaintext).ok()
+    cipher.decrypt(Nonce::from_slice(&raw[21..33]), ciphertext.as_ref()).ok()
+}
+
+pub(crate) fn decrypt_ipatool_account(raw: &[u8], machine: &str, passphrase: &str) -> Option<serde_json::Value> {
+    serde_json::from_slice(&decrypt_ipatool_account_bytes(raw, machine, passphrase)?).ok()
+}
+
+/// Обратная операция к [`decrypt_ipatool_account_bytes`] — тот же формат v2,
+/// что пишет `save_account` в движке; соль и IV каждый раз новые.
+pub(crate) fn encrypt_ipatool_account(plaintext: &[u8], machine: &str, passphrase: &str) -> Option<Vec<u8>> {
+    use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
+    use rand::RngCore;
+    let mut salt = [0u8; 16];
+    let mut iv = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut salt);
+    rand::rngs::OsRng.fill_bytes(&mut iv);
+    let key = ipatool_account_key(machine, passphrase, &salt);
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    // aes-gcm кладёт тег в конец шифротекста, движок ждёт его перед ним.
+    let sealed = cipher.encrypt(Nonce::from_slice(&iv), plaintext).ok()?;
+    let (ciphertext, tag) = sealed.split_at(sealed.len().checked_sub(16)?);
+    let mut out = Vec::with_capacity(49 + ciphertext.len());
+    out.push(2);
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&iv);
+    out.extend_from_slice(tag);
+    out.extend_from_slice(ciphertext);
+    Some(out)
+}
+
+/// `get_machine_id()` из hwid.cpp движка: от него зависит ключ файла
+/// `account`. Как и в движке, пустой материал даёт `fallback-<os>`.
+#[cfg(windows)]
+pub(crate) fn ipatool_machine_id() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let registry = |path: &str, name: &str| -> String {
+        Command::new("reg.exe").args(["query", path, "/v", name])
+            .creation_flags(0x08000000).output().ok()
+            .and_then(|output| {
+                let text = String::from_utf8_lossy(&output.stdout).into_owned();
+                text.lines().find_map(|line| line.split_once("REG_SZ").map(|(_, value)| value.trim().to_string()))
+            })
+            .unwrap_or_default()
+    };
+    let product = registry(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductId");
+    let guid = registry(r"HKLM\SOFTWARE\Microsoft\Cryptography", "MachineGuid");
+    let combined = format!("{product}{guid}");
+    Some(if combined.is_empty() { "fallback-windows".into() } else { hex::encode(Sha256::digest(combined.as_bytes())) })
 }
 
 #[cfg(windows)]
 fn ipatool_machine_identity() -> Option<(String, String)> {
     use std::os::windows::process::CommandExt;
-    let registry = |path: &str, name: &str| -> Option<String> {
-        let output = Command::new("reg.exe").args(["query", path, "/v", name])
-            .creation_flags(0x08000000).output().ok()?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        text.lines().find_map(|line| line.split_once("REG_SZ").map(|(_, value)| value.trim().to_string()))
-    };
-    let product = registry(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductId")?;
-    let guid = registry(r"HKLM\SOFTWARE\Microsoft\Cryptography", "MachineGuid")?;
-    let machine = hex::encode(Sha256::digest(format!("{product}{guid}").as_bytes()));
+    let machine = ipatool_machine_id()?;
     let output = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command",
         "Get-NetAdapter -Physical | Where-Object { $_.NdisPhysicalMedium -ne 10 } | Sort-Object @{Expression={if ($_.InterfaceDescription -match 'USB') {2} else {0}}}, @{Expression={if ($_.InterfaceType -eq 6) {0} else {1}}}, PermanentAddress | ForEach-Object { if ($_.PermanentAddress) {$_.PermanentAddress} else {$_.MacAddress} }"])
         .creation_flags(0x08000000).output().ok()?;
@@ -1186,13 +1234,25 @@ fn valid_hardware_guid(raw: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn ipatool_machine_id() -> Option<String> {
+    // Движок читает первую строку и срезает только \n, \r и пробелы в конце.
+    let first_line = |path: &str| -> String {
+        fs::read_to_string(path).ok()
+            .and_then(|text| text.lines().next().map(|line| line.trim_end_matches([' ', '\r', '\n']).to_string()))
+            .unwrap_or_default()
+    };
+    let mut id = first_line("/etc/machine-id");
+    if id.is_empty() {
+        id = first_line("/var/lib/dbus/machine-id");
+    }
+    let material = format!("{id}{}", first_line("/sys/class/dmi/id/product_uuid"));
+    Some(if material.is_empty() { "fallback-linux".into() }
+        else { hex::encode(Sha256::digest(material.as_bytes())) })
+}
+
+#[cfg(target_os = "linux")]
 fn ipatool_machine_identity() -> Option<(String, String)> {
-    let id = fs::read_to_string("/etc/machine-id")
-        .or_else(|_| fs::read_to_string("/var/lib/dbus/machine-id")).unwrap_or_default();
-    let uuid = fs::read_to_string("/sys/class/dmi/id/product_uuid").unwrap_or_default();
-    let material = format!("{}{}", id.trim(), uuid.trim());
-    let machine = if material.is_empty() { "fallback-linux".into() }
-        else { hex::encode(Sha256::digest(material.as_bytes())) };
+    let machine = ipatool_machine_id()?;
     let mut adapters: Vec<_> = fs::read_dir("/sys/class/net").ok()?.filter_map(Result::ok)
         .filter(|entry| entry.path().join("device").exists())
         .filter_map(|entry| {
@@ -1204,13 +1264,19 @@ fn ipatool_machine_identity() -> Option<(String, String)> {
 }
 
 #[cfg(target_os = "macos")]
-fn ipatool_machine_identity() -> Option<(String, String)> {
+pub(crate) fn ipatool_machine_id() -> Option<String> {
     let output = Command::new("/usr/sbin/ioreg").args(["-a", "-rd1", "-c", "IOPlatformExpertDevice"]).output().ok()?;
     let nodes: Vec<Dictionary> = plist::from_bytes(&output.stdout).ok()?;
     let node = nodes.first()?;
-    let serial = dict_str(node, "IOPlatformSerialNumber")?;
-    let uuid = dict_str(node, "IOPlatformUUID")?;
-    let machine = hex::encode(Sha256::digest(format!("{serial}{uuid}").as_bytes()));
+    let serial = dict_str(node, "IOPlatformSerialNumber").unwrap_or_default();
+    let uuid = dict_str(node, "IOPlatformUUID").unwrap_or_default();
+    let combined = format!("{serial}{uuid}");
+    Some(if combined.is_empty() { "fallback-macos".into() } else { hex::encode(Sha256::digest(combined.as_bytes())) })
+}
+
+#[cfg(target_os = "macos")]
+fn ipatool_machine_identity() -> Option<(String, String)> {
+    let machine = ipatool_machine_id()?;
     let output = Command::new("/sbin/ifconfig").arg("en0").output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let mac = text.lines().find_map(|line| {

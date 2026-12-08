@@ -192,9 +192,9 @@ fn wipe_user_data() {
         remove_path(&roaming.join(BUNDLE_ID));
         remove_path(&roaming.join(APP_NAME));
     }
-    if let Some(home) = home_dir() {
-        remove_path(&home.join(".ipatool"));
-    }
+    // Общий ~/.ipatool не трогаем: там аккаунты IPA_Downloader. Сессия движка
+    // Signum живёт в %LOCALAPPDATA%\pw.appbank.signum\engine-home и уходит
+    // вместе с папкой выше.
 }
 
 fn remove_shortcuts() {

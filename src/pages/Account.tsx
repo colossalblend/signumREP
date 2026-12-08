@@ -5,6 +5,7 @@ import {
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Checkbox from "../components/Checkbox";
+import IpaDownloaderImport from "../components/IpaDownloaderImport";
 import LoginProgress, { type LoginKind } from "../components/LoginProgress";
 import PageHeader from "../components/PageHeader";
 import SelectMenu from "../components/SelectMenu";
@@ -1556,6 +1557,18 @@ export default function Account() {
           )}
         </section>
       ) : null}
+
+      {!tourDemo && (
+        <IpaDownloaderImport
+          disabled={busy}
+          onBusyChange={setBusy}
+          onImported={async importedEmail => {
+            setMessage(`Аккаунт ${importedEmail} перенесён из IPA Downloader и стал активным`);
+            await load();
+          }}
+          onError={text => setMessage(formatAuthError(text))}
+        />
+      )}
 
       {(!hasAccountProfile || showLoginForm || tourDemo) && (
         <section className="panel mt-6 p-6">

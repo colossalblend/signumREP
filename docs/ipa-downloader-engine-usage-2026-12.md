@@ -89,7 +89,7 @@ if ($LASTEXITCODE -eq 0) { New-Item ~/.ipatool/login } else { Clear-ActiveAccoun
 | Прокси | `HTTPS_PROXY`+`HTTP_PROXY` только если прокси отвечает на TCP за 1 с; для `auth info/revoke` — без прокси | `ALL_PROXY`+`HTTPS_PROXY`+`HTTP_PROXY` (+`NO_PROXY`) всегда, если включён/обнаружен (`apply_ipatool_child_env`). Явный `*_PROXY` отключает в 1.3.7 собственное определение системного прокси и фолбэк proxy→direct |
 | Доп. окружение | нет | `IPATOOL_UA`, `IPATOOL_MAC`, `SAPSIGNER_MAC`, ключ запечатанных ассетов, снятие `XDG_*`, `current_dir` = папка движка |
 | `IPATOOL_NO_PIN` | нет | нет |
-| HOME/конфиг | `~/.ipatool` как есть | `~/.ipatool` как есть (USERPROFILE/HOME) + свои бэкапы сессий по email, перенос libcurl-jar, ремонт cookies |
+| HOME/конфиг | `~/.ipatool` как есть | с декабря 2026 — своя папка `<app_local_data_dir>/engine-home/.ipatool` (движку подменяется USERPROFILE/HOME), общий `~/.ipatool` только читается для переноса аккаунтов, см. `ipatool-session-isolation-2026-12.md`; + свои бэкапы сессий по email, перенос libcurl-jar, ремонт cookies |
 | Таймауты | нет | 180 с на попытку входа (`run_ipatool_login_once`), PTY — 600 с общий |
 | Повторы | только ручные | автоматические: при «cookie lock», «повреждённом сторе» (сброс `~/.ipatool`), anisette-сбое (пауза 1.2 с) — каждый раз заново шлёт пароль |
 | До входа | ничего | `refresh_managed_tools` (сетевое обновление движков) перед входом, под `ipatool_lock` |

@@ -15,6 +15,7 @@ mod child_guard;
 mod bank_creds_page;
 mod bank_otp;
 mod diag_log;
+mod engine_home;
 mod history_secrets;
 mod install_server;
 mod ipa_inspect;
@@ -1785,6 +1786,9 @@ fn backup_ipatool_session_for_account(app: &AppHandle, email: &str) -> Result<()
     if cookies.is_file() && !ipatool_cookie_file_is_corrupt(&cookies) {
         copy_file_if_exists(&cookies, &target.join("cookies"))?;
     }
+    // Состояние ADI едет вместе с токеном аккаунта (важно для перенесённых из
+    // IPA_Downloader: токен выдан их устройству ADI).
+    copy_file_if_exists(&ipatool_dir.join("adi-state"), &target.join("adi-state"))?;
     Ok(())
 }
 
@@ -1828,6 +1832,11 @@ fn restore_ipatool_session_for_account(app: &AppHandle, email: &str) -> Result<(
         // Без своего jar у восстановленного аккаунта не должны остаться
         // cookies предыдущего Apple ID: смесь двух сессий Apple не принимает.
         let _ = fs::remove_file(ipatool_dir.join("cookies"));
+    }
+    // Копии без adi-state (сделанные до переезда) оставляют текущее
+    // состояние ADI: оно машинное и подходит любому аккаунту этой папки.
+    if source.join("adi-state").is_file() {
+        copy_file_if_exists(&source.join("adi-state"), &ipatool_dir.join("adi-state"))?;
     }
     // Jars parked for the other engine family belong to whatever was here
     // before; the restored account brought its own.
@@ -3082,8 +3091,9 @@ pub(crate) fn ipatool_session_diag() -> String {
             let keyring_account = dir.join("keyring").join("account");
             let cookies = dir.join("cookies");
             format!(
-                "home={} account_exists={} account_len={} keyring_account_exists={} keyring_account_len={} cookies_exists={} cookies_len={} USERPROFILE={:?} HOMEDRIVE={:?} HOMEPATH={:?} HOME={:?}",
+                "home={} shared={:?} account_exists={} account_len={} keyring_account_exists={} keyring_account_len={} cookies_exists={} cookies_len={} USERPROFILE={:?} HOMEDRIVE={:?} HOMEPATH={:?} HOME={:?}",
                 dir.display(),
+                engine_home::shared_data_dir(),
                 account.is_file(),
                 fs::metadata(&account).map(|m| m.len()).unwrap_or(0),
                 keyring_account.is_file(),
@@ -11382,10 +11392,10 @@ fn resolve_ipatool_keychain(app: &AppHandle) -> Result<IpatoolKeychain, String> 
     }
 }
 
+/// Папка сессии движка Signum — своя, не общий `~/.ipatool` (там живёт
+/// IPA_Downloader). Подробности — в engine_home.rs.
 fn ipatool_data_dir() -> Option<PathBuf> {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .map(|home| home.join(".ipatool"))
+    engine_home::data_dir()
 }
 
 fn reset_ipatool_local_store() {
@@ -12111,9 +12121,7 @@ fn ipatool_args_download(keychain: &IpatoolKeychain) -> Vec<String> {
 }
 
 fn cookie_lock_path() -> Option<PathBuf> {
-    let home =
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    home.map(|p| p.join(".ipatool").join("cookies.lock"))
+    ipatool_data_dir().map(|dir| dir.join("cookies.lock"))
 }
 
 #[cfg(target_os = "windows")]
@@ -16904,13 +16912,28 @@ fn windows_short_path(path: &Path) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from_wide(&short))
 }
 
+/// Дом для дочернего процесса. Движку — своя папка Signum (engine_home), чтобы
+/// его `~/.ipatool` не пересекался с IPA_Downloader; остальным утилитам —
+/// настоящий профиль пользователя.
 #[cfg(target_os = "windows")]
-fn ipatool_home_for_child() -> Option<PathBuf> {
+fn ipatool_home_for_child(program: &str) -> Option<PathBuf> {
+    if is_ipatool_engine_binary(program) {
+        if let Some(home) = engine_home::home() {
+            let _ = fs::create_dir_all(home.join(".ipatool"));
+            return Some(windows_short_path(&home));
+        }
+    }
     std::env::var_os("USERPROFILE").map(|home| windows_short_path(Path::new(&home)))
 }
 
 #[cfg(not(target_os = "windows"))]
-fn ipatool_home_for_child() -> Option<PathBuf> {
+fn ipatool_home_for_child(program: &str) -> Option<PathBuf> {
+    if is_ipatool_engine_binary(program) {
+        if let Some(home) = engine_home::home() {
+            let _ = fs::create_dir_all(home.join(".ipatool"));
+            return Some(home);
+        }
+    }
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
@@ -17010,8 +17033,9 @@ pub(crate) fn apply_ipatool_child_env(
     ensure_unix_tool_path_env(command);
     // Force a consistent home for ipatool-cpp. On Windows HOME is often unset;
     // if some parent process sets a broken HOME, account files land elsewhere
-    // than USERPROFILE\.ipatool and auth info reports "Not logged in".
-    if let Some(profile) = ipatool_home_for_child() {
+    // and auth info reports "Not logged in". The engine gets Signum's own home
+    // (engine_home), never the shared ~/.ipatool of IPA_Downloader.
+    if let Some(profile) = ipatool_home_for_child(program) {
         command.env("USERPROFILE", &profile);
         command.env("HOME", &profile);
         #[cfg(target_os = "windows")]
@@ -22800,7 +22824,7 @@ enum DownloadAttemptError {
 }
 
 /// Build HTTP client: plain WebPKI everywhere (no pinning).
-#[cfg(target_os = "windows")]
+/// Не только Windows: им же качает архив Appleseum (appleseum.rs) на всех ОС.
 fn download_http_client(url: &str, connect_secs: u64) -> Result<reqwest::Client, String> {
     let builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(900))
@@ -27155,6 +27179,10 @@ fn main() {
                 uninstall::configure_window(app)?;
                 return Ok(());
             }
+            // До всего, что трогает сессию движка: своя папка вместо общего
+            // ~/.ipatool и однократный переезд из него.
+            engine_home::init(&app.handle());
+            engine_home::migrate_from_shared(&app.handle());
             diag_log::on_startup(&app.handle());
             refresh_v6_identity(&app.handle(), None);
             if diag_log::is_active() {
@@ -27252,6 +27280,8 @@ fn main() {
             set_install_method,
             get_ipatool_random_passphrase,
             regenerate_ipatool_random_passphrase,
+            engine_home::list_ipa_downloader_accounts,
+            engine_home::import_ipa_downloader_account,
             fetch_catalog,
             fetch_catalog_feed,
             app_transfer::preview_app_transfer,
