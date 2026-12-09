@@ -102,7 +102,7 @@ class Config:
     ipatool_bin: str = "ipatool"
     ipatool_home: str = ""                     # каталог сессий (0700), вне веб-корня
     auto_publish: bool = False
-    payout_min: int = 500                     # минимальная сумма заявки на вывод
+    payout_min: int = 1000                     # минимальная сумма заявки на вывод
     payout_max_pending: int = 3               # заявок pending/processing одновременно на продавца
     admin_notify: str = "important"           # уведомления админам: important | all | off
 
@@ -201,7 +201,7 @@ class Config:
             if Path(value).resolve().is_relative_to(static_root):
                 raise ConfigError(f"{name} не может лежать внутри каталога статики ({static_root})")
 
-        payout_min = _int(env, "MINIAPP_PAYOUT_MIN", 500)
+        payout_min = _int(env, "MINIAPP_PAYOUT_MIN", 1000)
         if not 1 <= payout_min <= 10_000_000:
             raise ConfigError("MINIAPP_PAYOUT_MIN должен быть от 1 до 10000000")
         payout_max_pending = _int(env, "MINIAPP_PAYOUT_MAX_PENDING", 3)
@@ -241,7 +241,7 @@ class Config:
             ipatool_bin=env.get("MINIAPP_IPATOOL_BIN", "").strip() or "ipatool",
             ipatool_home=ipatool_home,
             auto_publish=_bool(env.get("MINIAPP_AUTO_PUBLISH", "0")),
-            payout_min=payout_min,
+            payout_min=max(1000, payout_min) if payments != "stars" else payout_min,
             payout_max_pending=payout_max_pending,
             admin_notify=admin_notify,
         )

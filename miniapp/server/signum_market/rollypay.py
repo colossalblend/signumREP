@@ -37,7 +37,7 @@ async def api(cfg, path, body=None):
 
 def matches(data, order, currency_key="payment_currency"):
     try:
-        return (data.get("order_id") == order["id"] and data.get(currency_key) == order["currency"] == "RUB"
+        return (data.get("order_id") in (order["id"], "marketapp_"+order["id"]) and data.get(currency_key) == order["currency"] == "RUB"
                 and Decimal(str(data["amount"])) == order["price"] and data.get("test", False) is False)
     except (KeyError, InvalidOperation, ValueError):
         return False
@@ -54,13 +54,15 @@ async def checkout(c, order):
             raise conflict("Заказ уже закрыт")
         if current["payment_url"]:
             return "redirect", current["payment_url"]
-        payload = dict(amount=f"{order['price']}.00", payment_currency="RUB", order_id=order["id"])
+        payload = dict(amount=f"{order['price']}.00", payment_currency="RUB",
+                       order_id="marketapp_"+order["id"], metadata={"source":"marketapp"})
         if c.cfg.dev:
             payload["test"] = True
         data = await api(c.cfg, "/payments", payload)
         pid, url = data.get("payment_id"), data.get("pay_url")
         if (not isinstance(pid,str) or not IDENTIFIER.fullmatch(pid) or not isinstance(url,str)
                 or not re.fullmatch(r"https://pay\.rollypay\.io/pay/[A-Za-z0-9_-]+", url)
+                or data.get("order_id") != payload["order_id"]
                 or not matches({**data, "test":False}, order) or data.get("test",False) is not c.cfg.dev):
             raise upstream()
         saved = await c.db.tx(lambda db: db.execute(
@@ -91,12 +93,13 @@ def verify(raw, headers, secret, now):
     return data
 
 
-async def reconcile(c, order):
+async def reconcile(c, order, external_id=None):
     pid = order["payment_id"]
     if order["payment_provider"] != "rollypay" or not pid or not IDENTIFIER.fullmatch(pid) or c.cfg.dev:
         return
     data = await api(c.cfg, "/payments/"+pid)
-    if data.get("payment_id") != pid or not matches(data,order):
+    if (data.get("payment_id") != pid or not matches(data,order)
+            or (external_id is not None and data.get("order_id") != external_id)):
         raise upstream("Сведения о платеже не совпали")
     status = data.get("status")
     now = c.clock.now()
@@ -130,18 +133,24 @@ async def callback(c, request):
     if (data.get("test",False) is not False or request.headers.get("X-Test-Mode","").lower()=="true"
             or c.cfg.dev or data.get("event_type") not in
             ("payment.paid","payment.canceled","payment.expired","payment.refunded","payment.chargeback")):
-        return web.Response(status=204)
+        return web.Response(text="marketapp:ok")
     order_id = data.get("order_id")
-    if not isinstance(order_id,str):
+    meta = data.get("metadata") or {}
+    if (not isinstance(meta,dict) or meta.get("source","") not in ("","marketapp")
+            or meta.get("purchase_key") or not isinstance(order_id,str)
+            or not re.fullmatch(r"(?:marketapp_)?ord_[0-9a-f]{16}",order_id)):
+        raise web.HTTPForbidden()
+    local_id = order_id.removeprefix("marketapp_")
+    if not isinstance(data.get("payment_id"),str):
         raise web.HTTPBadRequest()
     order = await c.db.tx(lambda db:db.execute("SELECT * FROM orders WHERE id=? AND payment_provider='rollypay'",
-                                                (order_id,)).fetchone())
+                                                (local_id,)).fetchone())
     if not order:
-        return web.Response(status=204)
+        raise web.HTTPNotFound()
     if not order["payment_id"] or data.get("payment_id") != order["payment_id"] or not matches(data,order,"currency"):
         raise web.HTTPConflict()
-    await reconcile(c,order)
-    return web.Response(status=204)
+    await reconcile(c,order,order_id)
+    return web.Response(text="marketapp:ok")
 
 
 async def rate(cfg):
