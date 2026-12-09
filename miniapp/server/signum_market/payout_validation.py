@@ -31,6 +31,9 @@ class PayoutDataError(ValueError):
 CRYPTO_NETWORKS: dict[str, dict[str, str]] = {
     "USDT_TRC20": {"label": "USDT · сеть TRON (TRC-20)", "short": "USDT TRC-20",
                    "hint": "Адрес в сети TRON: начинается с T, 34 символа"},
+    "USDT_BEP20": {"label":"USDT BEP-20", "short":"USDT BEP-20", "hint":"BNB Smart Chain · 0x и 40 знаков"},
+    "USDT_ERC20": {"label":"USDT ERC-20", "short":"USDT ERC-20", "hint":"Ethereum · 0x и 40 знаков"},
+    "ETH": {"label":"ETH", "short":"ETH", "hint":"Ethereum · 0x и 40 знаков"},
     "USDT_TON": {"label": "USDT · сеть TON", "short": "USDT TON",
                  "hint": "Адрес кошелька TON: 48 символов, обычно начинается с UQ или EQ"},
     "TON": {"label": "Toncoin · сеть TON", "short": "TON",
@@ -40,6 +43,7 @@ CRYPTO_NETWORKS: dict[str, dict[str, str]] = {
 }
 
 NETWORK_ERRORS = {
+    **{key: "Проверьте адрес 0x для " + key for key in ("USDT_BEP20","USDT_ERC20","ETH")},
     "USDT_TRC20": "Адрес не похож на USDT TRC-20",
     "USDT_TON": "Адрес не похож на кошелёк TON",
     "TON": "Адрес не похож на кошелёк TON",
@@ -329,7 +333,10 @@ def normalize_crypto(network: Any, address: Any, memo: Any = None) -> dict[str, 
     address = address.strip()
     if not address or len(address) > 100:
         raise PayoutDataError(NETWORK_ERRORS[network])
-    if network == "USDT_TRC20":
+    if network in ("USDT_BEP20", "USDT_ERC20", "ETH"):
+        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", address) or int(address[2:],16) == 0:
+            raise PayoutDataError(NETWORK_ERRORS[network])
+    elif network == "USDT_TRC20":
         if not is_trc20_address(address):
             raise PayoutDataError(NETWORK_ERRORS[network])
     elif network in ("USDT_TON", "TON"):
@@ -394,4 +401,5 @@ def method_title(dest_or_method: dict[str, Any] | str, network: str | None = Non
     if method == "sbp":
         return "СБП"
     return CRYPTO_NETWORKS.get(network or "", {}).get("short", "крипта")
+
 

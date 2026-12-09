@@ -134,3 +134,12 @@ async def yookassa_webhook(request: web.Request) -> web.Response:
     await payments.settle_yookassa(c, payment)
     return json_response({"ok": True})
 
+
+
+
+@routes.post("/pay/rollypay/webhook")
+@public
+@no_idempotency
+async def rollypay_webhook(request: web.Request) -> web.Response:
+    from ..rollypay import callback
+    return await callback(ctx(request), request)

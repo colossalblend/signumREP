@@ -245,6 +245,51 @@ MIGRATIONS: list[str] = [
     CREATE INDEX payouts_seller ON payouts(seller_id, created_at);
     CREATE INDEX payouts_status ON payouts(status, created_at);
     """,
+    """
+    CREATE TABLE orders_new (
+        id                          TEXT PRIMARY KEY,
+        buyer_id                    INTEGER NOT NULL REFERENCES users(id),
+        offer_id                    TEXT NOT NULL REFERENCES account_apps(id),
+        account_id                  TEXT NOT NULL REFERENCES apple_accounts(id),
+        seller_id                   TEXT NOT NULL REFERENCES sellers(id),
+        app_id                      TEXT NOT NULL REFERENCES apps(id),
+        price                       INTEGER NOT NULL,
+        currency                    TEXT NOT NULL,
+        commission_percent          INTEGER NOT NULL,
+        storefront                  TEXT NOT NULL,
+        device_model                TEXT NOT NULL,
+        device_ios                  TEXT NOT NULL,
+        status                      TEXT NOT NULL CHECK (status IN
+            ('pending_payment','paid','delivered','completed','disputed','refunded','expired')),
+        payment_provider            TEXT NOT NULL CHECK (payment_provider IN ('yookassa','stars','rollypay')),
+        payment_id                  TEXT UNIQUE,     -- id платежа ЮKassa
+        payment_url                 TEXT,
+        created_at                  TEXT NOT NULL,
+        pay_until                   TEXT NOT NULL,
+        paid_at                     TEXT,
+        access_until                TEXT,
+        revealed                    INTEGER NOT NULL DEFAULT 0,
+        revealed_at                 TEXT,
+        completed_at                TEXT,
+        refunded_at                 TEXT,
+        dispute_reason              TEXT,
+        admin_note                  TEXT,
+        telegram_payment_charge_id  TEXT UNIQUE,
+        provider_payment_charge_id  TEXT,
+        updated_at                  TEXT NOT NULL
+    );
+    INSERT INTO orders_new SELECT * FROM orders;
+    DROP TABLE orders;
+    ALTER TABLE orders_new RENAME TO orders;
+    CREATE INDEX orders_buyer ON orders(buyer_id, created_at);
+    CREATE INDEX orders_seller ON orders(seller_id, created_at);
+    CREATE INDEX orders_status ON orders(status);
+    -- Занятость аккаунта: не больше одного активного заказа на аккаунт — гарантия на уровне БД.
+    CREATE UNIQUE INDEX orders_account_lock ON orders(account_id)
+        WHERE status IN ('pending_payment', 'paid', 'delivered', 'disputed');
+
+    ALTER TABLE payouts ADD COLUMN fee_terms TEXT;
+    """,
 ]
 
 
@@ -313,15 +358,22 @@ class Database:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         for index, script in enumerate(MIGRATIONS[version:], start=version + 1):
             log.info("applying migration %d", index)
+            if index == 3:
+                conn.execute("PRAGMA foreign_keys=OFF")
             conn.execute("BEGIN IMMEDIATE")
             try:
                 for statement in _split_sql(script):
                     conn.execute(statement)
+                if index == 3 and conn.execute("PRAGMA foreign_key_check").fetchone():
+                    raise sqlite3.IntegrityError("order migration broke foreign keys")
                 conn.execute(f"PRAGMA user_version={int(index)}")
+                conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
-            conn.execute("COMMIT")
+            finally:
+                if index == 3:
+                    conn.execute("PRAGMA foreign_keys=ON")
 
 
 def _casefold(value: object) -> object:
@@ -341,3 +393,4 @@ def _split_sql(script: str) -> list[str]:
     if buf and "".join(buf).strip():
         statements.append("\n".join(buf))
     return statements
+

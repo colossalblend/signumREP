@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+from decimal import Decimal, ROUND_DOWN
 import logging
 import sqlite3
 from datetime import timedelta
@@ -61,6 +63,7 @@ async def options(request: web.Request) -> web.Response:
 
     def load(conn: sqlite3.Connection) -> dict[str, Any]:
         return {
+            "methods": payouts.methods(),
             "currency": c.cfg.currency,
             "available": payouts.balance(conn, seller["id"]).available,
             "min_amount": c.cfg.payout_min,
@@ -112,7 +115,7 @@ def _new_destination(body: CreatePayoutBody) -> dict[str, Any] | None:
 
 
 def _create(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, seller_id: str, body: CreatePayoutBody,
-            dest: dict[str, Any] | None) -> sqlite3.Row:
+            dest: dict[str, Any] | None, rate: Decimal | None = None) -> sqlite3.Row:
     """Атомарно (BEGIN IMMEDIATE): проверка лимитов и доступного баланса, резерв суммы."""
     now_dt = c.clock.now()
     now = iso(now_dt)
@@ -166,6 +169,18 @@ def _create(conn: sqlite3.Connection, c: Context, user: sqlite3.Row, seller_id: 
          payouts.encrypt_destination(c.cipher, payout_id, dest), label_for(dest), dest.get("bank_id"),
          dest.get("bank_name"), dest.get("network"), saved_id, now, now),
     )
+    key = dest.get("network",dest["method"])
+    if currency == "RUB" and key in payouts.TARIFFS:
+        name, percent, fixed = payouts.TARIFFS[key]
+        terms = dict(label=name, percent=percent, fixed_usdt=fixed,
+                     percent_fee_kopecks=body.amount*percent, remaining_kopecks=body.amount*(100-percent))
+        if fixed and rate is not None:
+            net = (Decimal(terms["remaining_kopecks"]) / 100 / rate - fixed).quantize(
+                Decimal("0.01"), rounding=ROUND_DOWN)
+            if net <= 0:
+                raise validation("Сумма вывода не покрывает комиссию")
+            terms.update(rate=str(rate), net_usdt=str(net))
+        conn.execute("UPDATE payouts SET fee_terms=? WHERE id=?", (json.dumps(terms),payout_id))
     audit.record(conn, now_dt, user, "payout.create", f"payout:{payout_id}",
                  f"{payouts.money_text(body.amount, currency)}, {method_title(dest)}")
     return conn.execute("SELECT * FROM payouts WHERE id = ?", (payout_id,)).fetchone()
@@ -203,7 +218,12 @@ async def create_payout(request: web.Request) -> web.Response:
     seller = _require_payout_seller(request)
     body = await read_json(request, CreatePayoutBody)
     dest = _new_destination(body)
-    row = await c.db.tx(_create, c, user, seller["id"], body, dest)
+    quote = None
+    if body.method == "crypto" and c.cfg.currency == "RUB" and c.cfg.rolly_key:
+        from ..rollypay import rate
+        if dest is None or dest.get("network") in payouts.TARIFFS:
+            quote = await rate(c.cfg)
+    row = await c.db.tx(_create, c, user, seller["id"], body, dest, quote)
     notifications.payout_event(c, row["id"], "created")
     return json_response(payouts.payout_json(row))
 
@@ -388,3 +408,4 @@ async def admin_reject(request: web.Request) -> web.Response:
     item, _seller_user = await c.db.tx(run)
     notifications.payout_event(c, payout_id, "rejected", actor_id=admin["id"])
     return json_response(item)
+

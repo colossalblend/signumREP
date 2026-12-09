@@ -23,7 +23,7 @@ from .yookassa import YooKassaError
 
 log = logging.getLogger(__name__)
 
-PROVIDER_CURRENCY = {"yookassa": "RUB", "stars": "XTR"}
+PROVIDER_CURRENCY = {"rollypay": "RUB", "yookassa": "RUB", "stars": "XTR"}
 
 
 def check_pre_checkout(conn: sqlite3.Connection, payload: str, payer_id: int, amount: int, currency: str,
@@ -124,6 +124,9 @@ def mark_orphan_refunded(conn: sqlite3.Connection, provider: str, payment_ref: s
 async def start_payment(c: Context, order: sqlite3.Row, app_title: str, seller_name: str) -> tuple[str, str]:
     """Создать платёж для заказа и сохранить ссылку. Возвращает (payment_kind, payment_url)."""
     try:
+        if order["payment_provider"] == "rollypay":
+            from .rollypay import checkout
+            return await checkout(c, order)
         if order["payment_provider"] == "stars":
             url = await c.telegram.create_invoice_link(
                 order_id=order["id"], title=app_title,
@@ -172,6 +175,14 @@ async def refund_orphan(c: Context, provider: str, payment_ref: str, user_id: in
 
 async def sync_yookassa(c: Context, order: sqlite3.Row) -> sqlite3.Row:
     """Спросить ЮKassa о платеже заказа (для /start и «Проверить ещё раз»). Возвращает свежий заказ."""
+    if order["payment_provider"] == "rollypay" and order["status"] in ("pending_payment", "expired"):
+        from .rollypay import reconcile
+        from .errors import ApiError
+        try:
+            await reconcile(c, order)
+        except ApiError:
+            return order
+        return await c.db.tx(lambda db: db.execute("SELECT * FROM orders WHERE id=?", (order["id"],)).fetchone())
     if order["payment_provider"] != "yookassa" or order["status"] not in ("pending_payment", "expired") \
             or not order["payment_id"] or c.yookassa.is_stub:
         return order
@@ -209,5 +220,9 @@ async def after_payment(c: Context, outcome: PaymentOutcome, provider: str, paym
         if outcome.order_id is not None:
             notifications.order_event(c, outcome.order_id, "paid")
     elif outcome.kind == "orphan":
+        if provider == "rollypay":
+            log.error("RollyPay manual refund required for order %s", outcome.order_id)
+            return
         log.warning("orphan payment (%s), refunding", outcome.reason)
         await refund_orphan(c, provider, payment_ref, outcome.buyer_id, amount)
+

@@ -381,6 +381,8 @@ async def seller_accounts(request: web.Request) -> web.Response:
 
 
 async def _refund_payment(c: Context, order: sqlite3.Row) -> None:
+    if order["payment_provider"] == "rollypay":
+        raise conflict("Оформите возврат в RollyPay. Статус обновится через вебхук.")
     if order["payment_provider"] == "stars":
         charge_id = order["telegram_payment_charge_id"]
         if c.cfg.dev and charge_id.startswith("dev_"):
@@ -488,3 +490,4 @@ async def audit_list(request: web.Request) -> web.Response:
         return [audit.audit_json(r) for r in rows]
 
     return json_response({"items": await c.db.tx(load)})
+

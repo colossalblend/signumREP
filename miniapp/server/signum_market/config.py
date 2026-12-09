@@ -93,6 +93,8 @@ class Config:
     rate_limits: RateLimits = field(default_factory=RateLimits)
     payments: str = "yookassa"                 # "yookassa" (RUB) | "stars" (XTR)
     bot_username: str = ""
+    rolly_key: str = field(default="", repr=False)
+    rolly_secret: str = field(default="", repr=False)
     yookassa_shop_id: str = ""
     yookassa_secret_key: str = ""
     yookassa_ip_check: bool = True
@@ -178,8 +180,12 @@ class Config:
         static_dir = str(Path(static_dir).resolve()) if static_dir else str(_DEFAULT_STATIC)
 
         payments = env.get("MINIAPP_PAYMENTS", "yookassa").strip().lower() or "yookassa"
-        if payments not in ("yookassa", "stars"):
-            raise ConfigError("MINIAPP_PAYMENTS: yookassa или stars")
+        rolly_key = env.get("MINIAPP_ROLLYPAY_API_KEY", "").strip()
+        rolly_secret = env.get("MINIAPP_ROLLYPAY_SIGNING_SECRET", "").strip()
+        if payments == "rollypay" and not (rolly_key and rolly_secret):
+            raise ConfigError("RollyPay требует API-ключ и секрет подписи")
+        if payments not in ("yookassa", "stars", "rollypay"):
+            raise ConfigError("MINIAPP_PAYMENTS: yookassa, rollypay или stars")
         shop_id = env.get("MINIAPP_YOOKASSA_SHOP_ID", "").strip()
         secret_key = env.get("MINIAPP_YOOKASSA_SECRET_KEY", "").strip()
         if payments == "yookassa" and not dev and not (shop_id and secret_key):
@@ -226,7 +232,7 @@ class Config:
             trust_proxy=_bool(env.get("MINIAPP_TRUST_PROXY", "0")),
             trusted_proxies=parse_trusted_proxies(env.get("MINIAPP_TRUSTED_PROXIES", "")),
             seed_demo=dev and _bool(env.get("MINIAPP_SEED_DEMO", "1")),
-            payments=payments,
+            payments=payments, rolly_key=rolly_key, rolly_secret=rolly_secret,
             bot_username=env.get("MINIAPP_BOT_USERNAME", "").strip().lstrip("@"),
             yookassa_shop_id=shop_id,
             yookassa_secret_key=secret_key,
@@ -285,3 +291,4 @@ def _int(env: dict[str, str], name: str, default: int) -> int:
         return int(raw)
     except ValueError as exc:
         raise ConfigError(f"{name} должен быть целым числом") from exc
+

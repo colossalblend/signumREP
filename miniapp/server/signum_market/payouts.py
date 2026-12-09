@@ -80,6 +80,23 @@ def decrypt_destination(cipher: Cipher, record_id: str, blob: bytes) -> dict[str
 
 # ── формы ответа (types.ts) ─────────────────────────────────────────────────
 
+# Commission is included in the reserved gross amount. Fixed components stay in USDT.
+TARIFFS = {
+    "USDT_TRC20": ("USDT TRC-20", 0, 3),
+    "USDT_BEP20": ("USDT BEP-20", 1, 2),
+    "USDT_ERC20": ("USDT ERC-20", 1, 1),
+    "USDT_TON": ("USDT TON", 1, 1),
+    "card": ("Карта РФ", 4, 0),
+    "TON": ("TON", 1, 1),
+    "ETH": ("ETH", 2, 1),
+}
+
+
+def methods():
+    return [dict(id=key, label=name, percent=pct, fixed_usdt=fixed)
+            for key, (name,pct,fixed) in TARIFFS.items()]
+
+
 def payout_json(row: sqlite3.Row) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": row["id"],
@@ -89,6 +106,8 @@ def payout_json(row: sqlite3.Row) -> dict[str, Any]:
         "status": row["status"],
         "destination_label": row["destination_label"],
     }
+    if "fee_terms" in row.keys() and row["fee_terms"]:
+        out["fee_terms"] = json.loads(row["fee_terms"])
     if row["bank_name"]:
         out["bank_name"] = row["bank_name"]
     if row["network"]:
@@ -144,3 +163,4 @@ def details_json(payout_id: str, dest: dict[str, Any]) -> dict[str, Any]:
 def money_text(amount: int, currency: str) -> str:
     digits = f"{amount:,}".replace(",", " ")
     return f"{digits} ₽" if currency == "RUB" else f"{digits} ⭐"
+
