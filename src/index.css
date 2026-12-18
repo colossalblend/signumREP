@@ -1418,6 +1418,14 @@ html.light .setup-error { color: #be123c; background: #fff1f2; }
 .signum-logo__img {
   opacity: calc(1 - var(--logo-on, 0));
 }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.lite-reduce-motion) .app-brand .signum-logo::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: url("../assets/signum-reflection.webp") center / contain no-repeat;
+  }
+}
 .signum-logo__tint {
   /* Белый блик слева сверху — как на исходной иконке. */
   background:

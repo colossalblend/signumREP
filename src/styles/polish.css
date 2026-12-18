@@ -1,18 +1,3 @@
-.page-header > div > .page-title {
-  font-size: 24px;
-  line-height: 32px;
-  letter-spacing: -.02em;
-}
-
-.page-header p.text-muted,
-.catalog-card .text-muted {
-  color: var(--text-secondary);
-}
-
-.app-sidebar .nav-item.nav-link-active {
-  font-weight: 600;
-}
-
 html[data-design="win11"] .app-sidebar .nav-item.nav-link-active {
   background-color: rgb(var(--accent-fill) / .11);
 }
@@ -21,42 +6,29 @@ html[data-design="win11"] .app-sidebar .nav-item.nav-link-active:hover {
   background-color: rgb(var(--accent-fill) / .16);
 }
 
-.app-sidebar .nav-item.nav-link-active svg {
+html[data-design="win11"] .app-sidebar .nav-item.nav-link-active svg {
   color: rgb(var(--accent-text));
 }
 
-.panel[data-tour="find-input"] {
+html[data-design="win11"] .panel[data-tour="find-input"] {
   min-height: 48px;
   padding-block: 8px;
   border-radius: 8px;
 }
 
-.panel[data-tour="find-input"] input::placeholder {
+html[data-design="win11"] .panel[data-tour="find-input"] input::placeholder {
   color: var(--text-secondary);
 }
 
-html .panel[data-tour="find-input"]:focus-within {
+html[data-design="win11"] .panel[data-tour="find-input"]:focus-within {
   border-color: rgb(var(--accent-text) / .6);
   box-shadow: inset 0 -2px rgb(var(--accent-text));
 }
 
-.app-card.catalog-card {
-  min-height: 224px;
-  contain-intrinsic-size: auto 190px;
-  padding: 16px;
-  cursor: pointer;
-  border-radius: 12px;
-}
-
-html[data-design="win11"] .app-card.catalog-card {
-  border-radius: 8px;
-}
-
-html .app-card.catalog-card:hover {
-  border-color: rgb(var(--accent-text) / .42);
-}
-
-.app-card.catalog-card:has(.catalog-open[aria-pressed="true"]) {
+html[data-design="win11"] .app-card .card-light,
+html.lite.lite-disable-blur .app-card .card-light { display: none; }
+html[data-design="win11"] .app-card .drop-shadow-icon-lg { filter: none; }
+html[data-design="win11"] .catalog-card:has(.catalog-open[aria-pressed="true"]) {
   border-color: rgb(var(--accent-text));
   background: color-mix(in srgb, rgb(var(--accent-text)) 9%, var(--app-surface));
 }
@@ -70,3 +42,4 @@ html .app-card.catalog-card:hover {
 
 html.light .catalog-card .text-emerald-300 { color: #056247; }
 html.light .catalog-card .text-amber-300 { color: #854600; }
+html.light .catalog-card .text-violet-300 { color: #6d28d9; }

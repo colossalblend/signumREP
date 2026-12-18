@@ -27,6 +27,7 @@ function AppCard(
 ) {
   const badge = app.in_store ? "store" : "restore";
   const BadgeIcon = badge === "store" ? Store : RotateCcw;
+  const accent = app.color ?? "rgb(var(--brand-500))";
   const hasActivation = !!resolveAppActivation(app.activation);
   const version = formatCatalogCardVersion(app);
   // Битая ссылка на иконку показывала значок «нет картинки» прямо на карточке.
@@ -35,9 +36,12 @@ function AppCard(
   const showIcon = !!iconUrl && brokenIcon !== iconUrl;
 
   return (
-    <div className="panel app-card cv-card catalog-card group">
-      <div className="flex items-start justify-between gap-3">
-        <div className="h-16 w-16 shrink-0 overflow-hidden rounded-2xl ring-1 ring-black/10">
+    <div className={`panel app-card cv-card catalog-card group ${selected ? "ring-2 ring-brand-400" : ""}`}>
+      <div className="card-light pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full opacity-20 blur-3xl transition-opacity duration-300 group-hover:opacity-35" style={{ background: accent }} />
+      <div className="flex items-start justify-between gap-1">
+        <div className="relative h-[86px] w-[86px] shrink-0">
+          <div className="card-light absolute inset-2 translate-y-3 rounded-[24px] opacity-30 blur-xl" style={{ background: accent }} />
+          <div className="card-light absolute inset-1 translate-x-2 translate-y-2 rounded-[22px] bg-black/35" />
           {showIcon ? (
             <img
               key={iconUrl}
@@ -47,27 +51,27 @@ function AppCard(
               loading="lazy"
               decoding="async"
               onError={() => setBrokenIcon(iconUrl)}
-              className="h-full w-full object-cover"
+              className="relative h-[78px] w-[78px] rounded-[20px] object-cover drop-shadow-icon-lg ring-1 ring-white/20"
             />
           ) : (
-            <div className="grid h-full place-items-center bg-brand-600 text-2xl font-semibold text-white">{app.title.slice(0, 1)}</div>
+            <div className="relative grid h-[78px] w-[78px] place-items-center rounded-[20px] bg-brand-gradient text-3xl font-black drop-shadow-icon-lg">{app.title.slice(0, 1)}</div>
           )}
         </div>
         <div className="flex flex-col items-end gap-1.5">
-          <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium ${badgeStyles[badge]}`}>
+          <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${badgeStyles[badge]}`}>
             <BadgeIcon size={11} />{badgeLabels[badge]}
           </span>
           {hasActivation && (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-xs font-medium text-muted">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-violet-400/20 bg-violet-400/10 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-violet-300">
               <QrCode size={11} />Активация
             </span>
           )}
         </div>
       </div>
 
-      <div className="mt-4 pb-10">
-        <h3 className="line-clamp-2 break-words text-base font-semibold leading-5 text-theme">{app.title}</h3>
-        <p className="mt-1 text-xs tabular-nums text-muted">{version}</p>
+      <div className="mt-6 pb-10">
+        <h3 className="line-clamp-2 break-words text-lg font-bold leading-snug tracking-tight text-white">{app.title}</h3>
+        <p className="mt-1 text-xs tabular-nums text-slate-500">{version}</p>
       </div>
       <button
         type="button"
@@ -84,12 +88,12 @@ function AppCard(
           aria-label={favorite ? "Убрать из избранного" : "В избранное"}
           onClick={() => onToggleFavorite(app)}
           title={favorite ? "Убрать из избранного" : "В избранное"}
-          className={`card-corner-btn absolute bottom-4 left-4 ${favorite ? "bg-amber-400/15 text-amber-300" : "text-slate-500 hover:bg-amber-400/15 hover:text-amber-300"}`}
+          className={`card-corner-btn absolute bottom-5 left-5 ${favorite ? "bg-amber-400/15 text-amber-300" : "bg-white/[0.055] text-slate-500 hover:bg-amber-400/15 hover:text-amber-300"}`}
         >
           <Star size={15} className={favorite ? "fill-amber-300" : ""} />
         </button>
       )}
-      <div className="pointer-events-none absolute bottom-4 right-4" aria-hidden>
+      <div className="pointer-events-none absolute bottom-5 right-5" aria-hidden>
         {selectable ? (
           <span className={`card-corner-btn ${selected ? "bg-brand-500 text-white" : "bg-white/[0.055] text-slate-500"}`}>
             {selected ? <Check size={15} /> : <span className="h-3.5 w-3.5 rounded border border-current" />}

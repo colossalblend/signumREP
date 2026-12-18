@@ -126,11 +126,11 @@ function StoreHitCard({ hit, onClick, dataTour }: {
       onClick={onClick}
       className="panel app-card cv-card group"
     >
-      <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-brand-500 opacity-20 blur-3xl transition group-hover:opacity-35" />
+      <div className="card-light pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-brand-500 opacity-20 blur-3xl transition-opacity duration-300 group-hover:opacity-35" />
       <div className="flex items-start justify-between gap-3">
         <div className="relative h-[86px] w-[86px]">
-          <div className="absolute inset-2 translate-y-3 rounded-[24px] bg-brand-500 opacity-30 blur-xl" />
-          <div className="absolute inset-1 translate-x-2 translate-y-2 rounded-[22px] bg-black/35" />
+          <div className="card-light absolute inset-2 translate-y-3 rounded-[24px] bg-brand-500 opacity-30 blur-xl" />
+          <div className="card-light absolute inset-1 translate-x-2 translate-y-2 rounded-[22px] bg-black/35" />
           {hit.iconUrl.trim() && !broken ? (
             <img
               src={hit.iconUrl}

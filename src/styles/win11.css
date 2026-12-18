@@ -415,7 +415,7 @@ html[data-design="win11"] .app-content {
 
 /* Логотип в заголовке панели навигации. */
 html[data-design="win11"] .app-brand { height: 64px; gap: 12px; padding-left: 8px; }
-html[data-design="win11"] .app-brand img { width: 32px; height: 32px; border-radius: 8px; box-shadow: none; }
+html[data-design="win11"] .app-brand .signum-logo { width: 32px; height: 32px; border-radius: 8px; box-shadow: none; }
 html[data-design="win11"] .app-brand .font-bold { font-family: var(--font-display); font-size: 14px; line-height: 20px; font-weight: 600; }
 html[data-design="win11"] .app-brand .text-\[10px\] { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--text-secondary); }
 

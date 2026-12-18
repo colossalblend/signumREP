@@ -27,7 +27,6 @@ mod transfer_crypto;
 mod signing_profile;
 mod store_search;
 mod store_regions;
-mod appleseum;
 mod system_proxy;
 mod uninstall;
 mod wifi_sync;
@@ -22587,7 +22586,7 @@ enum DownloadAttemptError {
 }
 
 /// Build HTTP client: plain WebPKI everywhere (no pinning).
-/// Не только Windows: им же качает архив Appleseum (appleseum.rs) на всех ОС.
+#[cfg(target_os = "windows")]
 fn download_http_client(url: &str, connect_secs: u64) -> Result<reqwest::Client, String> {
     let builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(900))
@@ -27213,9 +27212,6 @@ fn main() {
             get_exports_dir,
             open_exports_folder,
             enqueue_local_install,
-            appleseum::appleseum_setup,
-            appleseum::appleseum_catalog,
-            appleseum::appleseum_install,
             cancel_install_job,
             retry_install_job,
             list_install_jobs,
@@ -27258,7 +27254,6 @@ fn main() {
         .expect("error while running Signum")
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { .. } => diag_log::on_exit(app),
-            tauri::RunEvent::Exit => appleseum::shutdown(),
             // macOS: файл открыт из Finder (аргументов запуска там нет).
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Opened { urls } => {

@@ -1,4 +1,4 @@
-"""Render the shared one-shot launch artwork. Requires Pillow and NumPy."""
+"""Render the launch artwork and the sidebar reflection. Requires Pillow and NumPy."""
 from pathlib import Path
 import math
 
@@ -29,7 +29,7 @@ def point(t):
     return ((1-f)**3*a + (4-6*f*f+3*f**3)*b + (1+3*f+3*f*f-3*f**3)*c + f**3*d) / 6
 
 
-def frame(t):
+def reflection_at(t):
     # A pearlescent pool with a soft trailing lobe, rather than a linear sweep.
     phase = 2 * math.pi * t
     def pool(offset, radius):
@@ -41,6 +41,11 @@ def frame(t):
     glow = pool(.028, .405)
     reflection = .32 * glow + .315 * pool(0, .175) + .195 * pool(.064, .205)
     reflection += .22 * rim * glow
+    return reflection
+
+
+def frame(t):
+    reflection = reflection_at(t)
     blue = rgb * .43 + np.array([.205, .335, .98]) * .57
     light = blue + (1 - blue) * reflection[..., None]
     image = Image.fromarray(np.uint8(np.clip(light * 255 + .5, 0, 255)))
@@ -48,10 +53,29 @@ def frame(t):
     return image
 
 
-if __name__ == '__main__':
+def render_intro():
     output = ROOT / 'assets/startup/signum-intro.webp'
     output.parent.mkdir(exist_ok=True)
     images = [frame(i / FRAMES) for i in range(FRAMES)]
     durations = [round((i + 1) * 1000 / 60) - round(i * 1000 / 60) for i in range(FRAMES)]
     images[0].save(output, save_all=True, append_images=images[1:], loop=1,
                    duration=durations, quality=94, method=5, kmin=1, kmax=1)
+
+
+def render_loop():
+    # Only the white reflection moves; the original logo keeps its chosen accent.
+    images = []
+    for i in range(FRAMES):
+        opacity = reflection_at(i / FRAMES) * np.asarray(alpha)
+        mask = Image.fromarray(np.uint8(np.clip(opacity + .5, 0, 255)))
+        image = Image.new('RGBA', (96, 96), 'white')
+        image.putalpha(mask.resize(image.size, Image.Resampling.LANCZOS))
+        images.append(image)
+    durations = [round((i + 1) * 4800 / FRAMES) - round(i * 4800 / FRAMES) for i in range(FRAMES)]
+    images[0].save(ROOT / 'assets/signum-reflection.webp', save_all=True,
+                   append_images=images[1:], loop=0, duration=durations, lossless=True, method=5)
+
+
+if __name__ == '__main__':
+    render_intro()
+    render_loop()
