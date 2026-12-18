@@ -3105,15 +3105,27 @@ fn parse_ipatool_purchases_output(raw: &str) -> Option<Vec<HistoryApp>> {
     }
 }
 
-/// История покупок через `ipatool list-purchases` (v4, DAAP).
+fn library_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("session expired") || lower.contains("not logged in")
+        || (lower.contains("list-purchases failed") && (lower.contains("http 401") || lower.contains("http 403")))
+    {
+        return "Apple не подтвердила доступ к истории покупок. Откройте историю с кодом подтверждения или войдите в Apple ID снова.".into();
+    }
+    if crate::is_network_unreachable_error(&lower) || crate::is_process_timeout_error(raw) {
+        return "Не удалось связаться с App Store. Проверьте подключение и повторите загрузку истории.".into();
+    }
+    "Не удалось загрузить библиотеку. Откройте историю с кодом подтверждения.".into()
+}
+
+/// История покупок через `ipatool list-purchases`.
 /// `program` — путь к ipatool, `keychain` — ключ шифрования сессии.
-/// Возвращает `None`, когда метод неприменим (нет сессии/нет команды у бинаря),
-/// чтобы вызывающий код ушёл в старый idmsa-фолбэк.
+/// Ошибки переводим здесь: ответ Apple может содержать персональные данные.
 pub async fn fetch_history_via_ipatool(
     program: &str,
     keychain: &crate::IpatoolKeychain,
     debug: &(dyn Fn(&str) + Send + Sync),
-) -> Option<Vec<HistoryApp>> {
+) -> Result<Vec<HistoryApp>, String> {
     // ipatool-cpp (движок v5) читает commerce-историю сам: `--all` обходит
     // все годы с 2008-го за один запуск, страниц и --max-results у него нет.
     if crate::is_cpp_ipatool(program) {
@@ -3121,13 +3133,13 @@ pub async fn fetch_history_via_ipatool(
         args.extend(["--format".into(), "json".into(), "list-purchases".into(), "--all".into()]);
         let raw = crate::run_process_raw_error(program, &args, Duration::from_secs(300), None)
             .await
-            .ok()?;
+            .map_err(|error| library_error(&error))?;
         let apps = parse_ipatool_purchases_output(&raw);
         debug(&format!(
             "history-ipatool cpp apps={}",
             apps.as_ref().map(|a| a.len() as i64).unwrap_or(-1)
         ));
-        return apps.filter(|apps| !apps.is_empty());
+        return apps.filter(|apps| !apps.is_empty()).ok_or_else(|| library_error(""));
     }
     let mut all: Vec<HistoryApp> = Vec::new();
     for page in 1..=IPATOOL_HISTORY_MAX_PAGES {
@@ -3143,7 +3155,7 @@ pub async fn fetch_history_via_ipatool(
         ]);
         let raw = crate::run_process_raw_error(program, &args, Duration::from_secs(120), None)
             .await
-            .ok()?;
+            .map_err(|error| library_error(&error))?;
         if let Some(apps) = parse_ipatool_purchases_output(&raw) {
             let before = all.len();
             for app in apps {
@@ -3177,21 +3189,28 @@ pub async fn fetch_history_via_ipatool(
             ));
             // Первая страница не удалась — метод в целом не сработал.
             if page == 1 {
-                return None;
+                return Err(library_error(&raw));
             }
             break;
         }
     }
     if all.is_empty() {
-        None
+        Err(library_error(""))
     } else {
-        Some(all)
+        Ok(all)
     }
 }
 
 #[cfg(test)]
 mod ipatool_history_tests {
     use super::parse_ipatool_purchases_output;
+
+    #[test]
+    fn commerce_auth_refusal_requests_verification_without_echoing_apple_body() {
+        let message = super::library_error("list-purchases failed for 2026: HTTP 403\n{\"code\":\"authentication\"}");
+        assert!(message.contains("Apple ID") && !message.contains("authentication"));
+        assert!(!super::library_error("list-purchases failed for 2026: HTTP 503").contains("Apple ID"));
+    }
 
     #[test]
     fn parses_zerolog_apps_lines() {

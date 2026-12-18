@@ -30,6 +30,7 @@ sealed class QueuedWork {
         val version: String?,
         val externalVersionId: String?,
         val install: Boolean,
+        val directOwner: String? = null,
     ) : QueuedWork()
 
     data class LocalIpa(
@@ -145,6 +146,7 @@ class JobQueue(
         version: String?,
         externalVersionId: String?,
         install: Boolean,
+        directOwner: String? = null,
     ): String {
         val id = UUID.randomUUID().toString()
         val job = InstallJob(
@@ -161,7 +163,7 @@ class JobQueue(
         submit(
             job,
             QueuedWork.CatalogInstall(
-                id, title, adamId, bundleId, inStore, alreadyOwned, version, externalVersionId, install,
+                id, title, adamId, bundleId, inStore, alreadyOwned, version, externalVersionId, install, directOwner,
             ),
         )
         return id

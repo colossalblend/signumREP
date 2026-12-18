@@ -53,6 +53,8 @@ import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -103,6 +105,7 @@ import pw.appbank.signum.data.models.CatalogBanner
 import pw.appbank.signum.data.models.CatalogInstallOffer
 import pw.appbank.signum.data.models.StoreDeveloper
 import pw.appbank.signum.ui.SignumViewModel
+import pw.appbank.signum.ui.StoreAction
 import pw.appbank.signum.ui.components.CardShape
 import pw.appbank.signum.ui.components.DialogSurface
 import pw.appbank.signum.ui.components.Notice
@@ -173,6 +176,10 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
     // versions need a user-selected folder before the first export.
     var exportPending by rememberSaveable { mutableStateOf(false) }
     var devExportPending by rememberSaveable { mutableStateOf(false) }
+    var directPending by rememberSaveable { mutableStateOf(false) }
+    val direct = remember(s.search, s.storeSearching, s.storeHits) {
+        StoreSearch.directId(s.search)?.takeIf { !s.storeSearching && s.storeHits.isEmpty() }
+    }
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
@@ -180,7 +187,9 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
             vm.engine.settings.setDownloadsTree(uri)
             if (exportPending && vm.queueOffer(false)) goInstalls()
             if (devExportPending) vm.queueDeveloperPicked(goInstalls)
+            if (directPending && vm.submitStoreAction()) goInstalls()
         }
+        directPending = false
         exportPending = false
         devExportPending = false
     }
@@ -199,7 +208,8 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
             onClose = vm::closeTestFlight,
         )
     }
-    val startExport: () -> Unit = {
+    val startExport: () -> Unit = export@{
+        if (vm.chooseOfferDownload()) return@export
         if (!vm.engine.settings.canExportToDownloads()) {
             exportPending = true
             folderPicker.launch(null)
@@ -410,7 +420,14 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                                 CountPill(mergedStore.size)
                             }
                         }
-                        if (s.storeSearchError.isNotBlank()) {
+                        if (direct != null) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(direct, color = c.text, style = MaterialTheme.typography.titleMedium)
+                            DialogBody("Нет данных в поиске. Попробуйте скачать напрямую.")
+                            Spacer(Modifier.height(8.dp))
+                            PrimaryButton("Скачать IPA", { vm.openStoreAction(direct, direct, true) }, Modifier.fillMaxWidth())
+                            TextAction("Купить для Apple ID", onClick = { vm.openStoreAction(direct, direct, false) })
+                        } else if (s.storeSearchError.isNotBlank()) {
                             StatusLine(s.storeSearchError, error = true)
                         }
                     }
@@ -426,7 +443,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                         )
                     }
                 }
-                if (!s.storeSearching && !s.devSearching && s.storeHits.isEmpty() &&
+                if (direct == null && !s.storeSearching && !s.devSearching && s.storeHits.isEmpty() &&
                     s.devHits.isEmpty() && s.storeSearchError.isBlank()
                 ) {
                     item(key = "store-empty", span = { GridItemSpan(maxLineSpan) }) {
@@ -527,6 +544,7 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                 versionFitBusy = s.versionFitBusy,
                 onInstall = { vm.queueOffer(true) { goInstalls() } },
                 onExport = startExport,
+                onPurchase = { vm.openStoreAction(offer.appStoreId.orEmpty().trim(), offer.appTitle, false) },
                 onBankAlt = vm::openBankAlt,
                 activationCount = offerActivation?.items?.size ?: 0,
                 onActivation = { offerActivation?.let { vm.openActivation(offer.appTitle, it) } },
@@ -534,6 +552,19 @@ fun CatalogScreen(vm: SignumViewModel, goInstalls: () -> Unit, goAccount: () -> 
                 onAccount = goAccount,
                 onClose = vm::closeOffer,
             )
+        }
+    }
+
+    s.storeAction?.let { action ->
+        StoreActionDialog(action, vm::editStoreAction, onAccount = {
+            vm.editStoreAction(null)
+            vm.closeOffer()
+            goAccount()
+        }) {
+            if (action.download && !vm.engine.settings.canExportToDownloads()) {
+                directPending = true
+                folderPicker.launch(null)
+            } else if (vm.submitStoreAction()) goInstalls()
         }
     }
 
@@ -713,7 +744,7 @@ private fun CatalogHeader(
         SearchField(
             s.search,
             onSearch,
-            placeholder = stringResource(R.string.cat_nazvanie_ssylka_app_store),
+            placeholder = "Название, ссылка, App Store ID или Bundle ID",
         )
         if (groups.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
@@ -814,6 +845,77 @@ private fun CountPill(count: Int) {
 }
 
 @Composable
+private fun StoreActionDialog(
+    action: StoreAction,
+    edit: (StoreAction?) -> Unit,
+    onAccount: () -> Unit,
+    submit: () -> Unit,
+) {
+    val back = {
+        if (action.confirming && !action.started) edit(action.copy(confirming = false)) else edit(null)
+    }
+    Dialog(onDismissRequest = back) {
+        DialogSurface(scroll = true) {
+            val choosing = !action.confirming
+            val verb = if (action.download) "Скачать IPA" else "Купить бесплатно"
+            DialogTitle(when {
+                action.running -> "Покупки: ${action.results.size} из ${action.selected.size}"
+                action.started -> "Итоги покупок"
+                choosing -> "Выберите Apple ID"
+                else -> "Подтверждение"
+            })
+            Spacer(Modifier.height(8.dp))
+            DialogBody(listOfNotNull(action.title, action.version ?: action.target).distinct().joinToString(" · "))
+            Spacer(Modifier.height(12.dp))
+            if (action.accounts.isEmpty()) {
+                DialogBody("Войдите в Apple ID через нативный движок.")
+                PrimaryButton("Открыть аккаунт", onAccount, Modifier.fillMaxWidth())
+            } else if (choosing) {
+                action.accounts.forEach { email ->
+                    val checked = email in action.selected
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(
+                            value = checked, role = if (action.download) Role.RadioButton else Role.Checkbox,
+                        ) { include ->
+                            val next = when {
+                                action.download -> setOf(email)
+                                include -> action.selected + email
+                                else -> action.selected - email
+                            }
+                            edit(action.copy(selected = next))
+                        }.minimumInteractiveComponentSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (action.download) RadioButton(checked, null) else Checkbox(checked, null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(email, color = signumColors.text)
+                    }
+                }
+                PrimaryButton("Далее", { edit(action.copy(confirming = true)) }, Modifier.fillMaxWidth(),
+                    enabled = action.selected.isNotEmpty())
+            } else {
+                if (!action.started) DialogBody(if (action.download) "Если нужно, приложение будет куплено бесплатно."
+                    else "Добавить в покупки выбранных Apple ID?")
+                val selected = action.accounts.filter { it in action.selected }
+                selected.forEachIndexed { index, email ->
+                    Spacer(Modifier.height(12.dp))
+                    Text(email, color = signumColors.text)
+                    if (action.started) DialogBody(action.results[email] ?: if (index == action.results.size) "Покупаем…" else "В очереди")
+                }
+                Spacer(Modifier.height(16.dp))
+                if (!action.started) PrimaryButton(verb, submit, Modifier.fillMaxWidth())
+                if (action.running) CircularProgressIndicator(Modifier.size(24.dp), color = signumColors.brandSoft)
+            }
+            if (!action.running) SecondaryButton(when {
+                action.started -> "Готово"
+                choosing -> "Отмена"
+                else -> "Назад"
+            }, back, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
 private fun OfferDialog(
     offer: CatalogInstallOffer,
     versions: List<AppStoreVersion>,
@@ -833,6 +935,7 @@ private fun OfferDialog(
     versionFitBusy: Boolean,
     onInstall: () -> Unit,
     onExport: () -> Unit,
+    onPurchase: () -> Unit,
     onBankAlt: () -> Unit,
     activationCount: Int,
     onActivation: () -> Unit,
@@ -874,17 +977,16 @@ private fun OfferDialog(
         }
         Spacer(Modifier.height(14.dp))
         val store = offer.source == "app_store"
-        Notice(
-            title = if (store) "App Store" else stringResource(R.string.cat_vosstanovlenie_iz_pokupok),
-            text = buildString {
-                append(offer.message)
-                if (!offer.minIos.isNullOrBlank()) {
-                    if (isNotEmpty()) append("\n")
-                    append(stringResource(R.string.cat_minimalnaya_sistema_ios, offer.minIos))
-                }
-            },
-            tone = if (store) NoticeTone.Success else NoticeTone.Warning,
-        )
+        if (offer.inStore && !offer.appStoreId.isNullOrBlank()) {
+            pw.appbank.signum.ui.components.StoreRegions(offer.appStoreId)
+        }
+        if (!store || offer.message.isNotBlank()) {
+            Notice(
+                title = if (store) "App Store" else stringResource(R.string.cat_vosstanovlenie_iz_pokupok),
+                text = offer.message,
+                tone = if (store) NoticeTone.Success else NoticeTone.Warning,
+            )
+        }
         if (offer.deviceCompatible == false) {
             Spacer(Modifier.height(10.dp))
             Notice(
@@ -898,6 +1000,9 @@ private fun OfferDialog(
             )
         }
         StatusLine(error, error = true)
+        if (StoreSearch.isAdamId(offer.appStoreId.orEmpty())) {
+            TextAction("Купить для Apple ID", onClick = onPurchase)
+        }
         Spacer(Modifier.height(14.dp))
         Column(
             Modifier

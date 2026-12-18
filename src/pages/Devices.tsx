@@ -1,8 +1,9 @@
-import { BatteryCharging, Cable, CheckCircle2, Download, HardDrive, List, LoaderCircle, RefreshCw, Search, ShieldCheck, Smartphone, Wifi, X } from "lucide-react";
+import { BatteryCharging, Cable, CheckCircle2, Download, HardDrive, List, LoaderCircle, RefreshCw, Save, Search, ShieldCheck, Smartphone, Wifi, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { deviceModel, deviceDisplayName, deviceSubtitle } from "../lib/deviceNames";
-import AppDataBackups from "../components/AppDataBackups";
+import AppDataBackups, { type BackupActions } from "../components/AppDataBackups";
+import DevicePreview from '../components/DevicePreview';
 import AppTransfer from "../components/AppTransfer";
 import DeviceWifiPanel from "../components/DeviceWifiPanel";
 import PageHeader from "../components/PageHeader";
@@ -38,7 +39,6 @@ export default function Devices() {
     }, { replace: true });
   }, [setSearchParams]);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
-  const [selectedUdid, setSelectedUdid] = useState<string | null>(null);
   const [device, setDevice] = useState<DeviceInfo | null>(null);
   const [apps, setApps] = useState<InstalledApp[]>([]);
   const [loading, setLoading] = useState(true);
@@ -51,8 +51,29 @@ export default function Devices() {
   // Номер запроса списка приложений: ответ для iPhone, который уже сменили
   // или обновили, не должен попасть на экран.
   const appsRequest = useRef(0);
+  const devicesRequest = useRef(0);
+  const backups = useRef<BackupActions>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const [appsError, setAppsError] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const locked = loading || changing || backupBusy || !!restoreBusy;
+  const udid = device && !device.udid.startsWith("demo") ? device.udid : null;
+
+  const resetApps = useCallback(() => {
+    appsRequest.current++;
+    setApps([]);
+    setAppsLoaded(false);
+    setAppsLoading(false);
+    setAppsError("");
+    setAppSearch("");
+    setShowOffloadedOnly(false);
+    setExpanded(false);
+  }, []);
 
   const refreshDevices = useCallback(async (showLoading = true) => {
+    const request = ++devicesRequest.current;
+    setChanging(true);
     if (showLoading) setLoading(true);
     setMessage("");
     try {
@@ -60,72 +81,71 @@ export default function Devices() {
         command<DeviceInfo[]>("list_connected_devices"),
         command<{ selected_device_udid?: string }>("get_settings"),
       ]);
-      appsRequest.current += 1;
-      setApps([]);
-      setAppsLoaded(false);
-      setAppsLoading(false);
-      setDevices(list);
+      if (request !== devicesRequest.current) return;
       const savedUdid = settings.selected_device_udid?.trim();
       const selected = (savedUdid ? list.find(item => item.udid === savedUdid) : undefined) ?? list[0] ?? null;
-      setSelectedUdid(selected?.udid ?? null);
-      setDevice(selected);
       if (selected && selected.udid !== savedUdid) {
-        void command("select_device", { input: { udid: selected.udid } }).catch(() => undefined);
+        await command("select_device", { input: { udid: selected.udid } });
       }
+      if (request !== devicesRequest.current) return;
+      resetApps();
+      setDevices(list);
+      setDevice(selected);
     } catch (e) {
+      if (request !== devicesRequest.current) return;
+      resetApps();
       setDevices([]);
       setDevice(null);
       setMessage(errorMessage(e));
     } finally {
-      setLoading(false);
+      if (request === devicesRequest.current) {
+        setLoading(false);
+        setChanging(false);
+      }
     }
-  }, []);
+  }, [resetApps]);
 
   const selectDevice = useCallback(async (udid: string) => {
+    const request = ++devicesRequest.current;
+    setChanging(true);
     setMessage("");
     try {
       const picked = await command<DeviceInfo>("select_device", { input: { udid } });
-      setSelectedUdid(picked.udid);
+      if (request !== devicesRequest.current) return;
       setDevice(picked);
-      appsRequest.current += 1;
-      setApps([]);
-      setAppsLoaded(false);
-      setAppsLoading(false);
-      setMessage(`Выбрано: ${deviceModel(picked)}`);
+      resetApps();
     } catch (e) {
-      setMessage(errorMessage(e));
+      if (request === devicesRequest.current) setMessage(errorMessage(e));
+    } finally {
+      if (request === devicesRequest.current) setChanging(false);
     }
-  }, []);
+  }, [resetApps]);
 
   const loadApps = useCallback(async () => {
+    if (!device || changing || appsLoading) return;
     const request = ++appsRequest.current;
     setAppsLoading(true);
-    setMessage("");
+    setAppsError("");
     try {
-      const list = await command<InstalledApp[]>("list_installed_apps");
+      const list = await command<InstalledApp[]>("list_installed_apps", { udid: device.udid });
       if (request !== appsRequest.current) return;
-      setApps(list);
+      setApps(list.sort((a, b) => (a.name || a.bundle_id).localeCompare(b.name || b.bundle_id, "ru")));
       setAppsLoaded(true);
     } catch (e) {
       if (request !== appsRequest.current) return;
       setApps([]);
-      setMessage(errorMessage(e));
+      setAppsLoaded(false);
+      setAppsError(errorMessage(e));
     } finally {
       if (request === appsRequest.current) setAppsLoading(false);
     }
-  }, []);
-
-  const refresh = useCallback(async () => {
-    setApps([]);
-    setAppsLoaded(false);
-    await refreshDevices();
-  }, [refreshDevices]);
+  }, [device, changing, appsLoading]);
 
   const visibleApps = apps.filter(app => {
     const query = appSearch.trim().toLowerCase();
     if (showOffloadedOnly && !app.is_placeholder) return false;
     return !query || `${app.name ?? ""} ${app.bundle_id} ${app.version ?? ""} ${app.app_store_id ?? ""}`.toLowerCase().includes(query);
-  }).sort((a, b) => (a.name ?? a.bundle_id).localeCompare(b.name ?? b.bundle_id, "ru"));
+  });
 
   const offloadedApps = useMemo(() => apps.filter(app => app.is_placeholder), [apps]);
 
@@ -153,13 +173,15 @@ export default function Devices() {
   useEffect(() => { void refreshDevices(); }, [refreshDevices]);
 
   async function trust() {
+    setChanging(true);
     setMessage(
       "Разблокируйте iPhone. Если появится запрос — нажмите «Доверять» и введите код-пароль. Ждём подтверждение…",
     );
     try {
       setMessage(await command<string>("trust_device"));
-      await refresh();
+      await refreshDevices();
     } catch (e) {
+      setChanging(false);
       setMessage(errorMessage(e));
     }
   }
@@ -168,8 +190,8 @@ export default function Devices() {
     <div className="mx-auto max-w-6xl p-7 lg:p-9">
       <PageHeader
         title="Устройства"
-        subtitle="Выберите iPhone, если подключено несколько"
-        actions={<button className="btn-secondary" onClick={() => void refresh()}><RefreshCw size={15} />Обновить</button>}
+        subtitle={devices.length > 1 ? "Выберите iPhone для работы с приложениями" : "Приложения и резервные копии"}
+        actions={<button className="btn-secondary" disabled={locked} onClick={() => void refreshDevices()}><RefreshCw size={15} />Обновить</button>}
       />
 
       {loading ? (
@@ -188,14 +210,11 @@ export default function Devices() {
             {message || "Подключите устройство разблокированным кабелем USB."}
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-2">
-            <button className="btn-primary" onClick={() => void refresh()}><RefreshCw size={16} />Проверить снова</button>
-            <button className="btn-secondary" onClick={() => void trust()}><ShieldCheck size={16} />Доверять устройству</button>
+            <button className="btn-primary" disabled={locked} onClick={() => void refreshDevices()}><RefreshCw size={16} />Проверить снова</button>
+            <button className="btn-secondary" disabled={locked} onClick={() => void trust()}><ShieldCheck size={16} />Доверять устройству</button>
           </div>
         </div>
       ) : null}
-      {!loading && devices.length === 0 && (
-        <AppDataBackups importPath={importPath} onImportPathHandled={clearImportPath} />
-      )}
       {loading || devices.length === 0 ? null : (
         <>
           {devices.length > 1 && (
@@ -207,9 +226,10 @@ export default function Devices() {
                     key={item.udid}
                     type="button"
                     onClick={() => void selectDevice(item.udid)}
-                    aria-pressed={selectedUdid === item.udid}
+                    disabled={locked || device?.udid === item.udid}
+                    aria-pressed={device?.udid === item.udid}
                     className={`flex items-center gap-3 rounded-xl border p-4 text-left transition ${
-                      selectedUdid === item.udid
+                      device?.udid === item.udid
                         ? "border-emerald-400/25 bg-emerald-400/[0.05]"
                         : "border-white/[0.06] bg-black/10 hover:border-white/[0.12]"
                     }`}
@@ -231,11 +251,10 @@ export default function Devices() {
           )}
 
           {device && (
-            <section className="panel relative mt-5 overflow-hidden p-6">
-              <div className="absolute -right-12 -top-24 h-64 w-64 rounded-full bg-brand-500/10 blur-3xl" />
-              <div className="relative flex flex-wrap items-center gap-6">
-                <div className="grid h-24 w-20 place-items-center rounded-[24px] border border-white/10 bg-gradient-to-b from-slate-700/60 to-slate-900 shadow-icon">
-                  <Smartphone size={42} className="text-brand-300" />
+            <section className="panel mt-5 p-4">
+              <div className="flex flex-wrap items-center gap-6">
+                <div className="h-[168px] w-[85px] shrink-0">
+                  <DevicePreview key={device.udid} device={device} />
                 </div>
                 <div className="min-w-56 flex-1">
                   <div className="flex items-center gap-2">
@@ -254,42 +273,46 @@ export default function Devices() {
                     />
                   </div>
                 </div>
-                <button className="btn-secondary" onClick={() => void trust()}><ShieldCheck size={16} />Переподключить доверие</button>
               </div>
             </section>
           )}
 
-          {device && !device.udid.startsWith("demo") && <DeviceWifiPanel udid={device.udid} />}
-
           {message && <p className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-xs text-slate-400">{message}</p>}
 
-          <AppTransfer devices={devices} onRefresh={() => refreshDevices(false)} />
-
-          <AppDataBackups
-            udid={device && !device.udid.startsWith("demo") ? device.udid : null}
-            apps={apps}
-            importPath={importPath}
-            onImportPathHandled={clearImportPath}
-          />
-
-          <section className="mt-8">
+        </>
+      )}
+      <AppDataBackups
+        ref={backups}
+        udid={changing || restoreBusy ? null : udid}
+        deviceName={device ? deviceDisplayName(device, devices) : undefined}
+        apps={apps}
+        appsLoading={appsLoading}
+        appsError={appsError}
+        loadApps={loadApps}
+        onBusy={setBackupBusy}
+        importPath={importPath}
+        onImportPathHandled={clearImportPath}
+      />
+      {!loading && device && (
+        <>
+          <section className="mt-6 border-t border-white/10 pt-4">
             <div className="mb-4 flex items-center justify-between gap-3">
               <h2 className="font-bold">Установленные приложения</h2>
-              {appsLoaded && <div className="flex items-center gap-3 text-xs text-slate-500">
-                {offloadedApps.length > 0 && <button type="button" className="text-amber-200 hover:text-amber-100" onClick={() => void restore(offloadedApps)} disabled={!!restoreBusy}>
+              {expanded && appsLoaded && <div className="flex items-center gap-3 text-xs text-slate-500">
+                {offloadedApps.length > 0 && <button type="button" className="text-amber-200 hover:text-amber-100" onClick={() => void restore(offloadedApps)} disabled={locked}>
                   {restoreBusy === "all" ? "Добавляем…" : `Восстановить сгруженные · ${offloadedApps.length}`}
                 </button>}
                 <span>{apps.length} найдено</span>
               </div>}
+              <button className="btn-secondary px-3 py-2 text-xs" disabled={locked} aria-expanded={expanded} onClick={() => {
+                if (!expanded && !appsLoaded) void loadApps();
+                setExpanded(!expanded);
+              }}>
+                <List size={15} />{expanded ? "Свернуть" : `Показать${appsLoaded ? ` · ${apps.length}` : " приложения"}`}
+              </button>
             </div>
-            {!appsLoaded ? (
-              <div className="panel flex min-h-40 flex-col items-center justify-center gap-4 p-8 text-center">
-                <p className="max-w-md text-sm text-slate-500">Список приложений не загружается автоматически — это ускоряет открытие страницы.</p>
-                <button className="btn-primary" disabled={appsLoading} onClick={() => void loadApps()}>
-                  {appsLoading ? <LoaderCircle size={16} className="animate-spin" /> : <List size={16} />}
-                  {appsLoading ? "Загрузка…" : "Показать приложения"}
-                </button>
-              </div>
+            {!expanded ? null : appsError ? (
+              <div role="alert" className="text-sm text-rose-200">{appsError} <button className="btn-secondary" onClick={() => void loadApps()}>Повторить</button></div>
             ) : appsLoading ? (
               <div className="panel flex min-h-40 flex-col items-center justify-center gap-3">
                 <LoaderCircle className="animate-spin text-brand-400" />
@@ -307,9 +330,9 @@ export default function Devices() {
                     Сгруженные
                   </button>
                 </div>
-                <div className="grid gap-3 md:grid-cols-2">
+                <div className="panel max-h-96 divide-y divide-white/10 overflow-y-auto">
                 {visibleApps.map(app => (
-                    <div key={app.bundle_id} className="panel flex items-center justify-between gap-3 p-4">
+                    <div key={app.bundle_id} className="flex items-center justify-between gap-3 px-4 py-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 text-sm font-semibold">
                           <span className="truncate">{app.name ?? app.bundle_id}</span>
@@ -319,7 +342,8 @@ export default function Devices() {
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         <span className="rounded-lg bg-white/5 px-2.5 py-1 text-xs text-slate-400">{app.version ?? "—"}</span>
-                        {app.is_placeholder && <button type="button" className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={!!restoreBusy} onClick={() => void restore([app])}>
+                        {udid && !app.is_placeholder && <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={locked} onClick={() => backups.current?.save(app)}><Save size={14} />Сохранить данные</button>}
+                        {app.is_placeholder && <button type="button" className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={locked} onClick={() => void restore([app])}>
                           {restoreBusy === app.bundle_id ? <LoaderCircle size={13} className="animate-spin" /> : <Download size={13} />} Восстановить
                         </button>}
                       </div>
@@ -341,6 +365,15 @@ export default function Devices() {
               </>
             )}
           </section>
+          <details className="border-t border-white/10 py-4">
+            <summary className="cursor-pointer text-sm font-semibold">Подключение и доверие{udid ? " · Wi‑Fi" : ""}</summary>
+            {udid && <fieldset disabled={locked}><DeviceWifiPanel key={udid} udid={udid} /></fieldset>}
+            <button className="btn-secondary mt-3" disabled={locked} onClick={() => void trust()}><ShieldCheck size={16} />Переподключить доверие</button>
+          </details>
+          <details className="border-t border-white/10 py-4">
+            <summary className="cursor-pointer text-sm font-semibold">Перенести приложения на новый iPhone</summary>
+            <fieldset disabled={locked}><AppTransfer devices={devices} onRefresh={() => refreshDevices(false)} /></fieldset>
+          </details>
         </>
       )}
     </div>
@@ -349,9 +382,9 @@ export default function Devices() {
 
 function Metric({ icon, label, value }: { icon: React.ReactElement; label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-white/[0.055] bg-black/15 p-3">
+    <div className="min-w-0">
       <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-        <span className="text-slate-500">{icon}</span>
+        <span className="text-brand-300 [&>svg]:size-4">{icon}</span>
         {label}
       </div>
       <div className="mt-1 text-sm font-semibold text-slate-200">{value}</div>

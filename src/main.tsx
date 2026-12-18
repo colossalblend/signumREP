@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { revealWindow } from "./lib/startup";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
@@ -54,6 +55,7 @@ async function boot() {
   } catch {
     uninstall = false;
   }
+  if (uninstall) revealWindow(true);
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>{uninstall ? <UninstallApp /> : <App />}</React.StrictMode>,
   );

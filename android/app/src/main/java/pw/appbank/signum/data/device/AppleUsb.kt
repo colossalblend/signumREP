@@ -81,15 +81,15 @@ object AppleUsb {
             ?: hint
     }
 
-    fun claim(context: Context, device: UsbDevice): ClaimedAppleUsb {
+    fun claim(context: Context, device: UsbDevice, preview: Boolean = false): ClaimedAppleUsb {
         val usb = manager(context)
         if (!hasPermission(context, device)) {
             error("Нет разрешения USB. Подтвердите доступ к iPhone.")
         }
         dump(device)
         var last: String? = null
-        repeat(5) { attempt ->
-            val live = resolve(context, device)
+        repeat(if (preview) 1 else 5) { attempt ->
+            val live = if (preview) device else resolve(context, device)
             if (!hasPermission(context, live)) {
                 error("Нет разрешения USB. Подтвердите доступ к iPhone.")
             }
@@ -97,7 +97,7 @@ object AppleUsb {
             if (connection == null) {
                 last = "openDevice вернул null"
                 android.util.Log.w("SignumUsb", "try=${attempt + 1} $last")
-                Thread.sleep(180L * (attempt + 1))
+                if (!preview) Thread.sleep(180L * (attempt + 1))
                 return@repeat
             }
             val cfg = pickConfiguration(live)
@@ -115,10 +115,10 @@ object AppleUsb {
             if (mux == null) {
                 connection.close()
                 last = "нет usbmux 255/254/2 в выбранном конфиге"
-                Thread.sleep(220L * (attempt + 1))
+                if (!preview) Thread.sleep(220L * (attempt + 1))
                 return@repeat
             }
-            val claimed = connection.claimInterface(mux, true)
+            val claimed = connection.claimInterface(mux, !preview)
             android.util.Log.i(
                 "SignumUsb",
                 "claim mux iface=${mux.id} class=${mux.interfaceClass}/${mux.interfaceSubclass}/${mux.interfaceProtocol} ok=$claimed",
@@ -126,7 +126,7 @@ object AppleUsb {
             if (!claimed) {
                 connection.close()
                 last = "claimInterface usbmux отказал"
-                Thread.sleep(220L * (attempt + 1))
+                if (!preview) Thread.sleep(220L * (attempt + 1))
                 return@repeat
             }
             runCatching { connection.setInterface(mux) }
@@ -136,7 +136,7 @@ object AppleUsb {
                 last = "usbmux без bulk IN/OUT"
                 return@repeat
             }
-            val held = holdSiblings(connection, live, mux)
+            val held = if (preview) emptyList() else holdSiblings(connection, live, mux)
             return ClaimedAppleUsb(live, connection, mux, eps.first, eps.second, held)
         }
         error(

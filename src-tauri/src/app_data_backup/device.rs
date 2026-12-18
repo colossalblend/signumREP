@@ -98,6 +98,35 @@ pub async fn connect(udid: Option<&str>) -> Result<Device, String> {
     })
 }
 
+fn preview_png(bytes: &[u8]) -> bool {
+    bytes.len() <= 16 * 1024 * 1024 && bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+}
+
+pub async fn preview(udid: &str) -> Option<(&'static str, Vec<u8>)> {
+    use idevice::{screenshotr::ScreenshotService, springboardservices::SpringBoardServicesClient};
+    use tokio::time::timeout;
+
+    let dev = connect(Some(udid)).await.ok()?;
+    let capture = async {
+        let mut service = ScreenshotService::connect(&dev.provider).await?;
+        service.take_screenshot().await
+    };
+    if let Ok(Ok(bytes)) = timeout(Duration::from_millis(1500), capture).await {
+        if preview_png(&bytes) {
+            return Some(("screenshot", bytes));
+        }
+    }
+
+    let mut board = SpringBoardServicesClient::connect(&dev.provider).await.ok()?;
+    if let Ok(bytes) = board.get_home_screen_wallpaper_preview_pngdata().await {
+        if preview_png(&bytes) {
+            return Some(("home", bytes));
+        }
+    }
+    let bytes = board.get_lock_screen_wallpaper_preview_pngdata().await.ok()?;
+    preview_png(&bytes).then_some(("lock", bytes))
+}
+
 async fn lockdown(dev: &Device) -> Result<LockdownClient, String> {
     let mut client = LockdownClient::connect(&dev.provider).await.map_err(device_error)?;
     client.start_session(&dev.pairing).await.map_err(device_error)?;
@@ -359,6 +388,14 @@ pub async fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_rejects_non_png_responses() {
+        assert!(!preview_png(&[]));
+        assert!(!preview_png(b"II*\0"));
+        assert!(!preview_png(b"\x89PNG\r\n\x1a\n"));
+        assert!(preview_png(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"));
+    }
 
     #[test]
     fn final_status_mapping() {

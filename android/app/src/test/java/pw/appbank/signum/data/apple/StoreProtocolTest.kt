@@ -139,6 +139,9 @@ class StoreProtocolTest {
     fun storefrontCountry() {
         assertEquals("RU", StoreProtocol.countryCodeFromStorefront("143469-16,32"))
         assertEquals("US", StoreProtocol.countryCodeFromStorefront("143441"))
+        assertEquals("KG", StoreProtocol.countryCodeFromStorefront("143586-1,8"))
+        assertEquals("TJ", StoreProtocol.countryCodeFromStorefront("143603"))
+        assertEquals("XK", StoreProtocol.countryCodeFromStorefront("143624,32"))
         assertNull(StoreProtocol.countryCodeFromStorefront("1"))
         assertNull(StoreProtocol.countryCodeFromStorefront(null))
     }

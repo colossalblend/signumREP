@@ -14,6 +14,8 @@ import pw.appbank.signum.data.api.Errors
 import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.data.models.API_BASES
 import pw.appbank.signum.data.api.SignumApi
+import pw.appbank.signum.data.api.SignumApiException
+import pw.appbank.signum.data.catalog.CatalogCache
 import pw.appbank.signum.data.apple.AnisetteClient
 import pw.appbank.signum.data.apple.AppStoreClient
 import pw.appbank.signum.data.apple.AppleAccount
@@ -124,7 +126,23 @@ class SignumEngine(context: Context) {
         )
     }
 
-    suspend fun fetchCatalog(): CatalogFeed = withContext(Dispatchers.IO) { api.fetchCatalogFeed() }
+    private val catalogCache = CatalogCache(File(app.cacheDir, "catalog-v1.json"))
+
+    data class CatalogResult(val feed: CatalogFeed, val offline: Boolean)
+
+    suspend fun fetchCatalog(): CatalogResult = withContext(Dispatchers.IO) {
+        val feed = try {
+            api.fetchCatalogFeed()
+        } catch (e: SignumApiException) {
+            return@withContext CatalogResult(catalogCache.fallback(e) ?: throw e, offline = true)
+        }
+        try {
+            catalogCache.save(feed)
+        } catch (e: java.io.IOException) {
+            DiagLog.note("catalog", "cache write failed: ${e.javaClass.simpleName}")
+        }
+        CatalogResult(feed, offline = false)
+    }
 
     suspend fun fetchOta(): OtaUpdateInfo = withContext(Dispatchers.IO) { api.checkOta() }
 
@@ -721,29 +739,33 @@ class SignumEngine(context: Context) {
         progress: (Float, String, String) -> Unit,
     ) {
         val adam = work.adamId?.trim().orEmpty()
-        if (adam.isEmpty()) error(str(R.string.eng_ne_udalos_opredelit_prilozhenie))
-        if (settings.activeEmail() == null) error(str(R.string.eng_snachala_voydite_v_apple_2))
+        val owner = work.directOwner ?: activeEmailOrFail()
+        val target = if (work.directOwner != null && adam.isEmpty()) work.bundleId.orEmpty() else adam
+        if (target.isEmpty()) error(str(R.string.eng_ne_udalos_opredelit_prilozhenie))
         if (!work.install && !settings.canExportToDownloads()) {
             error(str(R.string.eng_vyberite_dostupnuyu_papku_skachivaniya))
         }
         val dest = CatalogDownloadFiles.output(settings.cacheDir(), work.jobId)
-        viaEngine(
+        val downloadNative = {
+            progress(5f, "auth", str(R.string.eng_nativnyy_dvizhok_ipatool))
+            native.download(
+                owner, target, dest, work.externalVersionId,
+                checkCancelled = { jobs.throwIfCancelled(work.jobId) },
+                verifyOwner = work.directOwner != null,
+            ) { pct, msg -> progress(pct, "download", msg) }
+            dest
+        }
+        if (work.directOwner != null) {
+            downloadNative()
+        } else viaEngine(
             "download",
-            {
-                progress(5f, "auth", str(R.string.eng_nativnyy_dvizhok_ipatool))
-                native.download(
-                    activeEmailOrFail(), adam, dest, work.externalVersionId,
-                    // Отмену проверяем и между строками вывода: пока движок молчит
-                    // (покупка, запрос ссылки), прогресса нет, и без этого процесс
-                    // жил бы до первой строки PROGRESS.
-                    checkCancelled = { jobs.throwIfCancelled(work.jobId) },
-                ) { pct, msg ->
-                    progress(pct, "download", msg)
-                }
-            },
+            downloadNative,
             // Отменённую задачу не докачиваем на Kotlin, даже если процесс
             // движка успел завершиться ошибкой.
-            { jobs.throwIfCancelled(work.jobId) },
+            {
+                jobs.throwIfCancelled(work.jobId)
+                check(settings.activeEmail() == owner) { str(R.string.eng_apple_id_izmenilsya_povtorite) }
+            },
         ) {
             // Частичный файл движка Kotlin-загрузке не нужен (у неё свой формат докачки).
             native.dropPartials(dest)

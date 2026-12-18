@@ -163,11 +163,11 @@ pub async fn enqueue_app_transfer(app: AppHandle, input: EnqueueTransferInput) -
                 if installed.contains_key(&offer.bundle_id) { return Err("Уже установлено на выбранном iPhone.".into()); }
                 if offer.source != "restore" { return Err("Нет подтверждённой версии в покупках Apple ID.".into()); }
                 if offer.device_compatible == Some(false) { return Err("Версия не подходит для iOS выбранного iPhone.".into()); }
-                CatalogInstallInput { title: offer.title, bundle_id: offer.bundle_id, app_store_id: offer.app_store_id, min_ios: offer.min_ios,
+                CatalogInstallInput { export_account: None, direct_identifier: false, title: offer.title, bundle_id: offer.bundle_id, app_store_id: offer.app_store_id, min_ios: offer.min_ios,
                     version: Some(offer.version), in_store: offer.in_store, already_owned: true, external_version_id: None, temporary_us_region: false, temporary_region: None }
             } else {
                 let found = store_metadata(&item).await;
-                let mut payload = CatalogInstallInput { title: item.name.clone(), bundle_id: item.bundle_id.clone().unwrap_or_default(), app_store_id: item.app_store_id.clone(),
+                let mut payload = CatalogInstallInput { export_account: None, direct_identifier: false, title: item.name.clone(), bundle_id: item.bundle_id.clone().unwrap_or_default(), app_store_id: item.app_store_id.clone(),
                     min_ios: found.as_ref().and_then(|value| value.get("minimumOsVersion").and_then(JsonValue::as_str)).map(str::to_string),
                     version: None, in_store: false, already_owned: false, external_version_id: None, temporary_us_region: false, temporary_region: None };
                 if let Some(found) = found {

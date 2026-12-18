@@ -67,8 +67,16 @@ bot/.env
 bot/data/
 
 # Local builds, downloaded tools, and signing credentials
+/apple-tools/*/support/
+/apple-tools/*/v2/
+/apple-tools/*/v4/
+/apple-tools/*/v5/
+/linux_x64/ipatool-v5
+/linux_x64/idevice*
+/linux_x64/lib/
 src-setup/target/
 android/.gradle/
+android/.kotlin/
 android/**/build/
 android/local.properties
 android/keystore.properties

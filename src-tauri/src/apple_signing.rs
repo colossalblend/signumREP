@@ -2096,7 +2096,9 @@ fn pack_app_dir_to_ipa(app_dir: &Path, output_ipa: &Path) -> Result<(), String> 
 /// бит запуска. На Windows прав у файлов нет вовсе, поэтому Mach-O узнаём по
 /// сигнатуре в начале файла.
 fn zip_options_for(path: &Path, data: &[u8], base: SimpleFileOptions) -> SimpleFileOptions {
-    base.unix_permissions(if is_executable_file(path, data) { 0o755 } else { 0o644 })
+    // zip 9 defaults to DOS attributes on Windows, discarding the execute bits.
+    base.system(zip::System::Unix)
+        .unix_permissions(if is_executable_file(path, data) { 0o755 } else { 0o644 })
 }
 
 fn is_executable_file(path: &Path, data: &[u8]) -> bool {
@@ -2188,7 +2190,9 @@ pub fn repack_ipa(path: &Path) -> Result<(), String> {
             }
             let mut buf = Vec::with_capacity(entry.size() as usize);
             entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-            zout.start_file(name, opts).map_err(|e| e.to_string())?;
+            let executable = entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0) || is_macho(&buf);
+            let options = opts.system(zip::System::Unix).unix_permissions(if executable { 0o755 } else { 0o644 });
+            zout.start_file(name, options).map_err(|e| e.to_string())?;
             zout.write_all(&buf).map_err(|e| e.to_string())?;
         }
         zout.finish().map_err(|e| e.to_string())?;
@@ -2217,6 +2221,7 @@ mod repack_tests {
         for (name, body) in [
             ("META-INF/com.apple.ZipMetadata.plist", &b"stale map"[..]),
             ("Payload/Demo.app/Info.plist", &b"info"[..]),
+            ("Payload/Demo.app/Demo", &b"\xcf\xfa\xed\xfe\x00\x00"[..]),
             ("Payload/Demo.app/SC_Info/Demo.sinf", &b"sinf"[..]),
             ("iTunesMetadata.plist", &b"meta"[..]),
         ] {
@@ -2233,6 +2238,8 @@ mod repack_tests {
         assert!(!names.iter().any(|n| n.starts_with("META-INF")));
 
         assert!(names.iter().any(|n| n.ends_with(".sinf")));
+        assert_eq!(out.by_name("Payload/Demo.app/Demo").unwrap().unix_mode().unwrap() & 0o777, 0o755);
+        assert_eq!(out.by_name("Payload/Demo.app/Info.plist").unwrap().unix_mode().unwrap() & 0o777, 0o644);
         assert!(!dir.join("demo.repack").exists());
 
         let _ = fs::remove_file(&path);

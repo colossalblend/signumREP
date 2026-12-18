@@ -17,7 +17,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  engine:
+    uses: ./.github/workflows/build-ipatool-cpp.yml
+    with:
+      platform: windows
   windows:
+    needs: engine
     name: Windows installer (x64)
     runs-on: windows-latest
     env:
@@ -59,6 +64,11 @@ jobs:
             fi
           done
 
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: ipatool-cpp-signum-*
+          path: engine-dist
+
       - name: Fetch Windows tools
         shell: bash
         env:
@@ -66,6 +76,8 @@ jobs:
         run: |
           gh release download tools-b42 -R "$GITHUB_REPOSITORY" -p signum-tools-windows-b42.zip -D "$RUNNER_TEMP"
           unzip -o -q "$RUNNER_TEMP/signum-tools-windows-b42.zip"
+          git restore -- apple-tools/SOURCE.json apple-tools/windows-x64/SOURCE.json
+          python scripts/install-device-tools.py engine-dist windows-x64
           test -f apple-tools/windows-x64/v5/ipatool.exe
 
       - name: Install npm dependencies
@@ -83,6 +95,7 @@ jobs:
           test -s installers/Signum_1.2.4_Setup.exe
           python - <<'PY'
           import zipfile
+          from pathlib import Path
           z = zipfile.ZipFile('installer/payload/SignumPayload.zip')
           names = set(z.namelist())
           assert any(n.endswith('/signum.exe') or n == 'signum.exe' for n in names)
@@ -90,7 +103,8 @@ jobs:
           # pack_payload.py пишет пути без ведущего «/» (resources/apple-tools/…),
           # поэтому проверяем и точное имя, и вложенный путь.
           ipa = 'resources/apple-tools/windows-x64/v5/ipatool.exe'
-          assert any(n == ipa or n.endswith('/' + ipa) for n in names), 'нет ' + ipa
+          assert z.read(ipa) == Path('apple-tools/windows-x64/v5/ipatool.exe').read_bytes(), 'wrong bundled engine'
+          assert next(Path('frontend-dist/assets').glob('signum-intro-*.webp')).read_bytes() == Path('assets/startup/signum-intro.webp').read_bytes()
           print('Windows installer payload:', len(names), 'files')
           PY
 

@@ -10,6 +10,15 @@ import pw.appbank.signum.data.models.CatalogApp
 
 class StoreSearchTest {
     @Test
+    fun directIdKeepsBundleCaseAndNormalizesAppleLinks() {
+        assertEquals("com.Example.my-app", StoreSearch.directId(" com.Example.my-app "))
+        assertEquals("389801252", StoreSearch.directId("https://apps.apple.com/ru/app/x/id389801252"))
+        assertEquals("389801252", StoreSearch.directId("id389801252"))
+        listOf("", "текст", "com..example", "https://example.org", "123", "0.1", "com." + "a".repeat(256)).forEach {
+            assertNull(StoreSearch.directId(it))
+        }
+    }
+    @Test
     fun queryNormalization() {
         assertEquals("389801252", StoreSearch.normalizeQuery("https://apps.apple.com/ru/app/x/id389801252"))
         assertEquals("389801252", StoreSearch.normalizeQuery("389 801 252"))

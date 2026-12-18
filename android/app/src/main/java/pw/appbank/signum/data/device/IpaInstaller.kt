@@ -6,6 +6,19 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+private const val DEVICE_FULL = "На iPhone недостаточно места. Освободите место в «Настройки» → «Основные» → «Хранилище iPhone» и повторите установку."
+
+internal fun installFailure(code: String, description: String): String {
+    val detail = "$code $description".lowercase()
+    return when {
+        "no space left on device" in detail || "nsposixerrordomain code=28" in detail ||
+            "нехватки места" in detail || "notenoughspace" in detail -> DEVICE_FULL
+        "packageextractionfailed" in detail -> "iPhone не смог распаковать приложение. Скачайте файл заново."
+        "password protected" in detail || "devicelocked" in detail -> "Разблокируйте iPhone и повторите установку."
+        else -> "iPhone отклонил установку: $code"
+    }
+}
+
 class AfcClient(private val stream: UsbMux.MuxStream) {
     private var packet = 0L
 
@@ -113,7 +126,9 @@ class AfcClient(private val stream: UsbMux.MuxStream) {
         val bodyLen = (entireLen - thisLen).toInt().coerceAtLeast(0)
         val extra = if (headerRest > 0) stream.readExact(headerRest, 30_000) else ByteArray(0)
         val body = if (bodyLen > 0) stream.readExact(bodyLen, 30_000) else ByteArray(0)
-        return op to (extra + body)
+        val data = extra + body
+        if (op == AFC_OP_STATUS && statusCode(data) == AFC_E_NO_SPACE_LEFT) error(DEVICE_FULL)
+        return op to data
     }
 
     private fun statusCode(data: ByteArray): Long =
@@ -132,6 +147,7 @@ class AfcClient(private val stream: UsbMux.MuxStream) {
         const val AFC_OP_FILE_CLOSE = 20L
         const val AFC_FOPEN_WR = 4L
         const val AFC_E_OBJECT_EXISTS = 16L
+        const val AFC_E_NO_SPACE_LEFT = 18L
         const val AFC_WRITE_CHUNK_SAVED = 8 * 1024
         const val AFC_WRITE_CHUNK = 256 * 1024
     }
@@ -169,8 +185,7 @@ class IpaInstaller(
             val afcPort = lock.startService("com.apple.afc")
             pw.appbank.signum.data.api.DebugDump.pair("afc port=$afcPort ipa=${ipa.length()} copied=$copied")
             val afc = AfcClient(mux.connect(afcPort))
-            runCatching { afc.makeDir("/PublicStaging") }
-                .onFailure { pw.appbank.signum.data.api.DebugDump.pair("afc mkdir ${it.message}") }
+            afc.makeDir("/PublicStaging")
             if (copied) {
                 onProgress(90f, "Файл уже на iPhone, ставим…")
                 pw.appbank.signum.data.api.DebugDump.pair("afc skip re-upload $remote")
@@ -216,7 +231,7 @@ class IpaInstaller(
                 val status = dict.str("Status")
                 val err = dict.str("Error")
                 val pct = dict.objectForKey("PercentComplete")?.toString()?.toFloatOrNull()
-                if (err != null) error("iPhone отклонил установку: $err")
+                if (err != null) error(installFailure(err, dict.str("ErrorDescription").orEmpty()))
                 if (status != null) lastStatus = translateInstallStatus(status)
                 if (pct != null) onProgress(92f + pct * 0.08f, "$lastStatus ${pct.toInt()}%")
                 else onProgress(92f, lastStatus)

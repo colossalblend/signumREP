@@ -24,6 +24,7 @@ mod settings_transfer;
 mod transfer_crypto;
 mod signing_profile;
 mod store_search;
+mod store_regions;
 mod appleseum;
 mod system_proxy;
 mod uninstall;
@@ -717,6 +718,11 @@ struct LoginAppleResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CatalogInstallInput {
+    /// Explicit ID entered by the user; no public lookup or storefront switch.
+    #[serde(default)]
+    direct_identifier: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    export_account: Option<String>,
     title: String,
     bundle_id: String,
     app_store_id: Option<String>,
@@ -3091,7 +3097,7 @@ pub(crate) fn ipatool_session_diag() -> String {
             let keyring_account = dir.join("keyring").join("account");
             let cookies = dir.join("cookies");
             format!(
-                "home={} shared={:?} account_exists={} account_len={} keyring_account_exists={} keyring_account_len={} cookies_exists={} cookies_len={} USERPROFILE={:?} HOMEDRIVE={:?} HOMEPATH={:?} HOME={:?}",
+                "home={} shared={:?} account_exists={} account_len={} keyring_account_exists={} keyring_account_len={} cookies_exists={} cookies_len={}",
                 dir.display(),
                 engine_home::shared_data_dir(),
                 account.is_file(),
@@ -3100,19 +3106,9 @@ pub(crate) fn ipatool_session_diag() -> String {
                 fs::metadata(&keyring_account).map(|m| m.len()).unwrap_or(0),
                 cookies.is_file(),
                 fs::metadata(&cookies).map(|m| m.len()).unwrap_or(0),
-                std::env::var_os("USERPROFILE"),
-                std::env::var_os("HOMEDRIVE"),
-                std::env::var_os("HOMEPATH"),
-                std::env::var_os("HOME"),
             )
         }
-        None => format!(
-            "home=<none> USERPROFILE={:?} HOMEDRIVE={:?} HOMEPATH={:?} HOME={:?}",
-            std::env::var_os("USERPROFILE"),
-            std::env::var_os("HOMEDRIVE"),
-            std::env::var_os("HOMEPATH"),
-            std::env::var_os("HOME"),
-        ),
+        None => "home=<none>".into(),
     }
 }
 
@@ -3796,424 +3792,9 @@ async fn set_background_mode(app: AppHandle, enabled: bool) -> Result<(), String
     save_settings(app, settings)
 }
 
-/// Обновляет KBSync только для активной сохранённой сессии.
-fn start_background_refresh(app: &AppHandle) {
-    static RUNNING: OnceLock<AtomicBool> = OnceLock::new();
-    let running = RUNNING.get_or_init(|| AtomicBool::new(false));
-    if running.swap(true, Ordering::SeqCst) {
-        return; // уже работает
-    }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut first_pass = true;
-        loop {
-            if !first_pass {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-            }
-            first_pass = false;
-            let enabled = load_settings(&app)
-                .map(|s| s.background_enabled)
-                .unwrap_or(false);
-            if !enabled {
-                continue;
-            }
-            let Some(email) = active_account_email(&app)
-                .filter(|email| saved_account_session_exists(&app, email))
-            else {
-                continue;
-            };
-            if kbsync_cache_is_fresh(&app, &email, &active_v5_version(&app)) {
-                continue;
-            }
-            let state = app.state::<AppState>();
-            if pty_login::live_login_session() { continue; }
-            let Ok(_tool_guard) = state.ipatool_lock.try_lock() else { continue; };
-            let _holder = mark_ipatool_holder("обновления KBSync", false);
-            if state.jobs.lock().await.values().any(|job| matches!(job.status, JobStatus::Queued | JobStatus::Running)) {
-                continue;
-            }
-            warm_kbsync_now(&app, &email, KbsyncWarm::RefreshIfStale).await;
-        }
-    });
-}
-
-const KBSYNC_UPSTREAM_VERSION: &str = "1.3.4";
-const KBSYNC_REFRESH_AFTER_SECS: u64 = 3600;
-/// Сколько команд сейчас просят остановить KBSync.
-///
-/// Счётчик, а не флаг: выход, вход и смена аккаунта могут наложиться друг на
-/// друга (двойной щелчок, выход во время входа). С флагом первая же
-/// закончившаяся команда сбрасывала отмену, пока вторая ещё ждала замок, и
-/// фоновый прогрев мог стартовать заново прямо перед ней.
-static KBSYNC_CANCEL_REQUESTS: AtomicUsize = AtomicUsize::new(0);
-
-fn kbsync_cancel_requested() -> bool {
-    KBSYNC_CANCEL_REQUESTS.load(Ordering::SeqCst) > 0
-}
-
-/// Пока живёт — KBSync не запускается, а уже запущенный завершается.
-///
-/// Создаётся ДО ожидания общего замка ipatool: прогрев держит этот замок, и
-/// без отмены выход из Apple ID ждал бы конца порождения (у людей — до 172 с).
-/// Снимается только при выходе из команды, то есть уже после того, как она
-/// сама отпустила замок — раньше времени отмена не пропадает.
-struct KbsyncCancelGuard;
-
-impl KbsyncCancelGuard {
-    fn new() -> Self {
-        KBSYNC_CANCEL_REQUESTS.fetch_add(1, Ordering::SeqCst);
-        Self
-    }
-}
-
-impl Drop for KbsyncCancelGuard {
-    fn drop(&mut self) {
-        // Команда переписала или удалила файл аккаунта — прежняя проверка
-        // «blob на месте» к новому файлу уже не относится.
-        forget_kbsync_presence();
-        KBSYNC_CANCEL_REQUESTS.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Чем закончился запуск, прерванный сменой аккаунта.
-const KBSYNC_CANCELLED: &str = "KBSYNC_CANCELLED";
-
-/// Зачем прогревают KBSync.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KbsyncWarm {
-    /// Фон: пересоздать blob, если отметке больше часа или сменился движок.
-    RefreshIfStale,
-    /// Перед опросом версий: породить, только если у аккаунта blob нет вовсе.
-    /// Готовый движок отдаёт из файла аккаунта за доли секунды.
-    OnlyIfMissing,
-}
-
-fn kbsync_warm_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
-
-fn warm_kbsync_cache(app: &AppHandle, email: &str) {
-    let app = app.clone();
-    let email = normalize_account_email(email);
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        if !load_settings(&app).map(|s| s.background_enabled).unwrap_or(false) { return; }
-        let state = app.state::<AppState>();
-        if pty_login::live_login_session() { return; }
-        let Ok(_tool_guard) = state.ipatool_lock.try_lock() else { return; };
-        let _holder = mark_ipatool_holder("обновления KBSync", false);
-        warm_kbsync_now(&app, &email, KbsyncWarm::RefreshIfStale).await;
-    });
-}
-
-fn kbsync_stamp_path(app: &AppHandle, email: &str) -> Option<PathBuf> {
-    account_session_dir(app, email)
-        .ok()
-        .map(|dir| dir.join(format!("kbsync-{KBSYNC_UPSTREAM_VERSION}.stamp")))
-}
-
-fn kbsync_cache_is_fresh(app: &AppHandle, email: &str, engine_version: &str) -> bool {
-    let Some(path) = kbsync_stamp_path(app, email) else {
-        return false;
-    };
-    if fs::read_to_string(&path).ok().as_deref() != Some(engine_version) {
-        return false;
-    }
-    fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|age| age < Duration::from_secs(KBSYNC_REFRESH_AFTER_SECS))
-}
-
-fn active_v5_version(app: &AppHandle) -> String {
-    let path = if let Some(path) = managed_tool_path(app, "ipatool-v5") {
-        path
-    } else {
-        let resource = if cfg!(target_os = "windows") {
-            "resources/apple-tools/windows-x64/v5/ipatool.exe"
-        } else if cfg!(target_os = "macos") {
-            if cfg!(target_arch = "aarch64") {
-                "resources/apple-tools/macos-arm64/v5/ipatool"
-            } else {
-                "resources/apple-tools/macos-x64/v5/ipatool"
-            }
-        } else if cfg!(target_arch = "aarch64") {
-            "resources/linux-arm64/ipatool-v5"
-        } else {
-            "resources/linux-x64/ipatool-v5"
-        };
-        let path = app
-            .path()
-            .resolve(resource, BaseDirectory::Resource)
-            .ok()
-            .filter(|path| path.is_file())
-            .or_else(|| {
-                let dev = resource.strip_prefix("resources/").unwrap_or(resource);
-                dev_candidate(dev)
-            });
-        let Some(path) = path else {
-            return KBSYNC_UPSTREAM_VERSION.to_string();
-        };
-        path
-    };
-    if !path.is_file() || !is_cpp_ipatool(&path.to_string_lossy()) {
-        return "unavailable".into();
-    }
-    sha256_file_hex(&path)
-        .map(|hash| format!("{KBSYNC_UPSTREAM_VERSION}:{hash}"))
-        .unwrap_or_else(|_| KBSYNC_UPSTREAM_VERSION.to_string())
-}
-
-/// Чем закончился прогрев.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KbsyncWarmOutcome {
-    /// Blob у аккаунта есть (порождён сейчас или уже лежал в файле).
-    Ready,
-    /// Прогрев не понадобился или не удался; повторять сразу незачем.
-    Unavailable,
-    /// Прерван входом, выходом или сменой аккаунта.
-    Cancelled,
-}
-
-async fn warm_kbsync_now(app: &AppHandle, email: &str, mode: KbsyncWarm) -> KbsyncWarmOutcome {
-    let _warm_guard = kbsync_warm_lock().lock().await;
-    if kbsync_cancel_requested() {
-        return KbsyncWarmOutcome::Cancelled;
-    }
-    let scope = match mode {
-        KbsyncWarm::RefreshIfStale => "фон",
-        KbsyncWarm::OnlyIfMissing => "каталог",
-    };
-    let email = normalize_account_email(email);
-    let engine_version = active_v5_version(app);
-    let cache_fresh = kbsync_cache_is_fresh(app, &email, &engine_version);
-    if active_account_email(app).as_deref() != Some(email.as_str())
-        || !saved_account_session_exists(app, &email)
-    {
-        return KbsyncWarmOutcome::Unavailable;
-    }
-    if cache_fresh {
-        // Отметка свежая: blob порождён этим движком меньше часа назад.
-        return KbsyncWarmOutcome::Ready;
-    }
-    let Ok(tools) = resolve_tool_paths(app) else {
-        return KbsyncWarmOutcome::Unavailable;
-    };
-    if !is_cpp_ipatool(&tools.ipatool) {
-        return KbsyncWarmOutcome::Unavailable;
-    }
-    let Ok(keychain) = resolve_ipatool_keychain(app) else {
-        return KbsyncWarmOutcome::Unavailable;
-    };
-    // Фон сверяет владельца сессии сам. Перед опросом версий это уже сделал
-    // вызывающий (ensure_active_ipatool_session), второй запуск движка лишний.
-    if mode == KbsyncWarm::RefreshIfStale {
-        match run_auth_info_once(&tools.ipatool, &keychain).await {
-            Ok(owner) if normalize_account_email(&owner) == email => {}
-            Ok(_) => return KbsyncWarmOutcome::Unavailable,
-            Err(error) => {
-                ipatool_debug_log(&format!(
-                    "kbsync warm skipped: session unavailable ({})",
-                    technical_excerpt(&error, 180)
-                ));
-                return KbsyncWarmOutcome::Unavailable;
-            }
-        }
-    }
-
-    let mut args = vec!["--format".into(), "json".into()];
-    append_ipatool_keychain_args(&mut args, &keychain);
-    args.push("kbsync".into());
-    // A missing/expired marker means the account's embedded blob may be stale.
-    // Force one generation after upgrade; subsequent catalog checks reuse it.
-    // Перед опросом версий --refresh не нужен: движок вернёт blob из файла
-    // аккаунта, а породит его, только если там пусто.
-    if mode == KbsyncWarm::RefreshIfStale {
-        args.push("--refresh".into());
-    }
-    if kbsync_cancel_requested() {
-        return KbsyncWarmOutcome::Cancelled;
-    }
-    diag_log::note(scope, "прогрев KBSync для активного Apple ID: начат");
-    let started = Instant::now();
-    // Человек ждёт список версий — приоритет не занижаем.
-    let low_priority = mode == KbsyncWarm::RefreshIfStale
-        && std::env::args().any(|arg| arg == "--background")
-        && app.state::<AppState>().background_mode.load(Ordering::Relaxed);
-    let output = match run_process_inner(&tools.ipatool, &args, Duration::from_secs(300), None, true, low_priority).await {
-        Ok(output) => output,
-        Err(error) if error == KBSYNC_CANCELLED => {
-            diag_log::note(
-                scope,
-                &format!(
-                    "прогрев KBSync остановлен через {} с: меняется вход в Apple ID",
-                    started.elapsed().as_secs()
-                ),
-            );
-            return KbsyncWarmOutcome::Cancelled;
-        }
-        Err(error) => {
-            diag_log::note(
-                scope,
-                &format!(
-                "прогрев KBSync: ошибка за {} с — {}",
-                started.elapsed().as_secs(),
-                technical_excerpt(&redact_kbsync_output(&error), 240)
-            ),
-            );
-            return KbsyncWarmOutcome::Unavailable;
-        }
-    };
-    let Some(result) = parse_json_object_from_text(&output) else {
-        diag_log::note(scope, "прогрев KBSync: движок вернул некорректный ответ");
-        return KbsyncWarmOutcome::Unavailable;
-    };
-    if !json_bool(result.get("success"), false) {
-        diag_log::note(
-            scope,
-            &format!(
-                "прогрев KBSync: движок не подтвердил blob, length={} header={}",
-                result.get("length").and_then(JsonValue::as_u64).unwrap_or(0),
-                result.get("header").and_then(JsonValue::as_str).unwrap_or("нет")
-            ),
-        );
-        return KbsyncWarmOutcome::Unavailable;
-    }
-    let source = result.get("source").and_then(JsonValue::as_str).unwrap_or("готово");
-    if !kbsync_result_is_fresh_generation(mode, source) {
-        // Blob уже лежал в файле аккаунта. Отметку не трогаем: она говорит
-        // фону, когда blob порождали в последний раз, а сейчас его не порождали.
-        diag_log::note(
-            scope,
-            &format!("KBSync уже есть у аккаунта ({source}), порождать не пришлось"),
-        );
-        // Blob мог породить сам движок во время list-versions или загрузки —
-        // тогда в сохранённой копии сессии его ещё нет, и после её
-        // восстановления он пропал бы, а мы считали бы, что он на месте.
-        if let Err(error) = backup_ipatool_session_for_account(app, &email) {
-            ipatool_debug_log(&format!("KBSync present but account session backup failed: {error}"));
-        }
-        return KbsyncWarmOutcome::Ready;
-    }
-    if let Err(error) = backup_ipatool_session_for_account(app, &email) {
-        ipatool_debug_log(&format!("KBSync generated but account session backup failed: {error}"));
-        return KbsyncWarmOutcome::Ready;
-    }
-    let Some(stamp) = kbsync_stamp_path(app, &email) else {
-        return KbsyncWarmOutcome::Ready;
-    };
-    if let Some(parent) = stamp.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            return KbsyncWarmOutcome::Ready;
-        }
-    }
-    let temp = stamp.with_extension(format!("stamp.{}.tmp", std::process::id()));
-    if fs::write(&temp, engine_version.as_bytes()).is_err() {
-        return KbsyncWarmOutcome::Ready;
-    }
-    let _ = fs::remove_file(&stamp);
-    if fs::rename(&temp, &stamp).is_err() {
-        let _ = fs::remove_file(&temp);
-        return KbsyncWarmOutcome::Ready;
-    }
-    diag_log::note(
-        scope,
-        &format!(
-            "прогрев KBSync {source} готов за {} с",
-            started.elapsed().as_secs()
-        ),
-    );
-    KbsyncWarmOutcome::Ready
-}
-
-/// Порождён ли blob этим запуском — только тогда обновляется отметка.
-///
-/// Фон всегда зовёт движок с `--refresh`, и тот порождает заново. Перед
-/// опросом версий `--refresh` нет: `source: "cache"` значит, что blob взят из
-/// файла аккаунта как есть.
-fn kbsync_result_is_fresh_generation(mode: KbsyncWarm, source: &str) -> bool {
-    mode == KbsyncWarm::RefreshIfStale || !source.eq_ignore_ascii_case("cache")
-}
-
-/// Через сколько повторить проверку KBSync после неудачи.
-const KBSYNC_PRESENCE_RETRY: Duration = Duration::from_secs(600);
-
-/// Что известно о KBSync активного аккаунта в этом запуске приложения.
-struct KbsyncPresence {
-    email: String,
-    ready: bool,
-    checked_at: Instant,
-}
-
-fn kbsync_presence_memo() -> &'static StdMutex<Option<KbsyncPresence>> {
-    static MEMO: OnceLock<StdMutex<Option<KbsyncPresence>>> = OnceLock::new();
-    MEMO.get_or_init(|| StdMutex::new(None))
-}
-
-/// Нужно ли снова спрашивать движок про KBSync этого аккаунта.
-///
-/// Удачу помним до смены аккаунта. Отказ — десять минут: движок без команды
-/// `kbsync` иначе запускался бы впустую перед каждой проверкой каталога, а
-/// вечно помнить отказ нельзя — причина могла быть разовой.
-fn kbsync_presence_needs_check(
-    memo: Option<&KbsyncPresence>,
-    email: &str,
-    now: Instant,
-) -> bool {
-    match memo {
-        Some(known) if known.email == email => {
-            !known.ready
-                && now.saturating_duration_since(known.checked_at) >= KBSYNC_PRESENCE_RETRY
-        }
-        _ => true,
-    }
-}
-
-/// Перед серией `list-versions`: убедиться, что у аккаунта есть KBSync.
-///
-/// `list-versions` зовёт в движке `prepare_kbsync`, и при пустом файле аккаунта
-/// тот порождает blob сам — 20 секунд на быстрой машине и до трёх минут на
-/// медленной. Опрос версий при этом живёт 75 секунд: на медленной машине его
-/// убивали до конца порождения, blob не сохранялся, и следующий опрос начинал
-/// с нуля — список версий не появлялся никогда. Поэтому порождаем один раз
-/// заранее, с запасом по времени.
-///
-/// Прежний `ensure_kbsync_warm` делал то же, но пересоздавал blob каждый час
-/// (`--refresh`), даже когда тот был на месте, — и каталог раз в час замирал
-/// на всё время порождения. Здесь blob порождается, только если его нет;
-/// ежечасное обновление остаётся фону.
-async fn ensure_kbsync_present(app: &AppHandle) {
-    let Some(email) = active_account_email(app)
-        .filter(|email| saved_account_session_exists(app, email))
-    else {
-        return;
-    };
-    if !kbsync_presence_needs_check(
-        kbsync_presence_memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref(),
-        &email,
-        Instant::now(),
-    ) {
-        return;
-    }
-    let ready = match warm_kbsync_now(app, &email, KbsyncWarm::OnlyIfMissing).await {
-        // Прервали сменой аккаунта — для нового аккаунта спросим заново.
-        KbsyncWarmOutcome::Cancelled => return,
-        KbsyncWarmOutcome::Ready => true,
-        KbsyncWarmOutcome::Unavailable => false,
-    };
-    *kbsync_presence_memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(KbsyncPresence {
-        email,
-        ready,
-        checked_at: Instant::now(),
-    });
-}
-
-/// Забыть, что KBSync проверяли: файл аккаунта переписан или удалён.
-fn forget_kbsync_presence() {
-    *kbsync_presence_memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-}
+// From 1.3.6 on, v5 generates KBSync per request. A standalone warm-up
+// cannot benefit the next process and --refresh is no longer a valid option.
+const BUNDLED_IPATOOL_VERSION: &str = "1.3.8";
 
 #[cfg(not(target_os = "windows"))]
 fn ensure_windows_sap_sidecars(_ipatool: &str) {}
@@ -5961,9 +5542,6 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(settings_path(&app)?, raw).map_err(|e| e.to_string())?;
     set_autostart(settings.wants_autostart())?;
-    if settings.background_enabled {
-        start_background_refresh(&app);
-    }
     refresh_v6_identity(&app, None);
     Ok(())
 }
@@ -6430,7 +6008,7 @@ fn managed_tool_path(app: &AppHandle, slot: &str) -> Option<PathBuf> {
     // Обновление по воздуху не должно откатывать встроенный движок: у кого
     // раньше приехал ipatool-cpp 1.0.7, новая сборка иначе работала бы на нём,
     // пока на сервере не сменят манифест.
-    if slot == "ipatool-v5" && compare_versions(&state.version, KBSYNC_UPSTREAM_VERSION) < 0 {
+    if slot == "ipatool-v5" && compare_versions(&state.version, BUNDLED_IPATOOL_VERSION) < 0 {
         return None;
     }
     let path = managed_tools_dir(app).ok()?.join(&state.file);
@@ -6631,7 +6209,7 @@ async fn refresh_managed_tools(app: &AppHandle) -> Result<ToolUpdateReport, Stri
         // managed_tool_path rejects an ipatool-v5 older than the bundled
         // engine; skip it here too, otherwise the updater re-downloads the
         // same rejected build on every start.
-        if *slot == "ipatool-v5" && compare_versions(release.version.trim(), KBSYNC_UPSTREAM_VERSION) < 0 {
+        if *slot == "ipatool-v5" && compare_versions(release.version.trim(), BUNDLED_IPATOOL_VERSION) < 0 {
             continue;
         }
         let local = load_managed_tool_state(app, slot);
@@ -6839,7 +6417,8 @@ fn sorted_catalog_versions(versions: &[JsonValue]) -> Vec<&JsonValue> {
 /// list-versions / download need a fresh `auth login` (often with 2FA).
 fn is_password_token_expired_error(text: &str) -> bool {
     let lowered = text.to_ascii_lowercase();
-    lowered.contains("password token is expired")
+    (lowered.contains("session expired") && lowered.contains("re-login failed"))
+        || lowered.contains("password token is expired")
         || lowered.contains("passwordtoken is expired")
         || lowered.contains("password token expired")
         || lowered.contains("token is expired")
@@ -7003,17 +6582,8 @@ fn parse_ipatool_list_versions(text: &str) -> Option<Vec<String>> {
     if !ids.is_empty() {
         return Some(ids);
     }
-    // Bare error from ipatool without JSON — empty list only when not a session failure.
-    if lowered.contains("error:") {
-        if is_password_token_expired_error(&clean)
-            || lowered.contains("not logged in")
-            || lowered.contains("failed to decrypt")
-        {
-            return None;
-        }
-        return Some(Vec::new());
-    }
-    None
+    // Unknown CLI failures (including network errors) are not ownership verdicts.
+    is_region_locked_owned_app_error(&clean).then(Vec::new)
 }
 
 #[derive(Debug, Deserialize)]
@@ -7148,8 +6718,9 @@ async fn load_owned_version_ids(
             latest_id: ids.first().cloned(), ids, latest_display: None, region_blocked: false,
         });
     }
+    let tools = resolve_tool_paths(app)?;
     let anisette = resolve_store_sap_helper(app);
-    if let Some(email) = active_account_email(app) {
+    if let Some(email) = active_account_email(app).filter(|_| !is_cpp_ipatool(&tools.ipatool)) {
         if apple_store::helper_available(anisette.as_deref()) {
             match apple_store::list_versions(anisette.as_deref(), &email, adam_id).await {
                 Ok(native) if !native.external_ids.is_empty() => {
@@ -7177,7 +6748,6 @@ async fn load_owned_version_ids(
         }
     }
 
-    let tools = resolve_tool_paths(app)?;
     let keychain = resolve_ipatool_keychain(app)?;
     let mut list_args = Vec::new();
     append_ipatool_keychain_args(&mut list_args, &keychain);
@@ -7229,6 +6799,9 @@ async fn load_owned_version_ids(
             ));
         }
     };
+    if ids.is_empty() && ipatool_session_looks_broken() {
+        return Err(password_token_expired_message());
+    }
     let region_blocked = ids.is_empty() && is_region_locked_owned_app_error(&output);
     note_version_list_check(
         app,
@@ -7500,6 +7073,12 @@ async fn ipatool_version_labels(
     labels
 }
 
+// Metadata is also available through ipatool. Don't initiate a second Apple
+// login just to label a build when only the engine has a session.
+fn native_label_session_ready(email: &str) -> bool {
+    apple_store::load_session(email).is_some_and(|session| session.is_ready())
+}
+
 async fn label_version_page(
     app: &AppHandle,
     adam_id: &str,
@@ -7509,7 +7088,8 @@ async fn label_version_page(
 ) -> Vec<AppStoreVersion> {
     let anisette = resolve_store_sap_helper(app);
     let email = active_account_email(app);
-    let native_labels = resolve_labels && apple_store::helper_available(anisette.as_deref()) && email.is_some();
+    let native_labels = resolve_labels && apple_store::helper_available(anisette.as_deref())
+        && email.as_deref().is_some_and(native_label_session_ready);
     let latest_id = list.latest_id.clone();
     let latest_display = list.latest_display.clone();
     // Resolve every label for this page in one batch. Asking one at a time made
@@ -7640,7 +7220,7 @@ async fn resolve_app_store_versions_labels(
     // сессия клонируется). Раньше каждая сборка шла отдельно и по очереди.
     let anisette = resolve_store_sap_helper(&app);
     let pending: Vec<String> = ids.iter().filter(|id| !labels.contains_key(*id)).cloned().collect();
-    if !pending.is_empty() && apple_store::helper_available(anisette.as_deref()) {
+    if !pending.is_empty() && native_label_session_ready(&expected) && apple_store::helper_available(anisette.as_deref()) {
         let native = apple_store::version_displays(anisette.as_deref(), &expected, &adam_id, &pending).await;
         let fresh: HashMap<String, String> = native
             .into_iter()
@@ -7831,13 +7411,12 @@ async fn find_app_store_version_for_device(
     let Some((external_version_id, min_ios)) = found else {
         return Ok(None);
     };
-    let labels = apple_store::version_displays(
-        anisette.as_deref(),
-        &email,
-        &adam_id,
-        std::slice::from_ref(&external_version_id),
-    )
-    .await;
+    let ids = std::slice::from_ref(&external_version_id);
+    let labels = if native_label_session_ready(&email) {
+        apple_store::version_displays(anisette.as_deref(), &email, &adam_id, ids).await
+    } else {
+        apple_store::cached_version_labels(&adam_id, ids)
+    };
     Ok(Some(AppStoreVersion {
         version: labels
             .get(&external_version_id)
@@ -8307,13 +7886,6 @@ async fn available_catalog_versions_on_account(
     // All bundled engines share one cookie jar. Serialize probes so concurrent
     // truncating writers cannot corrupt the session between requests.
     let probe_concurrency = ACCOUNT_VERSION_PROBE_CONCURRENCY;
-
-    // Prepare the embedded KBSync blob once before the version probes. Without
-    // this, a slow device can spend the whole probe timeout generating it and
-    // the catalog is queried again from scratch on every attempt.
-    if !candidates.is_empty() {
-        ensure_kbsync_present(app).await;
-    }
 
     let mut owned: Vec<JsonValue> = Vec::new();
     let mut unchecked = 0usize;
@@ -9073,7 +8645,11 @@ async fn probe_account_restore_versions(
         }
     }
 
-    let installed = installed_apps_map(app).await;
+    let installed = if available.is_empty() {
+        HashMap::new()
+    } else {
+        installed_apps_map(app).await
+    };
     let mut seen = HashSet::<String>::new();
     for version in available {
         let identity = catalog_version_identity(&version);
@@ -9333,7 +8909,7 @@ fn catalog_job_subtitle(input: &CatalogInstallInput) -> String {
 
 /// Fill real bundle id via iTunes when we only have adamId / synthetic placeholder.
 async fn resolve_catalog_bundle_id(input: &mut CatalogInstallInput) {
-    if !is_placeholder_bundle_id(&input.bundle_id) {
+    if input.direct_identifier || !is_placeholder_bundle_id(&input.bundle_id) {
         return;
     }
     let Some(adam) = input
@@ -9562,13 +9138,7 @@ async fn fetch_purchase_history(
             );
         }
         let debug = |msg: &str| ipatool_debug_log(msg);
-        let apps = apple_history::fetch_history_via_ipatool(&tools.ipatool, &keychain, &debug)
-            .await
-            .filter(|apps| !apps.is_empty())
-            .ok_or_else(|| {
-                "Через библиотеку ipatool историю получить не удалось. Откройте историю с кодом подтверждения."
-                    .to_string()
-            })?;
+        let apps = apple_history::fetch_history_via_ipatool(&tools.ipatool, &keychain, &debug).await?;
         ipatool_debug_log(&format!("history-ipatool ok count={}", apps.len()));
         let mut apps = apps;
         enrich_history_apps_from_itunes(&mut apps).await;
@@ -11654,7 +11224,9 @@ fn is_purchase_refused_error(clean: &str) -> bool {
 
 fn is_not_purchased_store_error(clean: &str) -> bool {
     let lowered = clean.to_ascii_lowercase();
-    lowered.contains("empty songlist")
+    // Patched v5 describes skipped/failed requests. They say nothing about
+    // ownership; do not cache them or trigger a purchase on the user's behalf.
+    (lowered.contains("empty songlist") && !incomplete_store_probe(&lowered))
         || lowered.contains("not purchased")
         || lowered.contains("you must purchase this app first")
         || lowered.contains("license not found")
@@ -11662,7 +11234,14 @@ fn is_not_purchased_store_error(clean: &str) -> bool {
         // and the Go sapfix build prints the same). Without it list-versions
         // fell through to "could not read the list" and hid the purchase step.
         || lowered.contains("license is required")
-        || lowered.contains("purchase history")
+        || lowered.contains("not in your purchase history")
+}
+
+fn incomplete_store_probe(lowered: &str) -> bool {
+    lowered.contains("empty songlist") && (lowered.contains("bag request failed")
+        || lowered.contains("kbsync generation failed")
+        || lowered.contains("redownload: skipped")
+        || lowered.contains(": http 5") || lowered.contains(": http 429"))
 }
 
 fn friendly_apple_store_error(clean: &str) -> Option<String> {
@@ -11671,6 +11250,9 @@ fn friendly_apple_store_error(clean: &str) -> Option<String> {
     }
     if is_password_token_expired_error(clean) {
         return Some(password_token_expired_message());
+    }
+    if incomplete_store_probe(&clean.to_ascii_lowercase()) {
+        return Some("Не удалось проверить покупку в App Store. Проверьте подключение и повторите попытку через минуту.".into());
     }
     if is_hard_storefront_error(clean) {
         return Some(
@@ -11759,6 +11341,23 @@ fn mentions_anisette_failure(lowered: &str) -> bool {
 /// ideviceinstaller prints `ERROR: Install failed. Got error "<Code>" …`.
 /// Codes already handled further down in `format_process_error` return `None`.
 fn friendly_ideviceinstaller_error(clean: &str) -> Option<String> {
+    // The top-level APIInternalError can wrap ENOSPC. AFC reports the same
+    // failure before iOS even starts unpacking the IPA.
+    let lower = clean.to_lowercase();
+    let afc = lower.lines().find_map(|line| {
+        line.split_once("afc write error:")?.1.split_whitespace().next()?.parse::<u32>().ok()
+    });
+    if afc == Some(18) || lower.contains("no space left on device")
+        || lower.contains("nsposixerrordomain code=28") || lower.contains("нехватки места")
+    {
+        return Some("На iPhone недостаточно места для установки. Освободите место в «Настройки» → «Основные» → «Хранилище iPhone» и повторите установку.".into());
+    }
+    if lower.contains("password protected") || lower.contains("devicelocked") {
+        return Some("iPhone заблокирован. Разблокируйте экран и повторите попытку.".into());
+    }
+    if afc.is_some() || lower.contains("could not connect to lockdownd") {
+        return Some("Не удалось установить связь с iPhone или передать файл. Проверьте подключение, разблокируйте iPhone и подтвердите доверие к компьютеру.".into());
+    }
     static GOT: OnceLock<Regex> = OnceLock::new();
     let got = GOT.get_or_init(|| {
         Regex::new(r#"(?i)(?:got error|error:)\s*"?([A-Za-z][A-Za-z0-9]+(?:Error|Failed|TooLow|TooHigh|Prohibited|Architecture|Mismatch|Missing|Invalid|Denied|Conflict|Installed|Locked)[A-Za-z0-9]*)"?"#)
@@ -11794,6 +11393,11 @@ fn friendly_ideviceinstaller_error(clean: &str) -> Option<String> {
 
 fn format_process_error(program: &str, code: i32, text: &str) -> String {
     let clean = strip_ansi(text);
+    if is_ideviceinstaller_program(program) && !is_trust_dialog_pair_error(&clean) {
+        if let Some(message) = friendly_ideviceinstaller_error(&clean) {
+            return with_technical_detail(&message, &clean);
+        }
+    }
     // Отказ kbsync при включённой защите Windows — не загадка, а известная
     // причина. Раньше человек видел «приложение снято с продажи» и шёл искать
     // проблему в своём Apple ID, хотя дело было в настройке системы.
@@ -11832,13 +11436,6 @@ fn format_process_error(program: &str, code: i32, text: &str) -> String {
             "Операция завершилась с ошибкой (код {code}).\n\nПодробный лог:\n{}",
             condense_log(&clean, 12_000)
         );
-    }
-    // iOS answered the install itself: say what it refused, before any of the
-    // Apple ID wording below can match the device log by accident.
-    if is_ideviceinstaller_program(program) {
-        if let Some(message) = friendly_ideviceinstaller_error(&clean) {
-            return message;
-        }
     }
     if !is_ideviceinstaller_program(program) && mentions_anisette_failure(&lowered) {
         return "Не удалось подготовить вход в Apple ID. Полностью закройте Signum и войдите снова. Если не поможет — переустановите приложение.".into();
@@ -14174,7 +13771,6 @@ async fn login_apple(
     // Lock password into storage immediately (memory + disk) so history never "loses" it.
     let _ = history_secrets::store_history_password(&email, &store_pw);
 
-    let _kbsync_cancel = KbsyncCancelGuard::new();
     // Вход не стоит в очереди за фоном: фоновые держатели замка уступают,
     // остальных называем в форме («Ждём завершения …»), ожидание отменяемо.
     let login_seq = begin_login_request();
@@ -14285,7 +13881,6 @@ async fn login_apple(
                     catalog_error: Some(detail),
                 });
             }
-            warm_kbsync_cache(&app, &email);
             // Do not immediately authenticate the same Apple ID again through
             // the native Store client. Engines without a Store signer create
             // that session lazily on the first actual Store request via
@@ -14758,7 +14353,7 @@ async fn get_auth_status(app: AppHandle) -> Result<AuthStatus, String> {
         return Ok(demo_auth_status());
     }
     let cache = load_cache(&app);
-    let active = active_account_email(&app);
+    let active = displayed_account(&app);
     let mut accounts = Vec::new();
     for account in &cache.apple_accounts {
         let is_active = active.as_deref() == Some(account.email.as_str());
@@ -14846,17 +14441,26 @@ async fn switch_apple_account(
     if email.is_empty() {
         return Err("Укажите Apple ID".into());
     }
-    let _kbsync_cancel = KbsyncCancelGuard::new();
     let _guard = lock_ipatool(&state.ipatool_lock, "смены аккаунта").await;
+    if pty_login::live_login_session() {
+        return Err("Сначала завершите вход в Apple ID.".into());
+    }
+    if state.jobs.lock().await.values().any(|job| job.kind != "export" && matches!(job.status, JobStatus::Queued | JobStatus::Running)) {
+        return Err("Дождитесь завершения установки.".into());
+    }
     cleanup_stale_cookie_lock(false);
     if active_account_email(&app).as_deref() == Some(email.as_str()) {
         return Ok(());
     }
     let previous_active = active_account_email(&app);
+    if !saved_account_session_exists(&app, &email) {
+        return Err("Войдите в выбранный Apple ID заново.".into());
+    }
     if let Some(active) = previous_active.as_deref() {
         backup_ipatool_session_for_account(&app, &active)?;
     }
     reset_ipatool_local_store();
+    forget_login_engine(&app);
     if let Err(error) = restore_ipatool_session_for_account(&app, &email) {
         let _ = rollback_to_previous_active_session(&app, previous_active.as_deref());
         return Err(error);
@@ -14937,7 +14541,6 @@ async fn remove_apple_account(
     state: State<'_, AppState>,
     input: AccountEmailInput,
 ) -> Result<(), String> {
-    let _kbsync_cancel = KbsyncCancelGuard::new();
     let _guard = lock_ipatool(&state.ipatool_lock, "удаления аккаунта").await;
     clear_account_version_cache(&state);
     remove_apple_account_inner(&app, &input.email).await
@@ -14950,7 +14553,6 @@ async fn logout_apple(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         clear_account_version_cache(&state);
         return Ok(());
     }
-    let _kbsync_cancel = KbsyncCancelGuard::new();
     let Some(email) = active_account_email(&app) else {
         clear_active_auth_state(&app);
         return Ok(());
@@ -15216,7 +14818,10 @@ fn install_failure_allows_upgrade_retry(error: &str, cancelled: bool) -> bool {
 }
 
 fn is_definitive_install_refusal(error: &str) -> bool {
-    error.starts_with("Эта версия приложения требует более новую iOS")
+    error.starts_with("На iPhone недостаточно места")
+        || error.starts_with("iPhone заблокирован")
+        || error.starts_with("Не удалось установить связь с iPhone")
+        || error.starts_with("Эта версия приложения требует более новую iOS")
         || error.starts_with("Эта сборка не подходит процессору")
         || error.starts_with("iPhone не смог распаковать приложение")
         || error.starts_with("Установка приложений запрещена")
@@ -15360,7 +14965,7 @@ async fn read_ideviceinfo(
             // проходит через секунду-другую.
             tokio::time::sleep(Duration::from_millis(1500)).await;
         }
-        match run_process(program, &args, Duration::from_secs(14), None).await {
+        match run_process_raw_error(program, &args, Duration::from_secs(14), None).await {
             Ok(output) => {
                 let values = parse_key_values(&output);
                 if values.contains_key("UniqueDeviceID") {
@@ -15369,10 +14974,13 @@ async fn read_ideviceinfo(
                 last = "ideviceinfo не вернул данные устройства".into();
             }
             Err(error) => {
-                if !is_transient_lockdown_error(&error) {
-                    return Err(error);
-                }
-                last = error;
+                let transient = is_transient_lockdown_error(&error);
+                last = if is_process_timeout_error(&error) || error.starts_with("Не удалось запустить") {
+                    error
+                } else {
+                    format_process_error(program, 1, &error)
+                };
+                if !transient { return Err(last); }
             }
         }
     }
@@ -15444,27 +15052,16 @@ async fn get_device_info_inner(app: &AppHandle) -> Result<DeviceInfo, String> {
     let udid = selected_device_udid(app);
     let prefer_wifi = selected_device_connection(app) == "wifi";
 
-    if let Some(udid) = udid.as_deref() {
-        if let Ok(device) = probe_device_on_links(&tools.ideviceinfo, Some(udid), prefer_wifi).await
-        {
-            remember_connected_device(app, &device);
-            return Ok(device);
+    // Only fall back to another phone when the saved device really is absent.
+    // A pairing or lock error belongs to the selected phone, not a missing one.
+    let device = match probe_device_on_links(&tools.ideviceinfo, udid.as_deref(), prefer_wifi).await {
+        Err(error) if udid.is_some() && is_device_missing_error(&error) => {
+            probe_device_on_links(&tools.ideviceinfo, None, prefer_wifi).await?
         }
-    }
-
-    // Saved UDID may be leftover from demo mode or another phone.
-    // Use whatever iPhone is actually on USB / Wi‑Fi.
-    if let Ok(device) = probe_device_on_links(&tools.ideviceinfo, None, false).await {
-        remember_connected_device(app, &device);
-        return Ok(device);
-    }
-    match probe_device_on_links(&tools.ideviceinfo, None, true).await {
-        Ok(device) => {
-            remember_connected_device(app, &device);
-            Ok(device)
-        }
-        Err(_) => Err(device_not_found_message()),
-    }
+        result => result?,
+    };
+    remember_connected_device(app, &device);
+    Ok(device)
 }
 
 fn is_plausible_udid(value: &str) -> bool {
@@ -16249,9 +15846,9 @@ async fn list_installed_apps_inner(app: &AppHandle) -> Result<Vec<InstalledApp>,
     list_apps_for_device(app, selected_device_udid(app).as_deref()).await
 }
 
-fn installed_app_list_attempts(udid: Option<&str>) -> Vec<Vec<String>> {
+fn installed_app_list_attempts(udid: Option<&str>, prefer_wifi: bool) -> Vec<Vec<String>> {
     let mut attempts = Vec::new();
-    for network in [false, true] {
+    for network in [prefer_wifi, !prefer_wifi] {
         for xml in [true, false] {
             let mut args = Vec::new();
             if network { args.push("-n".into()); }
@@ -16286,7 +15883,10 @@ async fn list_apps_for_device(app: &AppHandle, udid: Option<&str>) -> Result<Vec
     let tools = resolve_tool_paths(app)?;
     require_idevice_tools(&tools)?;
     let mut last_err = String::new();
-    for args in installed_app_list_attempts(udid) {
+    let mut unavailable = None;
+    for args in installed_app_list_attempts(udid, selected_device_connection(app) == "wifi") {
+        let network = args[0] == "-n";
+        if unavailable == Some(network) { continue; }
         match run_process(
             &tools.ideviceinstaller,
             &args,
@@ -16304,8 +15904,19 @@ async fn list_apps_for_device(app: &AppHandle, udid: Option<&str>) -> Result<Vec
                 if !apps.is_empty() || !is_device_missing_error(&output) {
                     return Ok(apps);
                 }
+                unavailable = Some(network);
+                last_err = device_not_found_message();
             }
             Err(error) => {
+                // Different output formats cannot unlock a phone or reconnect
+                // a missing transport. Still try the other transport once.
+                if error.starts_with("iPhone заблокирован") { return Err(error); }
+                if is_device_missing_error(&error) {
+                    unavailable = Some(network);
+                    if !last_err.is_empty() { continue; }
+                } else if error.starts_with("Не удалось установить связь с iPhone") {
+                    unavailable = Some(network);
+                }
                 last_err = error;
             }
         }
@@ -16366,6 +15977,8 @@ async fn enqueue_placeholder_restore_locked(
         return Err(format!("В покупках нет версии, совместимой с iOS {device_ios}."));
     };
     let input = CatalogInstallInput {
+        export_account: None,
+        direct_identifier: false,
         title: item.title.trim().to_string(),
         bundle_id: bundle_id.to_string(),
         app_store_id: Some(app_store_id),
@@ -16426,8 +16039,12 @@ async fn enqueue_placeholder_restore(
 }
 
 #[tauri::command]
-async fn list_installed_apps(app: AppHandle) -> Result<Vec<InstalledApp>, String> {
-    list_installed_apps_inner(&app).await
+async fn list_installed_apps(app: AppHandle, udid: Option<String>) -> Result<Vec<InstalledApp>, String> {
+    match udid.as_deref() {
+        None => list_installed_apps_inner(&app).await,
+        Some(id) if is_usable_device_udid(id) || demo_active() => list_apps_for_device(&app, Some(id.trim())).await,
+        _ => Err("Выберите подключённый iPhone.".into()),
+    }
 }
 
 async fn update_job(
@@ -16868,7 +16485,7 @@ async fn run_process(
     duration: Duration,
     progress: Option<ProcessProgress>,
 ) -> Result<String, String> {
-    run_process_inner(program, args, duration, progress, false, false).await
+    run_process_inner(program, args, duration, progress, false).await
 }
 
 /// Like [`run_process`], but failed exits return the raw combined stdout/stderr
@@ -16879,7 +16496,7 @@ pub(crate) async fn run_process_raw_error(
     duration: Duration,
     progress: Option<ProcessProgress>,
 ) -> Result<String, String> {
-    run_process_inner(program, args, duration, progress, true, false).await
+    run_process_inner(program, args, duration, progress, true).await
 }
 
 /// Имя переменной окружения с ключом к запечатанным артефактам.
@@ -17211,7 +16828,6 @@ async fn run_process_inner(
     duration: Duration,
     progress: Option<ProcessProgress>,
     raw_error: bool,
-    low_priority: bool,
 ) -> Result<String, String> {
     let program_path = windows_plain_path(Path::new(program));
     // Engine v5 (ipatool-cpp) rejects --non-interactive, so drop it here
@@ -17241,15 +16857,6 @@ async fn run_process_inner(
             }
         }
     }
-    #[cfg(unix)]
-    let mut command = if low_priority {
-        let mut command = Command::new("/usr/bin/nice");
-        command.args(["-n", "19"]).arg(&program_path);
-        command
-    } else {
-        Command::new(&program_path)
-    };
-    #[cfg(not(unix))]
     let mut command = Command::new(&program_path);
     apply_ipatool_child_env(command.as_std_mut(), program, &program_path, args);
     // Файл-сигнал мягкой остановки загрузки (патч 0009 ipatool-cpp): старый
@@ -17269,15 +16876,10 @@ async fn run_process_inner(
     #[cfg(target_os = "windows")]
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const IDLE_PRIORITY_CLASS: u32 = 0x00000040;
         // Приостановленным: до первой инструкции процесс попадает в Job Object
         // (attach_suspended ниже), и всё, что он породит (anisette.exe и др.),
         // умирает вместе с ним при отмене или таймауте.
-        command.creation_flags(
-            CREATE_NO_WINDOW
-                | child_guard::CREATE_SUSPENDED
-                | if low_priority { IDLE_PRIORITY_CLASS } else { 0 },
-        );
+        command.creation_flags(CREATE_NO_WINDOW | child_guard::CREATE_SUSPENDED);
     }
     if should_log_helper_process(program) {
         ipatool_debug_log(&format!(
@@ -17343,12 +16945,6 @@ async fn run_process_inner(
                 redact_cmd_args(args)
             ));
             return Err(YIELDED_TO_LOGIN.into());
-        }
-        if args.iter().any(|arg| arg == "kbsync") && kbsync_cancel_requested() {
-            child_guard::terminate(&job);
-            let _ = child.kill().await;
-            drain_killed_child_output(&mut out_task, &mut err_task).await;
-            return Err("KBSYNC_CANCELLED".into());
         }
         if let Some(progress) = progress.as_ref() {
             let state = progress.app.state::<AppState>();
@@ -18030,6 +17626,8 @@ async fn purchase_app_only(
         .to_string();
 
     let input = CatalogInstallInput {
+        export_account: None,
+        direct_identifier: false,
         title: name.clone(),
         bundle_id: bundle.unwrap_or_default().to_string(),
         app_store_id: store_id.map(str::to_string),
@@ -18048,7 +17646,8 @@ async fn purchase_app_only(
     let keychain = resolve_ipatool_keychain(&app)?;
     diag_log::note("ui", &format!("покупка без скачивания: {name}"));
     match purchase_store_app(&app, &tools, &keychain, &input).await {
-        Ok(_) => {
+        Ok(Some(_)) => Err("App Store не подтвердил добавление приложения в покупки.".into()),
+        Ok(None) => {
             // The cached «not purchased» verdict (version list, catalog probe)
             // is now wrong; without this the picker kept saying «нет в
             // покупках» until the cache expired or «Обновить» was pressed.
@@ -18169,6 +17768,8 @@ async fn prefetch_app_license(
         return done("paid");
     }
     let input = CatalogInstallInput {
+        export_account: None,
+        direct_identifier: false,
         title: String::new(),
         bundle_id: bundle,
         app_store_id: Some(adam_id.clone()),
@@ -18241,6 +17842,28 @@ struct PurchaseManyResult {
     results: Vec<PurchaseManyAccountResult>,
     restored_account: Option<String>,
     restore_error: Option<String>,
+}
+
+// Account-scoped work owns ipatool_lock. The sidebar and new downloads must
+// continue to see the user's choice while the engine is using another session.
+static ORIGINAL_ACCOUNT: StdMutex<Option<String>> = StdMutex::new(None);
+
+fn displayed_account(app: &AppHandle) -> Option<String> {
+    ORIGINAL_ACCOUNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone().or_else(|| active_account_email(app))
+}
+
+struct TemporaryAccount;
+impl TemporaryAccount {
+    fn begin(email: &str) -> Self {
+        *ORIGINAL_ACCOUNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(email.into());
+        Self
+    }
+}
+impl Drop for TemporaryAccount {
+    fn drop(&mut self) {
+        *ORIGINAL_ACCOUNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
 }
 
 async fn switch_saved_account_locked(
@@ -18331,6 +17954,7 @@ async fn purchase_apps_on_accounts(
     }
     let _guard = lock_ipatool(&state.ipatool_lock, "покупки").await;
     require_auth(&app)?;
+    if pty_login::live_login_session() { return Err("Сначала завершите вход в Apple ID.".into()); }
     ensure_active_ipatool_session(&app).await?;
     let original = active_account_email(&app)
         .ok_or_else(|| "Сначала войдите в Apple ID.".to_string())?;
@@ -18345,6 +17969,10 @@ async fn purchase_apps_on_accounts(
     }
 
     backup_ipatool_session_for_account(&app, &original)?;
+    if accounts.iter().any(|email| email != &original) && !saved_account_session_exists(&app, &original) {
+        return Err("Не удалось сохранить текущий вход. Войдите в Apple ID снова.".into());
+    }
+    let _temporary = TemporaryAccount::begin(&original);
     let mut current = original.clone();
     let mut switch_failed = false;
     let mut results = Vec::new();
@@ -18352,11 +17980,22 @@ async fn purchase_apps_on_accounts(
         let mut row = PurchaseManyAccountResult {
             email: email.clone(), ok: 0, failed: Vec::new(), warnings: Vec::new(),
         };
+        if switch_failed {
+            row.failed.push("Пропущено: не удалось переключить Apple ID.".into());
+            results.push(row);
+            continue;
+        }
+        let progress = |completed: usize| {
+            let _ = app.emit("purchase-account-progress", serde_json::json!({
+                "email": email, "completed": completed, "total": items.len(),
+            }));
+        };
+        progress(0);
         if let Err(error) = switch_saved_account_locked(&app, state.inner(), &current, email).await {
             row.failed.push(error);
             results.push(row);
             switch_failed = true;
-            break;
+            continue;
         }
         current = email.clone();
         // Saved sessions may have been created by different ipatool engines.
@@ -18368,8 +18007,10 @@ async fn purchase_apps_on_accounts(
                 continue;
             }
         };
-        for item in &items {
+        for (index, item) in items.iter().enumerate() {
             let mut input = CatalogInstallInput {
+                export_account: None,
+                direct_identifier: false,
                 title: item.title.clone(),
                 bundle_id: item.bundle_id.clone().unwrap_or_default(),
                 app_store_id: Some(item.app_store_id.clone()),
@@ -18387,6 +18028,7 @@ async fn purchase_apps_on_accounts(
                     .unwrap_or_default();
                 if input.bundle_id.is_empty() {
                     row.failed.push(format!("{}: Не удалось определить Bundle ID для покупки.", item.title));
+                    progress(index + 1);
                     continue;
                 }
             }
@@ -18396,8 +18038,21 @@ async fn purchase_apps_on_accounts(
                     row.ok += 1;
                     // Установка с этого Apple ID уже не будет повторять покупку.
                     remember_prefetched_license(email, &item.app_store_id);
+                    forget_version_list_checks(Some(&item.app_store_id));
                 }
                 Err(error) => row.failed.push(format!("{}: {error}", item.title)),
+            }
+            progress(index + 1);
+        }
+        if row.ok > 0 {
+            clear_account_version_cache(state.inner());
+            // Invalidate only this account's persisted catalog, never its session.
+            if let Ok(path) = account_catalog_cache_path(&app, email) {
+                if let Err(error) = fs::remove_file(path) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        row.warnings.push("Обновите список версий вручную.".into());
+                    }
+                }
             }
         }
         results.push(row);
@@ -18406,6 +18061,11 @@ async fn purchase_apps_on_accounts(
     let mut restored_account = None;
     let mut restore_error = None;
     if current != original || switch_failed {
+        if !switch_failed {
+            if let Err(error) = backup_ipatool_session_for_account(&app, &current) {
+                if let Some(last) = results.last_mut() { last.warnings.push(error); }
+            }
+        }
         // Restore directly: a failed switch may have left no usable current
         // session, so backing it up could overwrite the last good snapshot.
         let restored = async {
@@ -18464,7 +18124,7 @@ async fn purchase_store_app(
         let attempt = format!("{flag} {value}");
         let mut args = ipatool_args(keychain);
         args.extend(["purchase".into(), flag.into(), value]);
-        match run_process(&tools.ipatool, &args, Duration::from_secs(120), None).await {
+        match run_process_raw_error(&tools.ipatool, &args, Duration::from_secs(120), None).await {
             Ok(_) => {
                 // Apple may need a moment to expose a newly added purchase.
                 tokio::time::sleep(Duration::from_millis(700)).await;
@@ -18486,6 +18146,7 @@ async fn purchase_store_app(
                         friendly_apple_store_error(&error).unwrap_or_else(|| error.clone());
                     return Err(with_process_log(&friendly, &error));
                 }
+                let error = format_process_error(&tools.ipatool, 1, &error);
                 if error.contains("Apple ID ещё не настроен для покупок в App Store")
                 {
                     return Err(error);
@@ -19088,7 +18749,7 @@ async fn download_catalog_ipa_inner(
     // - already_owned (история покупок): skip probe + standalone purchase → download --purchase.
     // - !in_store (REMOVED / cover из каталога): NEVER purchase. Probe ownership, then download.
     // - in_store: purchase first, soft-fail to download on «app not found».
-    if let Some(email) = active_account_email(app) {
+    if let Some(email) = active_account_email(app).filter(|_| !input.direct_identifier) {
         let _ = apple_region::accept_pending_media_terms(&email).await;
     }
     if input.already_owned {
@@ -19148,14 +18809,14 @@ async fn download_catalog_ipa_inner(
         (Some(email), Some(id)) => license_prefetched(&email, id),
         _ => false,
     };
-    let purchase_log = if input.in_store && !input.already_owned && !prefetched {
+    let purchase_log = if !input.direct_identifier && input.in_store && !input.already_owned && !prefetched {
         purchase_store_app(app, &tools, &keychain, input).await?
     } else {
         None
     };
     ensure_not_cancelled(&state, job_id)?;
     let anisette = resolve_anisette_exe(app);
-    if !ipatool_signs_store_requests(&tools.ipatool) {
+    if !input.direct_identifier && !ipatool_signs_store_requests(&tools.ipatool) {
     if let (Some(email), Some(adam)) = (
         active_account_email(app),
         normalized_app_store_id(input.app_store_id.as_deref()).map(str::to_string),
@@ -19636,6 +19297,7 @@ async fn begin_temporary_region(
         original: None,
         operation_input: input.clone(),
     };
+    if input.direct_identifier { return Ok(guard); }
     let requested: Option<String> = input
         .temporary_region
         .as_deref()
@@ -19971,10 +19633,57 @@ async fn process_catalog_export(
     require_auth(app)?;
     ensure_not_cancelled(&state, job_id)?;
     let _guard = lock_ipatool(&state.ipatool_lock, "экспорта IPA").await;
-    ensure_active_ipatool_session(app).await?;
+    if pty_login::live_login_session() { return Err("Сначала завершите вход в Apple ID.".into()); }
+    let original = ensure_active_ipatool_session(app).await?;
+    let target = input.export_account.as_deref().unwrap_or(&original);
+    if target.eq_ignore_ascii_case(&original) {
+        return export_for_current_account(app, job_id, input).await;
+    }
+    if !saved_account_session_exists(app, target) {
+        return Err("Войдите в выбранный Apple ID заново.".into());
+    }
+    backup_ipatool_session_for_account(app, &original)?;
+    if !saved_account_session_exists(app, &original) {
+        return Err("Не удалось сохранить текущий вход.".into());
+    }
+    let _temporary = TemporaryAccount::begin(&original);
+    let result = async {
+        switch_saved_account_locked(app, &state, &original, target).await?;
+        ensure_not_cancelled(&state, job_id)?;
+        let result = export_for_current_account(app, job_id, input).await;
+        if let Err(error) = backup_ipatool_session_for_account(app, target) {
+            ipatool_debug_log(&format!("export session backup failed: {error}"));
+        }
+        result
+    }.await;
+    // Restore even on cancellation, a rejected login, or an interrupted download.
+    clear_account_version_cache(&state);
+    forget_login_engine(app);
+    rollback_to_previous_active_session(app, Some(&original))?;
+    if !verify_ipatool_session(app).await?.eq_ignore_ascii_case(&original) {
+        return Err("Не удалось вернуть исходный Apple ID. Войдите снова.".into());
+    }
+    set_active_account(app, &original)?;
+    result
+}
+
+async fn export_for_current_account(
+    app: &AppHandle, job_id: &str, input: &CatalogInstallInput,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
     // A file download needs the same storefront as an install: an app that is
     // not sold where the account lives cannot be acquired without borrowing one.
-    let region = begin_temporary_region(app, job_id, input, 1.0).await?;
+    let region = if input.export_account.is_some() && !input.temporary_us_region && input.temporary_region.is_none() {
+        // A region plan made for the active account cannot authorize changing
+        // the country of a different account chosen in the download dialog.
+        TemporaryRegionGuard {
+            email: active_account_email(app).ok_or("Сначала войдите в Apple ID.")?,
+            original: None,
+            operation_input: input.clone(),
+        }
+    } else {
+        begin_temporary_region(app, job_id, input, 1.0).await?
+    };
     let operation = async {
         let ipa =
             download_catalog_ipa_inner(app, job_id, &region.operation_input, 2.0, 92.0).await?;
@@ -19990,6 +19699,18 @@ async fn process_catalog_export(
         )
         .await;
         validate_requested_ipa_version(&ipa, input)?;
+        if input.direct_identifier {
+            let matches = match input.app_store_id.as_deref() {
+                Some(id) => ipa_app_store_id(&ipa).as_deref() == Some(id),
+                None => ipa_bundle_id(&ipa).is_some_and(|id| id.eq_ignore_ascii_case(&input.bundle_id)),
+            };
+            if !matches { return Err("Не удалось подтвердить приложение в скачанном файле.".into()); }
+        }
+        if let Some(expected) = &input.export_account {
+            if ipa_apple_id(&ipa).is_some_and(|actual| !actual.eq_ignore_ascii_case(expected)) {
+                return Err("Файл получен для другого Apple ID.".into());
+            }
+        }
         let actual_version = cached_ipa_metadata(&ipa).2;
         let version = actual_version.as_deref().unwrap_or("");
         ensure_not_cancelled(&state, job_id)?;
@@ -20735,7 +20456,10 @@ async fn install_worker(app: AppHandle) {
             }
         };
         let result = if is_job_cancelled(&state, &id) { Err("Установка отменена".into()) } else { result };
-        let account_email = active_account_email(&app);
+        let account_email = match &item {
+            QueuedInstall::Export { input, .. } => input.export_account.clone().or_else(|| active_account_email(&app)),
+            _ => active_account_email(&app),
+        };
         let device_udid = selected_device_udid(&app);
         let job_snapshot = state.jobs.lock().await.get(&id).cloned();
         let done_message = match job_snapshot.as_ref().map(|job| job.kind.as_str()) {
@@ -20854,6 +20578,23 @@ fn require_confirmed_catalog_ownership(input: &CatalogInstallInput) -> Result<()
 fn normalize_catalog_install_input(
     mut input: CatalogInstallInput,
 ) -> Result<CatalogInstallInput, String> {
+    if input.direct_identifier {
+        input.bundle_id = input.bundle_id.trim().to_string();
+        let id = input.app_store_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let valid = match id {
+            Some(id) => (input.bundle_id.is_empty() || input.bundle_id == format!("app.store.{id}"))
+                && id.bytes().all(|b| b.is_ascii_digit())
+                && id.parse::<u64>().is_ok_and(|value| value > 0),
+            None => app_data_backup::package::valid_bundle_id(&input.bundle_id)
+                && !is_placeholder_bundle_id(&input.bundle_id) && !input.bundle_id.starts_with('-') && !input.bundle_id.ends_with('.'),
+        };
+        if !valid || input.temporary_us_region || input.temporary_region.is_some()
+            || !input.in_store || input.already_owned || input.external_version_id.is_some()
+        {
+            return Err("Укажите App Store ID или Bundle ID.".into());
+        }
+        input.app_store_id = id.map(str::to_string);
+    }
     let store = input
         .app_store_id
         .as_ref()
@@ -21249,6 +20990,18 @@ async fn enqueue_catalog_export(
 ) -> Result<String, String> {
     let mut input = normalize_catalog_install_input(input)?;
     require_confirmed_catalog_ownership(&input)?;
+    if !DEMO_MODE {
+        let active = displayed_account(&app).ok_or("Сначала войдите в Apple ID.")?;
+        let owner = input.export_account.as_deref().map(normalize_account_email).unwrap_or_else(|| active.clone());
+        if owner != active && (input.temporary_us_region || input.temporary_region.is_some()) {
+            return Err("Для смены региона сначала выберите этот Apple ID в боковом меню.".into());
+        }
+        if owner != active && (!load_cache(&app).apple_accounts.iter().any(|a| a.email == owner)
+            || !saved_account_session_exists(&app, &owner)) {
+            return Err("Выбранный Apple ID недоступен. Войдите снова.".into());
+        }
+        input.export_account = Some(owner);
+    }
     resolve_catalog_bundle_id(&mut input).await;
     let id = Uuid::new_v4().to_string();
     let job = InstallJob {
@@ -22160,6 +21913,8 @@ async fn background_auto_purchase_store_item(
     ensure_active_ipatool_session(app).await?;
 
     let input = CatalogInstallInput {
+        export_account: None,
+        direct_identifier: false,
         title: title.clone(),
         bundle_id,
         app_store_id: Some(app_store_id.clone()),
@@ -22179,7 +21934,9 @@ async fn background_auto_purchase_store_item(
     };
     let tools = resolve_tool_paths(app)?;
     let keychain = resolve_ipatool_keychain(app)?;
-    let _ = purchase_store_app(app, &tools, &keychain, &input).await?;
+    if purchase_store_app(app, &tools, &keychain, &input).await?.is_some() {
+        return Err("App Store не подтвердил добавление приложения в покупки.".into());
+    }
     remember_auto_purchased_store_id(app, &app_store_id);
     let _ = app.emit(
         "auto-purchase-done",
@@ -22549,6 +22306,8 @@ async fn enqueue_catalog_installs(
             app.clone(),
             app.state::<AppState>().inner(),
             CatalogInstallInput {
+                export_account: None,
+                direct_identifier: false,
                 title: offer.title.clone(),
                 bundle_id: offer.bundle_id.clone(),
                 app_store_id: offer.app_store_id.clone(),
@@ -25120,6 +24879,25 @@ for ($i = 0; $i -lt 60; $i++) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn nested_and_afc_install_errors_do_not_resend_the_ipa() {
+        for raw in [
+            "ERROR: Install failed. Got error \"APIInternalError\" with code 0x00000000: copyfile failed: No space left on device",
+            "AFC Write error: 18\nCopying to device... FAILED",
+            "Error Domain=NSPOSIXErrorDomain Code=28",
+        ] {
+            let message = format_process_error("ideviceinstaller.exe", 1, raw);
+            assert!(message.starts_with("На iPhone недостаточно места"), "{message}");
+            assert!(!install_failure_allows_upgrade_retry(&message, false));
+        }
+        for raw in ["AFC Write error: 30", "AFC Write error: 1", "Could not connect to lockdownd: Mux error. Exiting.",
+            "Could not start com.apple.mobile.installation_proxy: Password protected"] {
+            let message = format_process_error("ideviceinstaller", 1, raw);
+            assert!(!message.contains("Apple ID") && !message.contains("недостаточно места"), "{message}");
+            assert!(!install_failure_allows_upgrade_retry(&message, false));
+        }
+    }
+
+    #[test]
     fn store_listing_upgrade_logs_are_not_read_as_anisette() {
         let upgrade = "Uploading Happ.ipa --> PublicStaging/Happ.ipa\nUpgrading 'com.happproxy'\nERROR: Install failed. Got error \"DeviceOSVersionTooLow\" with code 0xe8008018";
         let message = format_process_error("ideviceinstaller.exe", 1, upgrade);
@@ -25263,14 +25041,17 @@ mod tests {
 
     #[test]
     fn installed_app_list_uses_compatible_placeholder_order_and_stock_fallback() {
-        let attempts = installed_app_list_attempts(None);
+        let attempts = installed_app_list_attempts(None, false);
         assert_eq!(&attempts[0][..4], ["list", "--user", "--placeholders", "--xml"]);
         let without_flag: Vec<_> = attempts[0].iter().filter(|arg| arg.as_str() != "--placeholders").cloned().collect();
         assert_eq!(attempts[1], without_flag);
         assert_eq!(attempts[2], ["list", "--user"]);
-        let targeted = installed_app_list_attempts(Some("test-udid"));
+        let targeted = installed_app_list_attempts(Some("test-udid"), false);
         assert_eq!(&targeted[0][..6], ["-u", "test-udid", "list", "--user", "--placeholders", "--xml"]);
         assert!(targeted.iter().any(|args| args[0] == "-n" && !args.contains(&"--placeholders".to_string())));
+        let wifi = installed_app_list_attempts(Some("test-udid"), true);
+        assert_eq!(&wifi[0][..3], ["-n", "-u", "test-udid"]);
+        assert_eq!(wifi.last(), Some(&targeted[2]));
     }
 
     #[test]
@@ -25768,6 +25549,8 @@ mod tests {
         assert!(super::try_cached_complete_ipa(&dir, "test.demo", Some("123456789"), Some("other@example.com"), Some("222")).is_none());
         assert!(super::try_cached_complete_ipa(&dir, "test.demo", Some("123456789"), Some("test@example.com"), None).is_none());
         let mut input = super::CatalogInstallInput {
+            export_account: None,
+            direct_identifier: false,
             title: "Demo".into(), bundle_id: "test.demo".into(), app_store_id: Some("123456789".into()),
             external_version_id: Some("111".into()), version: Some("1.0".into()), in_store: true,
             already_owned: true, min_ios: None, temporary_region: None, temporary_us_region: false,
@@ -25960,6 +25743,11 @@ mod tests {
             r#"{"level":"error","error":"failed to get account: failed to get item: illegal base64 data at input byte 0","success":false}"#,
             r#"{"level":"error","error":"failed to get account: failed to get item: The specified item could not be found in the keyring","success":false}"#,
             "Not logged in.",
+            "Session expired. Enter 2FA code to re-authenticate: Re-login failed: 2FA code rejected",
+            "Error: invalid response: empty songList [tried: volumeStore: skipped (kbsync generation failed); redownload: HTTP 200, songList empty]",
+            "Error: invalid response: empty songList [tried: redownload: HTTP 503, songList empty]",
+            "Could not load purchase history: HTTP 403",
+            "Error: curl: (6) Could not resolve host",
         ] {
             assert_eq!(parse_ipatool_list_versions(raw), None, "misread: {raw}");
         }
@@ -25997,8 +25785,28 @@ mod tests {
     }
 
     #[test]
+    fn direct_export_validates_one_identifier_and_survives_queue_replay() {
+        let input = |id: Option<&str>, bundle: &str| serde_json::from_value::<CatalogInstallInput>(serde_json::json!({
+            "title": "Test", "direct_identifier": true, "app_store_id": id, "bundle_id": bundle, "in_store": true
+        })).unwrap();
+        for entry in [input(Some("123456789"), ""), input(None, "com.example.reader")] {
+            let mut saved = normalize_catalog_install_input(entry).unwrap();
+            saved.export_account = Some("reader@example.com".into());
+            let replayed = normalize_catalog_install_input(serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap()).unwrap();
+            assert_eq!(catalog_job_subtitle(&saved), catalog_job_subtitle(&replayed));
+            assert!(replayed.direct_identifier);
+            assert_eq!(replayed.export_account, saved.export_account);
+        }
+        for entry in [input(Some("abc"), ""), input(None, "--other.flag"), input(Some("1"), "com.example"), input(None, "")] {
+            assert!(normalize_catalog_install_input(entry).is_err());
+        }
+    }
+
+    #[test]
     fn purchaseable_store_apps_pass_ownership_gate() {
         let base = CatalogInstallInput {
+            export_account: None,
+            direct_identifier: false,
             title: "App".into(),
             bundle_id: "com.example".into(),
             app_store_id: Some("123".into()),
@@ -27077,7 +26885,8 @@ Download error: storefront blocked";
         assert!(compare_versions("1.3.7-signum.1", "1.3.7") > 0);
         assert!(compare_versions("1.3.7-signum.2", "1.3.7-signum.1") > 0);
         assert!(compare_versions("1.3.8", "1.3.7-signum.9") > 0);
-        assert!(compare_versions("1.3.7-signum.1", KBSYNC_UPSTREAM_VERSION) >= 0);
+        assert!(compare_versions("1.3.7-signum.1", BUNDLED_IPATOOL_VERSION) < 0);
+        assert!(compare_versions("1.3.8-signum.1", BUNDLED_IPATOOL_VERSION) > 0);
         for (target, file) in [
             ("windows-x64", "ipatool-v5-1.3.7-signum.1.exe"),
             ("macos-arm64", "ipatool-v5-1.3.7-signum.1"),
@@ -27204,9 +27013,6 @@ fn main() {
                 // Запись автозапуска могли снести чистильщиком или другой
                 // сборкой — восстанавливаем по настройке, она главнее.
                 let _ = set_autostart(true);
-            }
-            if startup_settings.as_ref().is_some_and(|s| s.background_enabled) {
-                start_background_refresh(&app.handle());
             }
             if let Some(window) = app.get_webview_window("main") {
                 if silent_start {
@@ -27345,6 +27151,8 @@ fn main() {
             get_device_info,
             trust_device,
             list_installed_apps,
+            app_data_backup::device_preview,
+            store_regions::app_regions,
             enqueue_placeholder_restore,
             enqueue_catalog_install,
             enqueue_catalog_rollback,

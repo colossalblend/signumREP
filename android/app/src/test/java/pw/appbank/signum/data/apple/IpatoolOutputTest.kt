@@ -14,6 +14,47 @@ import pw.appbank.signum.data.apple.IpatoolOutput.Kind
  * Строки взяты из кода log_output/print_red_err движка, а не придуманы.
  */
 class IpatoolOutputTest {
+    @Test
+    fun directDownloadChecksAccountAndIdentifierInIpa() {
+        val file = java.io.File.createTempFile("store", ".ipa")
+        try {
+            java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+                fun plist(path: String, data: String) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(path))
+                    zip.write("""<?xml version="1.0"?><plist version="1.0"><dict>$data</dict></plist>""".toByteArray())
+                    zip.closeEntry()
+                }
+                plist("Payload/App.app/Info.plist", "<key>CFBundleIdentifier</key><string>com.example</string>")
+                plist("iTunesMetadata.plist", "<key>appleId</key><string>a@b.c</string><key>itemId</key><integer>389801252</integer>")
+            }
+            assertTrue(matchesStoreIpa(file, "A@b.c", "389801252"))
+            assertTrue(matchesStoreIpa(file, "a@b.c", "com.example"))
+            assertFalse(matchesStoreIpa(file, "other@b.c", "389801252"))
+            assertFalse(matchesStoreIpa(file, "a@b.c", "389801253"))
+            assertFalse(matchesStoreIpa(file, "a@b.c", "com.other"))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun nativeTargetSelectsExactlyOneFlag() {
+        assertEquals(listOf("-i", "389801252"), nativeTarget("389801252"))
+        assertEquals(listOf("-b", "ph.telegra.Telegraph"), nativeTarget("ph.telegra.Telegraph"))
+        listOf("", "--purchase", "00000000", "com..bad", "my app", "com.app -i 389801252").forEach {
+            assertTrue(runCatching { nativeTarget(it) }.isFailure)
+        }
+    }
+
+    @Test
+    fun ambiguousLicenseNeedsRealVersionsForThatTarget() {
+        val ok = """{"success":true,"bundleID":"com.app","externalVersionIdentifiers":["812345"]}"""
+        assertTrue(confirmedLicense(ok, "com.app"))
+        assertFalse(confirmedLicense(ok, "com.other"))
+        assertFalse(confirmedLicense(ok.replace("812345", "bad"), "389801252"))
+        assertFalse(confirmedLicense("""{"success":true}""", "389801252"))
+        expectFailure { confirmedLicense(ok.replace("true", "false"), "com.app") }
+    }
 
     private fun expectFailure(block: () -> Unit): IpatoolException {
         try {

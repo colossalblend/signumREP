@@ -529,10 +529,9 @@ export default function Settings() {
         <div className="mt-5 border-t border-white/[0.06] pt-5">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-semibold text-slate-200">Подготовка загрузок в фоне</div>
+              <div className="text-xs font-semibold text-slate-200">Фоновый режим</div>
               <p className="mt-1 text-[11px] leading-4 text-slate-500">
-                Автоматически подготавливает Apple ID для более быстрой загрузки версий.
-                Работает раз в час и запускается только в фоне.
+                Запускать Signum при входе в систему и оставлять в фоне после закрытия окна.
               </p>
             </div>
             <ToggleSwitch

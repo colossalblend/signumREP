@@ -2,7 +2,7 @@
 
 By default Signum Android uses its Kotlin App Store client (`AppStoreClient`) and
 the bundled Android SAP helper (`libsapsigner.so`). Since 2026-12-06 it can
-optionally run the desktop engine itself — ipatool-cpp 1.3.7 with the Signum
+optionally run the desktop engine itself — ipatool-cpp 1.3.8 with the Signum
 patches, built with the NDK — see «Нативный движок ipatool-cpp» below.
 
 ## 2026-10-15: routing fixes adapted from ipatool 1.1.8
@@ -74,10 +74,14 @@ on a plain JVM. `AppStoreClient.kt` compiles against stubbed Android classes.
 Not verified: the APK build with the Android SDK (CI does this) and live
 login/purchase/download on a device.
 
-## Нативный движок ipatool-cpp (2026-12-06)
+## Нативный движок ipatool-cpp (2026-12-18)
 
-Тот же движок v5, что у десктопа: ipatool-cpp 1.3.7 (Sorvigolova/ipatool) с
-патчами Signum 0001–0008 из `third_party/ipatool-cpp/patches`
+Таблица Kotlin в `StoreProtocol.kt` совпадает с 177 витринами `appstore.cpp` из
+v1.3.8. Для NDK r27 включён `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES`: без него
+системный макрос `PAGE_SIZE` конфликтует с константой в `MachImage.cpp`.
+
+Тот же движок v5, что у десктопа: ipatool-cpp 1.3.8 (Sorvigolova/ipatool) с
+патчами Signum 0001–0009 из `third_party/ipatool-cpp/patches`
 (`SIGNUM-VENDOR.md`). Патч 0007 собирает его NDK под Android (API 26+,
 `arm64-v8a`), libc++ статически; NEEDED — только `libz`/`libdl`/`libm`/`libc`,
 интерпретатор `/system/bin/linker64`, LOAD-выравнивание 16 КБ. Размер файла

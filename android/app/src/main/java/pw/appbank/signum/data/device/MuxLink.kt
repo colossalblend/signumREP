@@ -21,9 +21,11 @@ interface MuxLink : AutoCloseable {
 }
 
 /** Классический транспорт: USB bulk endpoints заявленного iPhone. */
-class UsbLink(private val usb: ClaimedAppleUsb) : MuxLink {
+class UsbLink(private val usb: ClaimedAppleUsb, private val checkActive: (() -> Unit)? = null) : MuxLink {
     override fun write(packet: ByteArray) {
-        val sent = usb.connection.bulkTransfer(usb.bulkOut, packet, packet.size, 4_000)
+        checkActive?.invoke()
+        val sent = usb.connection.bulkTransfer(usb.bulkOut, packet, packet.size, if (checkActive == null) 4_000 else 200)
+        if (checkActive != null && sent != packet.size) error("USB: incomplete preview write")
         if (sent < 0) error("USB: не удалось отправить пакет")
         // Хост-контроллер требует zero-length packet после кадра, кратного 512.
         if (packet.isNotEmpty() && packet.size % 512 == 0) {
@@ -31,8 +33,11 @@ class UsbLink(private val usb: ClaimedAppleUsb) : MuxLink {
         }
     }
 
-    override fun read(into: ByteArray, timeoutMs: Int): Int =
-        usb.connection.bulkTransfer(usb.bulkIn, into, into.size, timeoutMs)
+    override fun read(into: ByteArray, timeoutMs: Int): Int {
+        checkActive?.invoke()
+        val wait = if (checkActive == null) timeoutMs else timeoutMs.coerceIn(1, 100)
+        return usb.connection.bulkTransfer(usb.bulkIn, into, into.size, wait)
+    }
 
     override fun close() {}
 }

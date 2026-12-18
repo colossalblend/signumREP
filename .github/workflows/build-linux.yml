@@ -10,7 +10,12 @@ permissions:
   contents: read
 
 jobs:
+  engine:
+    uses: ./.github/workflows/build-ipatool-cpp.yml
+    with:
+      platform: linux
   linux:
+    needs: engine
     name: Linux AppImage and deb
     runs-on: ubuntu-22.04
     steps:
@@ -34,12 +39,19 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: ipatool-cpp-signum-*
+          path: engine-dist
+
       - name: Fetch Linux tools
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download tools-b42 -R "$GITHUB_REPOSITORY" -p signum-tools-linux-b42.tar.gz -D "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/signum-tools-linux-b42.tar.gz"
+          git restore -- linux_x64/SOURCE.json
+          python3 scripts/install-device-tools.py engine-dist linux-x64
 
       - name: chmod helper binaries
         run: |

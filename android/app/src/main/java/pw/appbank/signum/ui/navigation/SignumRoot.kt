@@ -110,6 +110,7 @@ import pw.appbank.signum.data.models.APP_VERSION
 import pw.appbank.signum.data.models.JobStatus
 import pw.appbank.signum.ui.SignumViewModel
 import pw.appbank.signum.ui.components.ActivationSheet
+import pw.appbank.signum.ui.components.AccountSwitcher
 import pw.appbank.signum.ui.components.InstallMethodSheet
 import pw.appbank.signum.ui.components.Panel
 import pw.appbank.signum.ui.components.PrimaryButton
@@ -161,6 +162,7 @@ fun SignumRoot(engine: SignumEngine) {
         // должно ни пропасть, ни открыться заново поверх уже пройденного.
         var showOnboarding by rememberSaveable { mutableStateOf(!engine.settings.onboardingSeen()) }
         val reduceMotion = state.settings.motionReduced
+        var launching by rememberSaveable { mutableStateOf(!reduceMotion && android.animation.ValueAnimator.areAnimatorsEnabled()) }
         Box(Modifier.fillMaxSize()) {
             val nav = rememberNavController()
             val haptic = LocalHapticFeedback.current
@@ -181,7 +183,7 @@ fun SignumRoot(engine: SignumEngine) {
             }
             // Поверх экрана открыто окно, которое закрывает его целиком: всё,
             // что под ним, не должно ни нажиматься, ни читаться TalkBack.
-            val overlayOpen = showOnboarding || state.clientOutdated != null
+            val overlayOpen = launching || showOnboarding || state.clientOutdated != null
 
             // Вкладки сохраняют своё состояние (прокрутку, сортировку, фильтры),
             // как в любом Android-приложении: раньше каждое переключение
@@ -220,6 +222,15 @@ fun SignumRoot(engine: SignumEngine) {
                 val inSettings = route == "settings" || route == "about"
                 SignumTopBar(
                     activeJobs = activeJobs,
+                    account = {
+                        AccountSwitcher(
+                            auth = state.auth,
+                            busy = activeJobs > 0 || state.accountBusy,
+                            nativeSession = { engine.useNative() && engine.native.hasSession(it) },
+                            onSwitch = vm::switchAccount,
+                            modifier = Modifier.weight(1.4f),
+                        )
+                    },
                     inSettings = inSettings,
                     onSettings = { if (!inSettings) nav.navigate("settings") { launchSingleTop = true } },
                     onQueue = { goTab("installs") },
@@ -369,7 +380,7 @@ fun SignumRoot(engine: SignumEngine) {
                     onCancel = vm::cancelInstallMethod,
                 )
             }
-            if (showOnboarding) {
+            if (showOnboarding && !launching) {
                 OnboardingScreen(
                     reduceMotion = reduceMotion,
                     onFinish = {
@@ -389,6 +400,9 @@ fun SignumRoot(engine: SignumEngine) {
                     onUpdate = vm::updateFromOutdatedGate,
                 )
             }
+            if (launching) {
+                LaunchMark(ready = !state.catalogLoading || state.clientOutdated != null) { launching = false }
+            }
         }
     }
 }
@@ -402,6 +416,7 @@ fun SignumRoot(engine: SignumEngine) {
 @Composable
 private fun SignumTopBar(
     activeJobs: Int,
+    account: @Composable RowScope.() -> Unit,
     inSettings: Boolean,
     onSettings: () -> Unit,
     onQueue: () -> Unit,
@@ -430,6 +445,8 @@ private fun SignumTopBar(
         Column(Modifier.weight(1f)) {
             Text(
                 "Signum",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = c.text,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
@@ -468,6 +485,7 @@ private fun SignumTopBar(
                 )
             }
         }
+        account()
         val btnShape = RoundedCornerShape(14.dp)
         // Лямбда semantics — не @Composable: подпись берём заранее.
         val settingsLabel = stringResource(R.string.about_nastroyki)

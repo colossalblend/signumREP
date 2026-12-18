@@ -6,10 +6,12 @@ import {
 import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { SignumLogo } from "./SignumLogo";
+import QuickAccount from "./QuickAccount";
 import { applyAppearance } from "../lib/appearance";
 import { command, setDetailedErrors } from "../lib/tauri";
 import type { AppSettings, AppVersionInfo } from "../types";
 import { preloadRoutes } from "../routes";
+import { startupReady, startupVisible } from "../lib/startup";
 import ClientOutdatedGate from "./ClientOutdatedGate";
 import { PageSkeleton } from "./Skeleton";
 
@@ -86,10 +88,18 @@ function useNavIndicator(asideRef: React.RefObject<HTMLElement | null>, pathname
 
 export default function Layout() {
   const appWindow = getCurrentWindow();
-  const [appVersion, setAppVersion] = useState("1.2.3");
+  const [appVersion, setAppVersion] = useState("");
+  const [launching, setLaunching] = useState(startupVisible);
+  useEffect(() => {
+    const show = () => setLaunching(false);
+    if (!startupVisible()) show();
+    window.addEventListener("signum:opened", show);
+    return () => window.removeEventListener("signum:opened", show);
+  }, []);
   // Прокручивается <main>, а не window: без сброса новая страница открывалась
   // на прокрутке предыдущей (например, «О приложении» снизу Настроек — в самом низу).
   const { pathname } = useLocation();
+  useEffect(() => { if (pathname !== "/") startupReady("catalog"); }, [pathname]);
   const mainRef = useRef<HTMLElement>(null);
   const asideRef = useRef<HTMLElement>(null);
   const indicatorRef = useNavIndicator(asideRef, pathname);
@@ -143,7 +153,8 @@ export default function Layout() {
         setDetailedErrors(settings.detailed_errors);
         applyAppearance(settings);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => startupReady("settings"));
     command<AppVersionInfo>("get_app_version_info")
       .then(info => setAppVersion(info.version))
       .catch(() => undefined);
@@ -161,7 +172,7 @@ export default function Layout() {
 
   return (
     <div className={`app-shell flex h-full ${isMac ? 'is-mac' : ''}`}>
-      {tour && (
+      {tour && !launching && (
         <TourBoundary key={tour.key} onClose={() => setTour(null)}>
           <TourOverlay startAt={tour.from} onClose={() => setTour(null)} />
         </TourBoundary>
@@ -192,6 +203,7 @@ export default function Layout() {
         </nav>
 
         <div className="mt-auto" data-no-drag>
+          {!tour && !launching && <QuickAccount />}
           <NavLink
             to="/settings"
             data-tour="nav-settings"

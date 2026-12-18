@@ -2,7 +2,10 @@ import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Download, History, Loader
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppCard from "./AppCard";
-import Checkbox from "./Checkbox";
+import StoreRegions from "./StoreRegions";
+import AccountPurchase from "./AccountPurchase";
+import { useDownloadAccount } from "./DownloadAccount";
+import { directExportInput, matchesStoreTarget, parseStoreTarget, type StoreTarget } from "../lib/storeSearch";
 import RollbackDialog from "./RollbackDialog";
 import { isTwoFactorError } from "../lib/auth";
 import { formatMinIos, formatVersionWithIos } from "../lib/format";
@@ -18,8 +21,6 @@ import type {
   StoreDeveloper,
   StoreRegionPlan,
   StoreSearchApp,
-  AppleAccountInfo,
-  AuthStatus,
 } from "../types";
 
 /** «1 приложение», «2 приложения», «5 приложений». */
@@ -262,12 +263,9 @@ export default function StoreSearch({
   const [devApps, setDevApps] = useState<StoreSearchApp[]>([]);
   const [devAppsLoading, setDevAppsLoading] = useState(false);
   const [devAppsError, setDevAppsError] = useState("");
-  const [purchaseDialog, setPurchaseDialog] = useState(false);
-  const [purchaseAccounts, setPurchaseAccounts] = useState<AppleAccountInfo[]>([]);
-  const [purchaseAccountEmails, setPurchaseAccountEmails] = useState<string[]>([]);
-  const [purchaseBusy, setPurchaseBusy] = useState(false);
-  const [purchaseError, setPurchaseError] = useState("");
-  const [purchaseResult, setPurchaseResult] = useState("");
+  const target = useMemo(() => parseStoreTarget(query), [query]);
+  const [directError, setDirectError] = useState("");
+  const download = useDownloadAccount();
 
   const storeRequestRef = useRef(0);
   const devRequestRef = useRef(0);
@@ -278,7 +276,15 @@ export default function StoreSearch({
   const versionsCountRef = useRef(-1);
 
   useEffect(() => {
-    const text = query.trim();
+    setDirectError("");
+    setStoreError("");
+    if (target) {
+      ++devAppsRequestRef.current;
+      setOpenDev(null);
+      setDevAppsError("");
+      setStoreHits([]);
+    }
+    const text = target?.value ?? query.trim();
     if (text.length < 2) {
       storeRequestRef.current += 1;
       setStoreHits([]);
@@ -305,7 +311,7 @@ export default function StoreSearch({
         });
     }, 280);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [query, target]);
 
   useEffect(() => {
     if (!offer) setRegionPlan(null);
@@ -459,7 +465,7 @@ export default function StoreSearch({
       app_title: hit.name,
       title: hit.name,
       version: "",
-      bundle_id: "",
+      bundle_id: hit.bundleId ?? "",
       app_store_id: hit.appStoreId,
       ...(hit.iconUrl ? { icon_url: hit.iconUrl } : {}),
       in_store: !gone && !hit.foundOnAccount,
@@ -545,13 +551,19 @@ export default function StoreSearch({
     }
   }
 
-  async function queueExport(selected: CatalogInstallOffer) {
-    if (!confirmRegionMove("скачает файл")) return;
+  async function queueExport(selected: CatalogInstallOffer | StoreTarget) {
+    const direct = "kind" in selected;
+    if (busy || (!direct && !confirmRegionMove("скачает файл"))) return;
+    setDirectError("");
     setBusy(true);
     setActionError("");
     try {
+      const email = await download.choose();
+      if (!email) return;
       await command<string>("enqueue_catalog_export", {
-        input: {
+        input: !direct ? {
+          export_account: email,
+          temporary_region: regionPlan?.action === "switch" ? regionPlan.targetRegion : null,
           title: selected.title,
           bundle_id: selected.bundle_id,
           app_store_id: selected.app_store_id,
@@ -560,12 +572,13 @@ export default function StoreSearch({
           min_ios: selected.min_ios ?? null,
           version: chosenVersion?.version ?? selected.version,
           external_version_id: chosenVersion?.externalVersionId,
-        },
+        } : { ...directExportInput(selected), export_account: email },
       });
       setOffer(null);
       navigate("/installs");
     } catch (error) {
-      setActionError(errorMessage(error));
+      if (direct) setDirectError(errorMessage(error));
+      else setActionError(errorMessage(error));
     } finally {
       setBusy(false);
     }
@@ -581,7 +594,7 @@ export default function StoreSearch({
   // не нашлось, раздел просто не появляется.
   useEffect(() => {
     const text = query.trim();
-    if (text.length < 2) {
+    if (target || text.length < 2) {
       devRequestRef.current += 1;
       setDevHits([]);
       setDevError("");
@@ -607,7 +620,7 @@ export default function StoreSearch({
         });
     }, 320);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [query, target]);
 
   function togglePicked(appStoreId: string) {
     setPicked(prev => {
@@ -627,6 +640,8 @@ export default function StoreSearch({
     if (!picked.size || batchBusy) return;
     setBatchBusy(true);
     setActionError("");
+    const email = await download.choose().catch(error => { setActionError(errorMessage(error)); return null; });
+    if (!email) { setBatchBusy(false); return; }
     const chosen = devApps.filter(hit => picked.has(hit.appStoreId));
     logUi("нажал «Скачать отмеченные»", `${chosen.length} шт · ${openDev?.name ?? ""}`);
     const failed: string[] = [];
@@ -634,6 +649,7 @@ export default function StoreSearch({
       try {
         await command<string>("enqueue_catalog_export", {
           input: {
+            export_account: email,
             title: hit.name,
             bundle_id: "",
             app_store_id: hit.appStoreId,
@@ -657,53 +673,6 @@ export default function StoreSearch({
     }
     setPicked(new Set());
     navigate("/installs");
-  }
-
-  async function openBulkPurchase() {
-    setPurchaseError("");
-    setPurchaseResult("");
-    try {
-      const auth = await command<AuthStatus>("get_auth_status");
-      const ready = auth.accounts.filter(account => account.session_saved || account.active);
-      setPurchaseAccounts(ready);
-      setPurchaseAccountEmails(ready.map(account => account.email));
-      if (!ready.length) setPurchaseError("Нет сохранённых Apple ID. Войдите в аккаунты на странице «Аккаунт».");
-      setPurchaseDialog(true);
-    } catch (error) {
-      setPurchaseError(errorMessage(error));
-      setPurchaseDialog(true);
-    }
-  }
-
-  async function purchasePickedOnAccounts() {
-    const chosen = devApps.filter(hit => picked.has(hit.appStoreId));
-    if (!chosen.length || !purchaseAccountEmails.length || purchaseBusy) return;
-    if (!window.confirm(
-      `Будет выполнена покупка ${chosen.length} приложений на ${purchaseAccountEmails.length} Apple ID. Платные приложения могут привести к списанию средств на каждом аккаунте. Продолжить?`,
-    )) return;
-    setPurchaseBusy(true);
-    setPurchaseError("");
-    try {
-      const result = await command<{
-        results: { email: string; ok: number; failed: string[]; warnings: string[] }[];
-        restoredAccount?: string | null;
-        restoreError?: string | null;
-      }>("purchase_apps_on_accounts", {
-        input: {
-          confirmed: true,
-          items: chosen.map(hit => ({ appStoreId: hit.appStoreId, title: hit.name })),
-          accountEmails: purchaseAccountEmails,
-        },
-      });
-      const summary = result.results.map(row => `${row.email}: ${row.ok} куплено${row.failed.length ? `, ошибок ${row.failed.length}` : ""}${row.warnings.length ? `, предупреждений ${row.warnings.length}` : ""}`).join("\n");
-      setPurchaseResult(`${summary}${result.restoredAccount ? `\nАктивный Apple ID восстановлен: ${result.restoredAccount}.` : ""}`);
-      if (result.restoreError) setPurchaseError(`Не удалось вернуться к исходному Apple ID. Войдите в него на странице «Аккаунт»: ${result.restoreError}`);
-      if (result.results.every(row => row.failed.length === 0)) setPicked(new Set());
-    } catch (error) {
-      setPurchaseError(errorMessage(error));
-    } finally {
-      setPurchaseBusy(false);
-    }
   }
 
   async function showDeveloper(dev: StoreDeveloper) {
@@ -730,7 +699,8 @@ export default function StoreSearch({
   }, [storeSearching, devSearching, onSearchingChange]);
   useEffect(() => () => onSearchingChange?.(false), [onSearchingChange]);
 
-  const shownHits = tourShowHits ? tourSearchHits : storeHits;
+  const shownHits = tourShowHits ? tourSearchHits : target ? storeHits.filter(hit =>
+    matchesStoreTarget(target, [hit.appStoreId], [hit.bundleId ?? ""])) : storeHits;
 
   // Одно приложение — одна карточка. Если App Store ID результата совпадает с
   // приложением каталога, показываем карточку каталога (у неё проверенные
@@ -797,7 +767,20 @@ export default function StoreSearch({
 
   return (
     <div>
-      {storeError && (
+      {download.picker}
+      {target && !tourDemo && (
+        <div className="panel flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="min-w-0">
+            <p className="break-all text-sm font-semibold">{target.kind === "id" ? "App Store ID" : "Bundle ID"} · {target.value}</p>
+            <p className="mt-1 text-xs text-muted">{storeError ? "Поиск недоступен. " : showEmpty ? "Точных совпадений нет. " : ""}Скачать из покупок или получить бесплатно.</p>
+          </div>
+          <button type="button" className="btn-primary" disabled={busy} onClick={() => void queueExport(target)}>
+            {busy ? <LoaderCircle size={15} className="animate-spin" /> : <Download size={15} />} Скачать IPA
+          </button>
+          {directError && <p role="alert" className="w-full text-xs text-rose-300">{directError}</p>}
+        </div>
+      )}
+      {storeError && !target && (
         <p className="mt-4 rounded-xl border border-rose-400/15 bg-rose-400/5 px-4 py-3 text-xs text-rose-300">
           {storeError}
         </p>
@@ -875,14 +858,10 @@ export default function StoreSearch({
                 )}
               </button>
 
-              <button
-                type="button"
-                disabled={!picked.size || batchBusy || purchaseBusy}
-                onClick={() => void openBulkPurchase()}
-                className="btn-secondary px-4 py-2 text-xs disabled:opacity-40"
-              >
-                <ShoppingBag size={14} />Купить на Apple ID{picked.size ? ` · ${picked.size}` : ""}
-              </button>
+              <AccountPurchase compact disabled={batchBusy} onSuccess={() => setPicked(new Set())}
+                items={devApps.filter(hit => picked.has(hit.appStoreId)).map(hit => ({
+                  appStoreId: hit.appStoreId, bundleId: hit.bundleId, title: hit.name, removedFromStore: hit.removedFromStore,
+                }))} />
 
               <span className="text-[11px] leading-4 text-slate-500">
                 Apple отдаёт только то, что сейчас в магазине. Снятые с продажи
@@ -979,7 +958,7 @@ export default function StoreSearch({
               </div>
             )}
 
-            {showEmpty && devHits.length === 0 && (
+            {showEmpty && !target && devHits.length === 0 && (
               <div className="panel col-span-full px-6 py-10 text-center">
                 <Search className="mx-auto text-slate-600" size={28} />
                 <p className="mt-3 text-sm font-semibold text-slate-300">Ничего не найдено</p>
@@ -1063,20 +1042,9 @@ export default function StoreSearch({
               </button>
             </div>
 
-            <div className={`mt-5 flex items-start gap-3 rounded-xl border p-4 ${
-              offer.source === "app_store"
-                ? "border-emerald-400/20 bg-emerald-400/10"
-                : "border-amber-400/20 bg-amber-400/10"
-            }`}>
-              <Store size={18} className="mt-0.5 text-brand-300" />
-              <div>
-                <div className="text-sm font-semibold text-slate-100">
-                  {offer.source === "app_store" ? "App Store" : "Нет в App Store"}
-                </div>
-                <p className="mt-1 text-xs leading-5 text-slate-400">{offer.message}</p>
-              </div>
-            </div>
+            {offer.source === "restore" && <p className="mt-3 text-xs text-muted">{offer.message}</p>}
 
+            {offer.in_store && offer.app_store_id && <StoreRegions appStoreId={offer.app_store_id} />}
             <div className="mt-5 rounded-xl border border-white/[0.08] p-3">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-xs font-semibold text-slate-200">Версия для скачивания</span>
@@ -1271,6 +1239,10 @@ export default function StoreSearch({
                   Купить на Apple ID
                 </button>
               )}
+              {offer.source === "app_store" && offer.in_store && offer.app_store_id && (
+                <AccountPurchase disabled={busy || purchasing} onSuccess={() => void loadVersions(offer, true)}
+                  items={[{ appStoreId: offer.app_store_id, title: offer.title, bundleId: offer.bundle_id }]} />
+              )}
               <button className="btn-secondary w-full" disabled={busy} onClick={() => setOffer(null)}>
                 Отмена
               </button>
@@ -1312,61 +1284,6 @@ export default function StoreSearch({
         />
       )}
 
-      {purchaseDialog && (
-        <div className="fixed inset-0 z-[70] grid place-items-center bg-black/70 p-6 backdrop-blur-md" onMouseDown={() => !purchaseBusy && setPurchaseDialog(false)}>
-          <section className="panel max-h-[85vh] w-full max-w-lg overflow-y-auto p-6" onMouseDown={event => event.stopPropagation()}>
-            <header className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-bold">Покупка на нескольких Apple ID</h2>
-                <p className="mt-1 text-xs leading-5 text-slate-500">
-                  Выбрано приложений: {picked.size}. Выберите сохранённые Apple ID для покупки.
-                </p>
-              </div>
-              <button className="rounded-lg p-2 text-slate-500 hover:bg-white/5 hover:text-white" disabled={purchaseBusy} onClick={() => setPurchaseDialog(false)} aria-label="Закрыть"><X size={18} /></button>
-            </header>
-            <div className="mt-4 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-3 text-xs leading-5 text-amber-100/80">
-              Платные приложения могут списать деньги отдельно с каждого Apple ID. Проверьте регион и способ оплаты аккаунтов перед покупкой.
-            </div>
-            {purchaseAccounts.length > 0 && (
-              <div className="mt-4 space-y-2">
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    checked={purchaseAccountEmails.length === purchaseAccounts.length}
-                    onChange={checked => setPurchaseAccountEmails(checked ? purchaseAccounts.map(account => account.email) : [])}
-                    disabled={purchaseBusy}
-                    label="Выбрать все сохранённые аккаунты"
-                  />
-                </div>
-                {purchaseAccounts.map(account => (
-                  <div key={account.email} className="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-black/10 px-3 py-2.5">
-                    <Checkbox
-                      checked={purchaseAccountEmails.includes(account.email)}
-                      onChange={checked => setPurchaseAccountEmails(current => checked
-                        ? [...current, account.email]
-                        : current.filter(email => email !== account.email))}
-                      disabled={purchaseBusy}
-                      aria-label={`Выбрать ${account.email}`}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-semibold text-slate-200">{account.email}</div>
-                      <div className="text-[10px] text-slate-600">{account.active ? "Активный аккаунт" : "Сохранённый аккаунт"}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-            {purchaseError && <p role="alert" className="mt-4 whitespace-pre-wrap text-xs leading-5 text-rose-300">{purchaseError}</p>}
-            {purchaseResult && <p role="status" className="mt-4 whitespace-pre-wrap rounded-xl border border-emerald-400/15 bg-emerald-400/[0.05] p-3 text-xs leading-5 text-emerald-200">{purchaseResult}</p>}
-            <div className="mt-5 flex flex-wrap justify-end gap-2">
-              <button className="btn-secondary" disabled={purchaseBusy} onClick={() => setPurchaseDialog(false)}>Закрыть</button>
-              <button className="btn-primary" disabled={purchaseBusy || !purchaseAccountEmails.length || !picked.size} onClick={() => void purchasePickedOnAccounts()}>
-                {purchaseBusy ? <LoaderCircle size={14} className="animate-spin" /> : <ShoppingBag size={14} />}
-                {purchaseBusy ? "Покупаем…" : "Подтвердить покупку"}
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
     </div>
   );
 }

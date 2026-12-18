@@ -9,6 +9,7 @@ plugins {
 android {
     namespace = "com.appbank.signum"
     compileSdk = 37
+    sourceSets["main"].assets.srcDir("../../assets/startup")
 
     defaultConfig {
         applicationId = "com.appbank.signum"

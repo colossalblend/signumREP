@@ -8,9 +8,17 @@
     <title>Signum</title>
     <!-- Оформление до первой отрисовки (тема, дизайн, акцент): см. src/lib/appearance.ts -->
     <script src="/appearance-boot.js"></script>
+    <link rel="stylesheet" href="/src/styles/startup.css" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="startup" role="status" aria-label="Запуск Signum" data-tauri-drag-region>
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="/assets/signum-icon.png" />
+        <img src="/assets/startup/signum-intro.webp" width="112" height="112" alt="" draggable="false" />
+      </picture>
+      <strong>Signum</strong>
+    </div>
+    <div id="root" inert></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

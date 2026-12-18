@@ -9,6 +9,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -57,6 +58,7 @@ object StoreSearch {
     fun normalizeQuery(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
+        if (isBundleId(trimmed)) return trimmed
         extractAppleId(trimmed)?.let { return it }
         val compact = trimmed.filterNot(Char::isWhitespace)
         if (isAdamId(compact)) return compact
@@ -69,8 +71,16 @@ object StoreSearch {
         return digits.length in 8..12 && digits.all { it in '0'..'9' }
     }
 
-    private val urlId = Regex("""(?i)(?:apps\.apple\.com|itunes\.apple\.com|itms-apps:)\S*/id(\d{8,12})""")
-    private val queryId = Regex("""(?i)(?:\?|&)id=(\d{8,12})""")
+    private val bundlePattern = Regex("[a-zA-Z][a-zA-Z0-9-]*(?:\\.[a-zA-Z0-9-]+)+")
+
+    fun isBundleId(value: String): Boolean = value.length <= 255 && bundlePattern.matches(value)
+
+    fun directId(raw: String): String? = normalizeQuery(raw)?.takeIf {
+        (isAdamId(it) && it.first() != '0') || isBundleId(it)
+    }
+
+    private val urlId = Regex("""(?i)(?:apps\.apple\.com|itunes\.apple\.com|itms-apps:)\S*/id(\d{8,12})(?!\d)""")
+    private val queryId = Regex("""(?i)(?:\?|&)id=(\d{8,12})(?!\d)""")
     private val tokenId = Regex("""(?i)(?:^|[^a-z0-9])id\s*(\d{8,12})(?:[^0-9]|$)""")
 
     fun extractAppleId(raw: String): String? =
@@ -116,6 +126,9 @@ object StoreSearch {
         ownedOnAccount: (suspend (String) -> Boolean)? = null,
     ): List<AppStoreSearchHit> = coroutineScope {
         val query = normalizeQuery(rawQuery) ?: return@coroutineScope emptyList()
+        if (isBundleId(query)) return@coroutineScope withContext(Dispatchers.IO) {
+            itunesSearch(query).filter { it.bundleId.equals(query, ignoreCase = true) && isAdamId(it.adamId) }
+        }
         val magic = queryVariants(query).map { variant ->
             async(Dispatchers.IO) { suspendRunCatching { appMagic(variant, query) } }
         }
@@ -124,6 +137,7 @@ object StoreSearch {
         val firstError = magicResults.firstNotNullOfOrNull { it.exceptionOrNull() }
             ?.takeIf { it !is CancellationException }
         var hits = mergeHits(magicResults.mapNotNull { it.getOrNull() }, itunes.await())
+        if (isAdamId(query)) hits = hits.filter { it.adamId == query }
         if (isAdamId(query) && hits.none { it.adamId == query } && ownedOnAccount != null) {
             if (ownedOnAccount(query)) {
                 hits = listOf(AppStoreSearchHit(adamId = query, name = "Приложение $query", foundOnAccount = true)) + hits
@@ -250,8 +264,11 @@ object StoreSearch {
     }
 
     private fun itunesSearch(query: String): List<AppStoreSearchHit> {
-        val pages = if (query.all { it in '0'..'9' }) {
-            listOf(itunesGet(ITUNES_LOOKUP, "id" to query, "entity" to "software"))
+        val pages = if (isAdamId(query) || isBundleId(query)) {
+            val key = if (isBundleId(query)) "bundleId" else "id"
+            listOf("ru", "us").map { country ->
+                itunesGet(ITUNES_LOOKUP, key to query, "entity" to "software", "country" to country)
+            }
         } else {
             listOf("ru", "us").map { country ->
                 itunesGet(ITUNES_SEARCH, "term" to query, "entity" to "software", "country" to country, "limit" to "50")

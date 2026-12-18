@@ -30,6 +30,19 @@ use store::BackupSummary;
 
 pub const PROGRESS_EVENT: &str = "app-data-progress";
 
+#[tauri::command]
+pub async fn device_preview(udid: String) -> Option<(&'static str, String)> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::time::Duration;
+
+    let (source, bytes) = tokio::time::timeout(Duration::from_secs(4), device::preview(&udid))
+        .await
+        .ok()??;
+    let mut url = String::from("data:image/png;base64,");
+    STANDARD.encode_string(bytes, &mut url);
+    Some((source, url))
+}
+
 pub fn root_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
@@ -138,6 +151,7 @@ pub async fn list_app_data_backups(app: AppHandle) -> Result<BackupList, String>
 
 #[tauri::command]
 pub async fn delete_app_data_backup(app: AppHandle, id: String) -> Result<(), String> {
+    let _guard = ops::device_lock().try_lock().map_err(|_| "Дождитесь завершения операции с iPhone.")?;
     let root = root_dir(&app)?;
     tokio::task::spawn_blocking(move || store::delete(&root, &id))
         .await
@@ -148,6 +162,7 @@ pub async fn delete_app_data_backup(app: AppHandle, id: String) -> Result<(), St
 /// приложений не трогаются.
 #[tauri::command]
 pub async fn clear_app_data_device_cache(app: AppHandle) -> Result<(), String> {
+    let _guard = ops::device_lock().try_lock().map_err(|_| "Дождитесь завершения операции с iPhone.")?;
     let root = root_dir(&app)?;
     tokio::task::spawn_blocking(move || {
         let dir = store::device_cache_dir(&root);

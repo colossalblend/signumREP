@@ -13,6 +13,11 @@ name: Build ipatool-cpp (engine v5)
 # android/app/src/main/jniLibs/<ABI>/libipatool.so — см. android/ENGINE.md.
 
 "on":
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        required: true
   workflow_dispatch:
   push:
     paths:
@@ -27,25 +32,14 @@ permissions:
 
 jobs:
   unix:
+    if: inputs.platform != 'windows'
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    # Keep glibc <= 2.35; use a native runner for each macOS slice.
+    runs-on: ${{ matrix.name == 'linux-amd64' && 'ubuntu-22.04' || matrix.name == 'macOS-arm64' && 'macos-15' || 'macos-15-intel' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Не ubuntu-latest: там уже 26.04 (glibc 2.43), и бинарь требовал
-          # GLIBC_2.43 (sqrtf, __memset_explicit_chk) — на Ubuntu 22.04/24.04,
-          # Debian 12/13 движок не запускался вовсе. glibc линкуется динамически,
-          # поэтому собираем на самом старом образе; проверка ниже.
-          - name: linux-amd64
-            os: ubuntu-22.04
-            arch: ""
-          - name: macOS-arm64
-            os: macos-15            # Apple Silicon
-            arch: arm64
-          - name: macOS-amd64
-            os: macos-15-intel      # последний Intel-образ
-            arch: x86_64
+        name: ${{ fromJSON(inputs.platform == 'macos' && '["macOS-arm64","macOS-amd64"]' || inputs.platform == 'linux' && '["linux-amd64"]' || '["linux-amd64","macOS-arm64","macOS-amd64"]') }}
     steps:
       - uses: actions/checkout@v5
 
@@ -59,10 +53,7 @@ jobs:
             libcurl4-openssl-dev libminizip-dev zlib1g-dev libbz2-dev
 
       - name: Build (static)
-        run: |
-          ARCH_OPT=()
-          if [ -n "${{ matrix.arch }}" ]; then ARCH_OPT=(--arch "${{ matrix.arch }}"); fi
-          ./scripts/build-ipatool-cpp.sh --static "${ARCH_OPT[@]}" --out dist
+        run: ./scripts/build-ipatool-cpp.sh --static --out dist
 
       - name: Check glibc baseline (Linux)
         if: runner.os == 'Linux'
@@ -93,7 +84,7 @@ jobs:
   linux-arm64:
     name: linux-arm64
     runs-on: ubuntu-22.04-arm   # старый glibc, как у linux-amd64
-    if: ${{ !github.event.repository.private }}
+    if: ${{ !inputs.platform && !github.event.repository.private }}
     steps:
       - uses: actions/checkout@v5
 
@@ -127,6 +118,7 @@ jobs:
           if-no-files-found: error
 
   android:
+    if: ${{ !inputs.platform }}
     name: android-${{ matrix.abi }}
     runs-on: ubuntu-latest
     strategy:
@@ -181,6 +173,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    if: ${{ !inputs.platform || inputs.platform == 'windows' }}
     name: windows-amd64
     runs-on: windows-2022     # VS 2022; windows-latest уже на VS 2026
     env:

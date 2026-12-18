@@ -401,7 +401,6 @@ pub(crate) async fn import_ipa_downloader_account(
     }
     let passphrase = signum_passphrase(&app).ok_or("Не удалось получить ключ сессии Signum")?;
 
-    let _kbsync_cancel = crate::KbsyncCancelGuard::new();
     let _guard = crate::lock_ipatool(&state.ipatool_lock, "переноса из IPA Downloader").await;
     crate::cleanup_stale_cookie_lock(false);
 

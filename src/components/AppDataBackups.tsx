@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { open, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { Archive, Download, FileUp, HardDriveDownload, KeyRound, LoaderCircle, RotateCcw, Save, Trash2, TriangleAlert, Upload, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   APP_DATA_FILE_FILTER,
   APP_DATA_PROGRESS_EVENT,
@@ -15,18 +15,23 @@ import {
 import type { AppDataBackup, AppDataBackupList, AppDataFileSummary, AppDataProgress } from "../lib/appData";
 import { command, errorMessage, logUi } from "../lib/tauri";
 import type { InstalledApp } from "../types";
-import SelectMenu from "./SelectMenu";
 import ToggleSwitch from "./ToggleSwitch";
 
 type Props = {
   /** Выбранный iPhone; без него доступны только список, экспорт и импорт. */
   udid?: string | null;
-  /** Установленные приложения (если список уже загружен) — для «Сохранить данные». */
-  apps?: InstalledApp[];
+  deviceName?: string;
+  apps: InstalledApp[];
+  appsLoading: boolean;
+  appsError: string;
+  loadApps: () => Promise<void>;
+  onBusy: (busy: boolean) => void;
   /** Файл, открытый двойным щелчком (.signumapp / .imazingapp). */
   importPath?: string | null;
   onImportPathHandled?: () => void;
 };
+
+export type BackupActions = { save: (app: InstalledApp) => void };
 
 type Operation = {
   opId: string;
@@ -40,7 +45,7 @@ type Panel =
   | { kind: "none" }
   | { kind: "export"; backup: AppDataBackup }
   | { kind: "import"; path: string; summary: AppDataFileSummary | null }
-  | { kind: "save" };
+  | { kind: "save"; udid: string };
 
 function formatDate(unix: number): string {
   return unix ? new Date(unix * 1000).toLocaleString("ru-RU", { dateStyle: "medium", timeStyle: "short" }) : "—";
@@ -51,7 +56,7 @@ function fileName(path: string): string {
 }
 
 /** Раздел «Резервные копии данных» на экране «Устройства». */
-export default function AppDataBackups({ udid, apps = [], importPath, onImportPathHandled }: Props) {
+export default forwardRef<BackupActions, Props>(function AppDataBackups({ udid, deviceName, apps, appsLoading, appsError, loadApps, onBusy, importPath, onImportPathHandled }, ref) {
   const [list, setList] = useState<AppDataBackupList | null>(null);
   const [loadError, setLoadError] = useState("");
   const [panel, setPanel] = useState<Panel>({ kind: "none" });
@@ -63,15 +68,26 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
   const [saveBundle, setSaveBundle] = useState("");
+  const [query, setQuery] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+  const [statusError, setStatusError] = useState("");
+  const section = useRef<HTMLElement>(null);
+  const listRequest = useRef(0);
+  const openedPath = useRef<string | null>(null);
+  const busy = working || !!operation;
+  useEffect(() => onBusy(busy), [busy, onBusy]);
   const [needsBackupPassword, setNeedsBackupPassword] = useState<boolean | null>(null);
   const opRef = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
+    const request = ++listRequest.current;
     try {
-      setList(await command<AppDataBackupList>("list_app_data_backups"));
+      const result = await command<AppDataBackupList>("list_app_data_backups");
+      if (request !== listRequest.current) return;
+      setList(result);
       setLoadError("");
     } catch (e) {
-      setLoadError(errorMessage(e));
+      if (request === listRequest.current) setLoadError(errorMessage(e));
     }
   }, []);
 
@@ -87,31 +103,54 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
     }).then(fn => {
       if (alive) unlisten = fn;
       else fn();
-    }).catch(() => undefined);
+    }).catch(e => { if (alive) setError(`Не удалось подключить индикатор прогресса: ${errorMessage(e)}`); });
     return () => {
       alive = false;
       unlisten?.();
     };
   }, []);
 
-  const resetPanel = () => {
+  const resetPanel = useCallback(() => {
     setPanel({ kind: "none" });
     setPassword("");
     setRepeat("");
     setError("");
-  };
+  }, []);
+
+  useEffect(() => {
+    if (panel.kind !== "save") return;
+    if (!udid || panel.udid !== udid) {
+      resetPanel();
+      return;
+    }
+    let active = true;
+    void deviceBackupStatus(udid).then(status => {
+      if (!active) return;
+      if (status.udid !== udid) setStatusError("Устройство изменилось. Обновите список устройств.");
+      else setNeedsBackupPassword(status.will_encrypt);
+    }).catch(e => { if (active) setStatusError(errorMessage(e)); });
+    return () => { active = false; };
+  }, [udid, panel, resetPanel]);
+
+  useEffect(() => {
+    if (panel.kind !== "none" || operation) section.current?.scrollIntoView({ block: "start" });
+  }, [panel, operation?.opId]);
 
   // Файл открыт из системы — сразу показываем импорт.
   useEffect(() => {
-    if (!importPath) return;
+    if (!importPath) {
+      openedPath.current = null;
+      return;
+    }
+    if (busy || openedPath.current === importPath) return;
+    openedPath.current = importPath;
+    resetPanel();
     setDone("");
-    setError("");
-    setPassword("");
     setPanel({ kind: "import", path: importPath, summary: null });
     void inspect(importPath, "");
     onImportPathHandled?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [importPath]);
+  }, [importPath, busy]);
 
   async function inspect(path: string, filePassword: string) {
     setWorking(true);
@@ -130,13 +169,19 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
 
   async function pickImport() {
     setDone("");
-    setError("");
-    const picked = await open({ multiple: false, directory: false, filters: APP_DATA_FILE_FILTER });
-    const path = Array.isArray(picked) ? picked[0] : picked;
-    if (!path) return;
-    setPassword("");
-    setPanel({ kind: "import", path, summary: null });
-    await inspect(path, "");
+    resetPanel();
+    setWorking(true);
+    try {
+      const picked = await open({ multiple: false, directory: false, filters: APP_DATA_FILE_FILTER });
+      const path = Array.isArray(picked) ? picked[0] : picked;
+      if (!path) return;
+      setPanel({ kind: "import", path, summary: null });
+      await inspect(path, "");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setWorking(false);
+    }
   }
 
   async function runImport() {
@@ -161,17 +206,17 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
   const exportReady = !protect || ([...password].length >= MIN_FILE_PASSWORD && password === repeat);
 
   async function runExport() {
-    if (panel.kind !== "export" || !exportReady) return;
+    if (panel.kind !== "export" || !exportReady || busy) return;
     const backup = panel.backup;
     const base = (backup.app_name || backup.bundle_id).replace(/[\\/:*?"<>|]+/g, " ").trim() || "app";
-    const path = await saveFileDialog({
-      defaultPath: `${base}${backup.app_version ? ` ${backup.app_version}` : ""}.signumapp`,
-      filters: SIGNUMAPP_FILTER,
-    });
-    if (!path) return;
     setWorking(true);
     setError("");
     try {
+      const path = await saveFileDialog({
+        defaultPath: `${base}${backup.app_version ? ` ${backup.app_version}` : ""}.signumapp`,
+        filters: SIGNUMAPP_FILTER,
+      });
+      if (!path) return;
       const saved = await command<string>("export_app_data_backup", {
         input: { id: backup.id, path, password: protect ? password : null },
       });
@@ -186,27 +231,32 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
 
   async function remove(backup: AppDataBackup) {
     if (!window.confirm(`Удалить копию данных «${backup.app_name || backup.bundle_id}» от ${formatDate(backup.created_at)}?`)) return;
-    setError("");
+    resetPanel();
+    setDone("");
+    setWorking(true);
     try {
       await command("delete_app_data_backup", { id: backup.id });
       await refresh();
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setWorking(false);
     }
   }
 
   async function restore(backup: AppDataBackup) {
-    if (!udid || operation) return;
+    if (!udid || busy) return;
     const name = backup.app_name || backup.bundle_id;
     if (!window.confirm(
-      `Вернуть на iPhone данные «${name}» из копии от ${formatDate(backup.created_at)}?\n\n`
+      `Вернуть данные «${name}» из копии от ${formatDate(backup.created_at)} на ${deviceName || "iPhone"} (${udid.slice(-6)})?\n\n`
       + "Текущие данные этого приложения на телефоне будут заменены. Приложение должно быть установлено. "
       + "iPhone перезагрузится. Если телефон откажет из‑за «Локатора», временно выключите «Найти iPhone».",
     )) return;
     const opId = newOperationId();
     opRef.current = opId;
     setDone("");
-    setError("");
+    resetPanel();
+    setCancelling(false);
     setOperation({ opId, kind: "restore", backupId: backup.id, percent: 0, message: "Подключение к iPhone" });
     try {
       await command("restore_app_data_backup", { input: { op_id: opId, id: backup.id, udid } });
@@ -219,25 +269,39 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
     }
   }
 
-  async function openSave() {
+  function openSave(app?: InstalledApp) {
+    if (!udid || busy || app?.is_placeholder) return;
+    resetPanel();
     setDone("");
-    setError("");
-    setPassword("");
+    setSaveBundle(app?.bundle_id ?? "");
+    setQuery("");
+    setStatusError("");
     setNeedsBackupPassword(null);
-    setPanel({ kind: "save" });
+    setPanel({ kind: "save", udid });
+    if (!app) void loadApps();
+  }
+
+  useImperativeHandle(ref, () => ({ save: openSave }));
+
+  async function cancel() {
+    if (!operation || cancelling) return;
+    setCancelling(true);
     try {
-      setNeedsBackupPassword((await deviceBackupStatus(udid)).will_encrypt);
+      await command("cancel_app_data_operation", { opId: operation.opId });
     } catch (e) {
+      if (opRef.current !== operation.opId) return;
+      setCancelling(false);
       setError(errorMessage(e));
     }
   }
 
   async function runSave() {
-    const app = apps.find(item => item.bundle_id === saveBundle);
-    if (!udid || !app || operation) return;
+    const app = selected;
+    if (!udid || panel.kind !== "save" || panel.udid !== udid || !app || busy || appsLoading || appsError || needsBackupPassword === null || (needsBackupPassword && !password)) return;
+    setCancelling(false);
     const opId = newOperationId();
     opRef.current = opId;
-    const backupPassword = password;
+    const backupPassword = needsBackupPassword ? password : null;
     resetPanel();
     setOperation({ opId, kind: "backup", percent: 0, message: "Подключение к iPhone" });
     try {
@@ -263,31 +327,37 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
 
   async function clearCache() {
     if (!window.confirm("Удалить полную копию iPhone, которую Signum держит для быстрых повторов? Сохранённые копии приложений останутся. Следующая копия снова будет полной и займёт больше времени.")) return;
+    setWorking(true);
+    setDone("");
     try {
       await command("clear_app_data_device_cache");
       await refresh();
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setWorking(false);
     }
   }
 
   const backups = list?.backups ?? [];
   const savable = apps.filter(app => !app.is_placeholder);
+  const selected = savable.find(app => app.bundle_id === saveBundle);
+  const term = query.trim().toLowerCase();
+  const matches = savable.filter(app => !term || `${app.name ?? ""} ${app.bundle_id} ${app.app_store_id ?? ""}`.toLowerCase().includes(term));
 
   return (
-    <section className="mt-8" aria-labelledby="app-data-backups-title">
+    <section ref={section} className="mt-6 scroll-mt-4" aria-labelledby="app-data-backups-title">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 id="app-data-backups-title" className="font-bold">Резервные копии данных</h2>
-          <p className="mt-0.5 text-xs text-slate-500">Данные приложений: копии перед откатом версии, сохранённые вручную и импортированные из файлов</p>
+          <h2 id="app-data-backups-title" className="font-bold">Копии данных {list && <span className="ml-1 text-sm font-normal text-slate-400">{backups.length}</span>}</h2>
         </div>
         <div className="flex flex-wrap gap-2">
           {udid && (
-            <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={!!operation || working} onClick={() => void openSave()}>
+            <button type="button" className="btn-primary px-3 py-2 text-xs" disabled={busy || panel.kind === "save"} onClick={() => openSave()}>
               <Save size={14} />Сохранить данные
             </button>
           )}
-          <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={working} onClick={() => void pickImport()}>
+          <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={busy} onClick={() => void pickImport()}>
             <FileUp size={14} />Импорт из файла
           </button>
         </div>
@@ -303,34 +373,48 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
             <button
               type="button"
               className="shrink-0 text-[11px] text-slate-400 hover:text-white"
-              onClick={() => void command("cancel_app_data_operation", { opId: operation.opId })}
+              disabled={cancelling} onClick={() => void cancel()}
             >
-              Отменить
+              {cancelling ? "Отменяем…" : "Отменить"}
             </button>
           </div>
-          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
-            <div className="h-full rounded-full bg-brand-400 transition-all" style={{ width: `${Math.max(2, Math.min(100, operation.percent))}%` }} />
-          </div>
+          <progress aria-label="Ход операции" className="mt-3 h-1.5 w-full accent-brand-400" max={100} value={operation.percent || undefined} />
           <p className="mt-2 text-[11px] text-slate-500">Не отключайте iPhone и не блокируйте экран до конца.</p>
         </div>
       )}
 
-      {panel.kind === "save" && (
-        <div className="panel mb-3 p-4">
+      {panel.kind === "save" && panel.udid === udid && (
+        <form className="panel mb-3 p-4" onSubmit={event => { event.preventDefault(); void runSave(); }}>
           <PanelHeader title="Сохранить данные приложения" onClose={resetPanel} disabled={working} />
-          {savable.length === 0 ? (
-            <p className="mt-2 text-xs text-slate-500">Сначала нажмите «Показать приложения» ниже — Signum прочитает список с iPhone.</p>
+          {appsLoading ? (
+            <p role="status" className="mt-4 flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" />Читаем приложения с iPhone…</p>
+          ) : appsError || !savable.length ? (
+            <div className="mt-3 flex items-center justify-between gap-3 text-sm">
+              {appsError || "Установите приложение или восстановите сгруженное, затем обновите список."}
+              <button type="button" className="btn-secondary" onClick={() => void loadApps()}>Обновить</button>
+            </div>
+          ) : !selected ? (
+            <>
+              <label className="mt-3 block text-xs text-slate-300">Поиск по названию или идентификатору
+                <input autoFocus type="search" className="field mt-1 w-full" value={query} onChange={event => setQuery(event.target.value)} />
+              </label>
+              <div className="mt-2 max-h-56 divide-y divide-white/10 overflow-y-auto">
+                {matches.map(app => (
+                  <button type="button" key={app.bundle_id} className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-400" onClick={() => setSaveBundle(app.bundle_id)}>
+                    <span className="min-w-0"><span className="block truncate text-sm font-semibold">{app.name || app.bundle_id}</span><span className="block truncate text-xs text-slate-400">{app.bundle_id}</span></span>
+                    <span className="text-xs text-slate-400">{app.version}</span>
+                  </button>
+                ))}
+                {!matches.length && <p className="py-3 text-sm">Нет совпадений. Измените запрос.</p>}
+              </div>
+            </>
           ) : (
             <>
-              <div className="mt-3">
-                <SelectMenu
-                  value={saveBundle}
-                  onChange={setSaveBundle}
-                  placeholder="Выберите приложение"
-                  aria-label="Приложение"
-                  options={savable.map(app => ({ value: app.bundle_id, label: app.name || app.bundle_id, hint: app.version ?? undefined }))}
-                />
+              <div className="mt-3 flex items-center justify-between gap-3 text-sm">
+                <div className="min-w-0"><strong>{selected.name || selected.bundle_id}</strong> {selected.version}<div className="truncate text-xs text-slate-400">{selected.bundle_id}</div></div>
+                <button type="button" className="btn-secondary text-xs" onClick={() => { setSaveBundle(""); setPassword(""); }}>Изменить</button>
               </div>
+              {statusError ? <div role="alert" className="mt-3 text-sm text-rose-200">{statusError} <button type="button" className="btn-secondary" onClick={() => openSave(selected)}>Повторить</button></div> : needsBackupPassword === null && <p role="status" className="mt-3 text-xs">Проверяем шифрование копий…</p>}
               {needsBackupPassword && (
                 <BackupPasswordField value={password} onChange={setPassword} />
               )}
@@ -338,16 +422,15 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
                 Signum сделает резервную копию iPhone и сохранит из неё данные выбранного приложения. Первая копия может занять долго.
               </p>
               <button
-                type="button"
-                className="btn-primary mt-3 w-full"
+                type="submit"
+                className="btn-primary mt-3"
                 disabled={!saveBundle || needsBackupPassword === null || (needsBackupPassword && !password)}
-                onClick={() => void runSave()}
               >
                 <HardDriveDownload size={15} />Сохранить
               </button>
             </>
           )}
-        </div>
+        </form>
       )}
 
       {panel.kind === "export" && (
@@ -359,8 +442,10 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
           </div>
           {protect ? (
             <>
-              <input className="field mt-3 w-full" type="password" autoComplete="new-password" placeholder={`Пароль к файлу (не меньше ${MIN_FILE_PASSWORD} символов)`} value={password} onChange={e => setPassword(e.target.value)} />
-              <input className="field mt-2 w-full" type="password" autoComplete="new-password" placeholder="Повторите пароль" value={repeat} onChange={e => setRepeat(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void runExport(); }} />
+              <div className="mt-3 grid gap-3 text-xs sm:grid-cols-2">
+                <label>Пароль · от {MIN_FILE_PASSWORD} символов<input disabled={working} className="field mt-1 w-full" type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} /></label>
+                <label>Повторите пароль<input disabled={working} className="field mt-1 w-full" type="password" autoComplete="new-password" value={repeat} onChange={e => setRepeat(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void runExport(); }} /></label>
+              </div>
               {repeat && password !== repeat && <div className="mt-1 text-[10px] text-rose-300">Пароли не совпадают</div>}
               <p className="mt-2 text-[11px] leading-4 text-slate-500">Восстановить забытый пароль нельзя.</p>
             </>
@@ -383,8 +468,9 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
             <div className="mt-3 flex items-center gap-2 text-xs text-slate-500"><LoaderCircle size={14} className="animate-spin text-brand-300" />Читаем файл…</div>
           ) : panel.summary?.encrypted && !panel.summary.bundle_id ? (
             <>
-              <p className="mt-2 text-xs text-slate-400">Файл защищён паролем.</p>
-              <input className="field mt-3 w-full" type="password" autoComplete="off" placeholder="Пароль к файлу" value={password} onChange={e => setPassword(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && password) void inspect(panel.path, password); }} />
+              <label className="mt-2 block text-xs text-slate-300">Пароль к файлу
+                <input disabled={working} className="field mt-1 w-full" type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && password && !working) void inspect(panel.path, password); }} />
+              </label>
               <button type="button" className="btn-primary mt-3 w-full" disabled={!password || working} onClick={() => void inspect(panel.path, password)}>
                 {working ? <LoaderCircle size={15} className="animate-spin" /> : <KeyRound size={15} />}Открыть
               </button>
@@ -412,23 +498,21 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
       {done && <div role="status" className="mb-3 rounded-xl border border-emerald-400/20 bg-emerald-400/[0.06] p-3 text-[11px] leading-5 text-emerald-200">{done}</div>}
 
       {loadError ? (
-        <div className="panel p-6 text-sm text-rose-200">{loadError}</div>
+        <div role="alert" className="panel p-4 text-sm text-rose-200">{loadError} <button type="button" className="btn-secondary" disabled={busy} onClick={() => void refresh()}>Повторить</button></div>
       ) : !list ? (
         <div className="panel flex min-h-24 items-center justify-center gap-2 text-xs text-slate-500"><LoaderCircle size={14} className="animate-spin" />Загружаем…</div>
       ) : backups.length === 0 ? (
-        <div className="panel flex flex-col items-center gap-2 p-8 text-center">
-          <Archive size={26} className="text-slate-500" />
-          <p className="max-w-md text-sm text-slate-500">
-            Копий пока нет. Они появятся при откате версии с сохранением данных, после «Сохранить данные» или импорта файла .signumapp / .imazingapp.
-          </p>
+        <div className="flex items-center gap-2 text-xs text-slate-400">
+          <Archive size={16} className="shrink-0" />
+          {udid ? "Сохраните данные приложения" : "Подключите iPhone"} или импортируйте файл .signumapp / .imazingapp.
         </div>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="panel max-h-72 divide-y divide-white/10 overflow-y-auto">
           {backups.map(backup => {
             const busyHere = operation?.backupId === backup.id;
             return (
-              <div key={backup.id} className="panel flex flex-col gap-3 p-4">
-                <div className="min-w-0">
+              <div key={backup.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0 flex-auto">
                   <div className="flex items-center gap-2 text-sm font-semibold">
                     <span className="truncate">{backup.app_name || backup.bundle_id}</span>
                     {backup.app_version && <span className="shrink-0 rounded-md bg-white/5 px-1.5 py-0.5 text-[10px] font-semibold text-slate-400">{backup.app_version}</span>}
@@ -436,13 +520,13 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
                   <div className="mt-1 truncate text-xs text-slate-500">
                     {formatDate(backup.created_at)} · {formatBytes(backup.total_bytes)} · {sourceLabel(backup)}
                   </div>
-                  {backup.device_name && <div className="mt-0.5 truncate text-[11px] text-slate-600">{backup.device_name}{backup.ios_version ? ` · iOS ${backup.ios_version}` : ""}</div>}
+                  {backup.device_name && <div className="mt-0.5 truncate text-xs text-slate-400">{backup.device_name}{backup.ios_version ? ` · iOS ${backup.ios_version}` : ""}</div>}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    className="btn-primary px-3 py-1.5 text-[11px]"
-                    disabled={!udid || !!operation}
+                    className="btn-secondary px-3 py-2 text-xs"
+                    disabled={!udid || busy}
                     title={udid ? undefined : "Подключите iPhone"}
                     onClick={() => void restore(backup)}
                   >
@@ -451,18 +535,20 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
                   <button
                     type="button"
                     className="btn-secondary px-3 py-1.5 text-[11px]"
-                    disabled={!!operation || working}
+                    disabled={busy}
                     onClick={() => { setDone(""); setError(""); setPassword(""); setRepeat(""); setProtect(true); setPanel({ kind: "export", backup }); }}
                   >
-                    <Download size={13} />Экспорт в файл
+                    <Download size={13} />Экспорт
                   </button>
                   <button
                     type="button"
                     className="btn-secondary px-3 py-1.5 text-[11px] text-rose-200"
-                    disabled={!!operation}
+                    disabled={busy}
+                    title="Удалить копию"
+                    aria-label={`Удалить копию ${backup.app_name || backup.bundle_id} от ${formatDate(backup.created_at)}`}
                     onClick={() => void remove(backup)}
                   >
-                    <Trash2 size={13} />Удалить
+                    <Trash2 size={14} />
                   </button>
                 </div>
               </div>
@@ -474,14 +560,14 @@ export default function AppDataBackups({ udid, apps = [], importPath, onImportPa
       {list && list.device_cache_bytes > 0 && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-500">
           <span>Полная копия iPhone для быстрых повторов: {formatBytes(list.device_cache_bytes)}</span>
-          <button type="button" className="text-brand-300 hover:text-white disabled:opacity-50" disabled={!!operation} onClick={() => void clearCache()}>
+          <button type="button" className="text-brand-300 hover:text-white disabled:opacity-50" disabled={busy || panel.kind !== "none"} onClick={() => void clearCache()}>
             Очистить
           </button>
         </div>
       )}
     </section>
   );
-}
+});
 
 function PanelHeader({ title, onClose, disabled }: { title: string; onClose: () => void; disabled?: boolean }) {
   return (

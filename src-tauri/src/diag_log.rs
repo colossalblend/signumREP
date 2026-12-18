@@ -51,6 +51,7 @@ fn redact(input: &str) -> String {
     static PATH_WIN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static PATH_UNIX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static UDID: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static LOGIN_NAME: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let email = EMAIL.get_or_init(|| {
         Regex::new(r"(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}").unwrap()
     });
@@ -64,19 +65,23 @@ fn redact(input: &str) -> String {
     });
     let code = CODE.get_or_init(|| Regex::new(r"\b\d{6}\b").unwrap());
     let path_win = PATH_WIN.get_or_init(|| {
-        Regex::new(r"(?i)([A-Z]:\\Users\\)[^\\]+").unwrap()
+        Regex::new(r#"(?i)([A-Z]:\\+Users\\+)[^\\"\r\n]+"#).unwrap()
     });
     let path_unix = PATH_UNIX.get_or_init(|| {
         Regex::new(r"(/(?:Users|home)/)[^/\s]+").unwrap()
     });
-    let udid = UDID.get_or_init(|| Regex::new(r"\b[0-9a-fA-F]{40}\b").unwrap());
+    let udid = UDID.get_or_init(|| Regex::new(r"(?i)\b(?:[0-9a-f]{40}|[0-9a-f]{8}-[0-9a-f]{16})\b").unwrap());
+    text = udid.replace_all(&text, "[id]").into_owned();
+    let login_name = LOGIN_NAME.get_or_init(|| {
+        Regex::new(r"(?i)\bname=[^\r\n]*?\s+(storefront|success)=").unwrap()
+    });
+    text = login_name.replace_all(&text, "name=[hidden] $1=").into_owned();
     text = email.replace_all(&text, "[email]").into_owned();
     text = token.replace_all(&text, "${1}[hidden]").into_owned();
     text = pass.replace_all(&text, "$1 [hidden]").into_owned();
     text = code.replace_all(&text, "[code]").into_owned();
     text = path_win.replace_all(&text, "${1}[user]").into_owned();
     text = path_unix.replace_all(&text, "${1}[user]").into_owned();
-    text = udid.replace_all(&text, "[id]").into_owned();
     static JSON_SECRET: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static PLIST_SECRET: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static KV_SECRET: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
@@ -674,6 +679,9 @@ pub fn classify_en(text: &str) -> (&'static str, &'static str) {
     }
 
     // --- Store / purchases ------------------------------------------------
+    if crate::incomplete_store_probe(&t) || has("не удалось проверить покупку в app store") {
+        return ("STORE_PROBE_INCOMPLETE", "App Store did not return a conclusive ownership result");
+    }
     if has("empty songlist") || has("нет в покупках") || has("нет доступных версий") {
         return (
             "NOT_PURCHASED",
@@ -750,6 +758,9 @@ pub fn classify_en(text: &str) -> (&'static str, &'static str) {
             "RESPONSE_PARSE_FAILED",
             "a service reply could not be parsed",
         );
+    }
+    if has("на iphone недостаточно места") || has("afc write error: 18") {
+        return ("DEVICE_FULL", "not enough free space on the iPhone");
     }
     if has("no space left") || has("disk full") {
         return ("DISK_FULL", "not enough free disk space");
@@ -1023,6 +1034,9 @@ mod tests {
 
     #[test]
     fn redact_strips_email_code_and_user_path() {
+        let line = redact(r#"No device found with udid 00008110-001A2B3C4D5E801E. USERPROFILE=Some("C:\\Users\\Test User")"#);
+        assert!(line.contains("[id]") && !line.contains("Test User"));
+        assert_eq!(redact("INF name=Иван Петров storefront=RU success=true"), "INF name=[hidden] storefront=RU success=true");
         let out = redact(r"user@mail.com code 123456 C:\Users\Ivan\AppData panic");
         assert!(!out.contains("user@mail.com"), "{out}");
         assert!(!out.contains("123456"), "{out}");

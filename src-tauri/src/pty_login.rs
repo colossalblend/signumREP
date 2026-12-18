@@ -264,6 +264,22 @@ fn prompt_count(lowered: &str) -> usize {
         .sum()
 }
 
+// The terminal retains the original prompt after the code has been entered.
+// Only discard it when the same process explicitly confirmed the login.
+fn completed_login_output(output: &str, sent_code: bool) -> &str {
+    if sent_code {
+        if let Some(line) = output.lines().rev().find(|line| !line.trim().is_empty()) {
+            if line.split_whitespace().any(|field| field == "success=true")
+                || serde_json::from_str::<serde_json::Value>(line)
+                    .is_ok_and(|value| value["success"] == true)
+            {
+                return line;
+            }
+        }
+    }
+    output
+}
+
 // ── Видимая консоль (меню разработчика, Windows) ────────────────────────────
 
 /// Вход в настоящем окне консоли — как у IPA_Downloader. Движок видит живой
@@ -708,6 +724,8 @@ mod imp {
                             return Err(format!("Не удалось передать код в сессию входа: {error}"));
                         }
                         code_sent = Some(code);
+                        // Waiting for the user must not consume the network timeout.
+                        last_change = Instant::now();
                         prompts_at_code = prompt_count(&lowered);
                         crate::ipatool_debug_log("pty-login 2FA code written to live session");
                     }
@@ -750,12 +768,16 @@ mod imp {
             started.elapsed().as_millis(),
             crate::technical_excerpt(&text, 1200)
         ));
-        let clean = crate::strip_ansi(&text);
+        let clean = pty_plain_text(&text);
+        let result = completed_login_output(&clean, code_sent.is_some());
         if exit_code == Some(0)
-            && !crate::login_output_indicates_failure(&clean)
-            && !crate::is_two_factor_error(&clean)
+            && !crate::login_output_indicates_failure(result)
+            && !crate::is_two_factor_error(result)
         {
             return Ok(());
+        }
+        if code_sent.is_some() && crate::is_invalid_2fa_code_error(&clean) {
+            return Err("Apple не принял код подтверждения: неверный код.".into());
         }
         Err(crate::format_login_error(&text, &password))
     }
@@ -883,6 +905,11 @@ mod imp {
 
             /// Вывод дочитан до конца: процесс вышел и conhost отдал конец трубы.
             pub(super) fn finished(&mut self) -> bool {
+                // conhost may keep its output open until ClosePseudoConsole.
+                // Drain the final frame on the reader thread before parsing it.
+                if self.hpc != 0 && unsafe { WaitForSingleObject(self.process, 0) } == 0 {
+                    unsafe { ClosePseudoConsole(std::mem::take(&mut self.hpc)); }
+                }
                 self.eof.load(Ordering::Relaxed)
             }
 
@@ -902,7 +929,7 @@ mod imp {
                 unsafe {
                     // Закрытие псевдоконсоли завершает conhost, и чтение на другом
                     // потоке разблокируется.
-                    ClosePseudoConsole(self.hpc);
+                    if self.hpc != 0 { ClosePseudoConsole(self.hpc); }
                     let deadline = Instant::now() + Duration::from_secs(1);
                     while !self.eof.load(Ordering::Relaxed) && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(10));
@@ -952,12 +979,14 @@ mod imp {
             let mut output_read: HANDLE = std::ptr::null_mut();
             let mut output_write: HANDLE = std::ptr::null_mut();
             if CreatePipe(&mut input_read, &mut input_write, &sa, 0) == 0 {
+                DeleteProcThreadAttributeList(attr_list);
                 return Err(format!(
                     "CreatePipe(input): {}",
                     std::io::Error::last_os_error()
                 ));
             }
             if CreatePipe(&mut output_read, &mut output_write, &sa, 0) == 0 {
+                DeleteProcThreadAttributeList(attr_list);
                 CloseHandle(input_read);
                 CloseHandle(input_write);
                 return Err(format!(
@@ -973,6 +1002,8 @@ mod imp {
             CloseHandle(input_read);
             CloseHandle(output_write);
             if hr != 0 {
+                CloseHandle(input_write);
+                CloseHandle(output_read);
                 DeleteProcThreadAttributeList(attr_list);
                 return Err(format!(
                     "CreatePseudoConsole: HRESULT {hr:#x} (нужен Windows 10 1809 или новее)"
@@ -983,7 +1014,9 @@ mod imp {
                 attr_list,
                 0,
                 windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
-                &mut hpc as *mut HPCON as *const std::ffi::c_void,
+                // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE takes the HPCON itself,
+                // not its address. Otherwise the child starts with no PTY I/O.
+                hpc as *const std::ffi::c_void,
                 std::mem::size_of::<HPCON>(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
@@ -991,6 +1024,8 @@ mod imp {
             {
                 let error = std::io::Error::last_os_error();
                 ClosePseudoConsole(hpc);
+                CloseHandle(input_write);
+                CloseHandle(output_read);
                 DeleteProcThreadAttributeList(attr_list);
                 return Err(format!("UpdateProcThreadAttribute: {error}"));
             }
@@ -1008,21 +1043,18 @@ mod imp {
 
             let mut startup: STARTUPINFOEXW = std::mem::zeroed();
             startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-            // Belt and braces with CREATE_NO_WINDOW: hide the window if the console
-            // host decides to create one anyway.
+            // Null std handles let ConPTY attach its own streams even when the
+            // parent is running with redirected stdin/stdout (e.g. cargo test).
             const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
+            const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
             const SW_HIDE: u16 = 0;
-            startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+            startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
             startup.StartupInfo.wShowWindow = SW_HIDE;
             startup.lpAttributeList = attr_list;
             let mut process_info: PROCESS_INFORMATION = std::mem::zeroed();
 
-            // CREATE_NO_WINDOW is essential here: without it conhost behind the
-            // pseudoconsole could surface a real console window, and users saw the
-            // engine's raw «Enter 2FA code:» prompt there instead of the app's own
-            // 6-digit field. The prompt must stay in the hidden ConPTY pipe, where
-            // run_flow() notices it and hands the code entry back to the UI.
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            // CREATE_NO_WINDOW detaches the process from ConPTY as well. The
+            // pseudoconsole already runs without a visible console window.
             let ok = CreateProcessW(
                 std::ptr::null(),
                 command_line_utf16.as_mut_ptr(),
@@ -1033,7 +1065,6 @@ mod imp {
                 // Job Object, и порождённые им помощники умрут вместе с ним.
                 EXTENDED_STARTUPINFO_PRESENT
                     | CREATE_UNICODE_ENVIRONMENT
-                    | CREATE_NO_WINDOW
                     | crate::child_guard::CREATE_SUSPENDED,
                 environment
                     .as_ref()
@@ -1050,6 +1081,8 @@ mod imp {
             if ok == 0 {
                 let error = std::io::Error::last_os_error();
                 ClosePseudoConsole(hpc);
+                CloseHandle(input_write);
+                CloseHandle(output_read);
                 return Err(format!("CreateProcessW: {error}"));
             }
             let job = crate::child_guard::ProcessJob::new()
@@ -1108,6 +1141,26 @@ mod imp {
                 buffer,
                 eof,
             })
+        }
+
+        #[cfg(test)]
+        #[tokio::test]
+        async fn console_receives_input_and_drains_output_on_exit() {
+            let mut command = std::process::Command::new("cmd.exe");
+            command.args(["/d", "/q", "/c", "set /p answer=ready: & echo finished"]);
+            let mut session = unsafe { spawn_conpty(&mut command) }.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !lowered_output(&session).contains("ready:") {
+                assert!(Instant::now() < deadline && !session.finished(), "missing prompt");
+                tokio::time::sleep(POLL).await;
+            }
+            session.write(b"ok\r").await.unwrap();
+            while !session.finished() {
+                assert!(Instant::now() < deadline, "missing EOF");
+                tokio::time::sleep(POLL).await;
+            }
+            assert_eq!(session.wait_exit().await, Some(0));
+            assert!(lowered_output(&session).contains("finished"));
         }
     }
 
@@ -1444,6 +1497,17 @@ mod tests {
         let aaa = text.find("aaa_PTY=").unwrap();
         // Регистронезависимая сортировка: AAA < MMM < ZZZ, а имя остаётся как задали.
         assert!(aaa < mmm && mmm < zzz);
+    }
+
+    #[test]
+    fn completed_code_step_does_not_prompt_again() {
+        let ok = "Enter 2FA code: ******\r\n12:00 INF storefront=RU success=true\r\n";
+        assert!(!crate::is_two_factor_error(completed_login_output(ok, true)));
+        assert!(crate::is_two_factor_error(completed_login_output(ok, false)));
+        for raw in ["Enter 2FA code: ", "Enter 2FA code: ******\nLogin failed after retry.",
+            "Enter 2FA code: ******\nsuccess=false", "success=true\nEnter 2FA code: "] {
+            assert!(crate::is_two_factor_error(completed_login_output(raw, true)));
+        }
     }
 
     #[test]

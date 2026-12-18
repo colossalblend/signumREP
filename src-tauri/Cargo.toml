@@ -50,7 +50,7 @@ rootcause = "0.12"
 #   EnableWifiConnections через lockdown;
 # * резервные копии данных приложений (откат версии, .signumapp) —
 #   mobilebackup2 и installation_proxy.
-idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "mobilebackup2", "installation_proxy"] }
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "mobilebackup2", "installation_proxy", "screenshotr", "springboardservices"] }
 # Свой сертификат (.p12 + .mobileprovision): проверка пароля/профиля и подпись
 # без zsign (на macOS/Linux zsign не поставляется). Те же версии, что тянет isideload.
 apple-codesign-quick = "0.1.0"

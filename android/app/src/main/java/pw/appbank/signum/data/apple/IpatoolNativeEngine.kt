@@ -4,6 +4,9 @@ import android.util.Log
 import pw.appbank.signum.data.api.DiagLog
 import pw.appbank.signum.data.apple.IpatoolOutput.IpatoolException
 import pw.appbank.signum.data.apple.IpatoolOutput.Kind
+import pw.appbank.signum.data.catalog.StoreSearch
+import pw.appbank.signum.data.signing.IpaTweaks
+import java.util.zip.ZipFile
 import pw.appbank.signum.data.settings.SettingsStore
 import java.io.File
 import java.io.IOException
@@ -16,7 +19,7 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * Нативный движок App Store: ipatool-cpp 1.3.7 + патчи Signum 0001–0008,
+ * Нативный движок App Store: ipatool-cpp 1.3.8 + патчи Signum 0001–0009,
  * собранный NDK (патч 0007) и лежащий в APK как исполняемый файл
  * `lib/arm64-v8a/libipatool.so`. Запускается из nativeLibraryDir тем же
  * способом, что и libsapsigner.so (useLegacyPackaging → файл распакован и
@@ -167,8 +170,27 @@ class IpatoolNativeEngine(
         return IpatoolOutput.search(exec(email, listOf("search", q, "-l", limit.coerceIn(1, 200).toString())))
     }
 
-    fun purchase(email: String, adamId: String) {
-        IpatoolOutput.result(exec(email, listOf("purchase", "-i", adamId.trim())))
+    private fun verifySession(email: String) {
+        check(email in settings.knownEmails() && hasSession(email) &&
+            accountInfo(email).email.trim().equals(email, ignoreCase = true)) { "Войдите в этот Apple ID заново" }
+    }
+
+    enum class Purchase { ACQUIRED, OWNED }
+
+    fun purchase(email: String, adamId: String): Purchase = lock.withLock {
+        val target = nativeTarget(adamId)
+        verifySession(email)
+        val result = try {
+            IpatoolOutput.result(exec(email, listOf("purchase") + target))
+            Purchase.ACQUIRED
+        } catch (e: IpatoolException) {
+            if (e.exitCode != 1 || !e.raw.equals("Purchase error: license already exists", ignoreCase = true)) throw e
+            // Движок также возвращает эту строку при HTTP 500.
+            if (!confirmedLicense(exec(email, listOf("list-versions") + target), adamId)) throw e
+            Purchase.OWNED
+        }
+        versionCache.remove("${email.lowercase(Locale.US)}:${adamId.trim()}")
+        result
     }
 
     /** Сборки приложения, актуальная первой. Не куплено — пустой список, как у Kotlin. */
@@ -211,11 +233,14 @@ class IpatoolNativeEngine(
         dest: File,
         externalVersionId: String?,
         checkCancelled: () -> Unit = {},
+        verifyOwner: Boolean = false,
         onProgress: (Float, String) -> Unit,
     ): IpatoolOutput.Download {
         dest.parentFile?.mkdirs()
         val partial = File(dest.path + ".tmp")
-        val args = mutableListOf("download", "-i", adamId.trim(), "-o", dest.absolutePath)
+        val args = mutableListOf("download")
+        args += nativeTarget(adamId)
+        args += listOf("-o", dest.absolutePath)
         externalVersionId?.trim()?.takeIf { it.isNotEmpty() && it != "latest" }?.let {
             args += listOf("--external-version-id", it)
         }
@@ -226,19 +251,18 @@ class IpatoolNativeEngine(
             if (before > 0) onProgress(35f, "Докачиваем IPA (ipatool)… ${before / MB} МБ")
             else onProgress(22f, "Запрашиваем IPA (ipatool)…")
             try {
-                val stdout = exec(email, args, idleTimeoutMs = DOWNLOAD_IDLE_MS, onTick = checkCancelled) { line ->
+                val stdout = exec(email, args, idleTimeoutMs = DOWNLOAD_IDLE_MS, onTick = checkCancelled, verifyOwner = verifyOwner) { line ->
                     val pct = IpatoolOutput.progress(line) ?: return@exec
                     val have = partial.length().takeIf { it > 0 } ?: dest.length()
                     onProgress(IpatoolOutput.jobPercent(pct), "Скачиваем IPA (ipatool)… $pct% · ${have / MB} МБ")
                 }
                 val result = IpatoolOutput.download(stdout)
                 val out = File(result.output)
-                if (out.absolutePath != dest.absolutePath && out.isFile) {
-                    if (!out.renameTo(dest)) { out.copyTo(dest, overwrite = true); out.delete() }
-                }
-                if (!dest.isFile || dest.length() < 1000) {
+                if (out.absolutePath != dest.absolutePath || !dest.isFile || dest.length() < 1000) {
                     throw IpatoolException(Kind.NO_OUTPUT, "Нативный движок не сохранил IPA.", result.output, 0)
                 }
+                if (verifyOwner) check(matchesStoreIpa(dest, email, adamId)) { "Не удалось подтвердить приложение или Apple ID" }
+                versionCache.remove("${email.lowercase(Locale.US)}:${adamId.trim()}")
                 onProgress(70f, "IPA скачан (ipatool)")
                 return result
             } catch (e: IpatoolException) {
@@ -310,8 +334,13 @@ class IpatoolNativeEngine(
         args: List<String>,
         idleTimeoutMs: Long = COMMAND_TIMEOUT_MS,
         onTick: () -> Unit = {},
+        verifyOwner: Boolean = false,
         onLine: ((String) -> Unit)? = null,
     ): String = lock.withLock {
+        if (verifyOwner) {
+            verifySession(email)
+            onTick()
+        }
         val started = System.currentTimeMillis()
         val run = start(email, args)
         run.closeStdin()
@@ -419,5 +448,30 @@ class IpatoolNativeEngine(
         private const val PENDING_LOGIN_MS = 10 * 60_000L
         private const val VERSION_TTL_MS = 3_600_000L
         private const val RESUME_RUNS = 2
+    }
+}
+
+internal fun nativeTarget(id: String): List<String> = when {
+    StoreSearch.isAdamId(id) && id == id.trim() && id.first() != '0' -> listOf("-i", id)
+    StoreSearch.isBundleId(id) -> listOf("-b", id)
+    else -> error("Проверьте App Store ID или Bundle ID")
+}
+
+internal fun confirmedLicense(stdout: String, target: String): Boolean {
+    val versions = IpatoolOutput.versions(stdout)
+    return (StoreSearch.isAdamId(target) || versions.bundleId.equals(target, true)) &&
+        versions.ids.any { (it.toLongOrNull() ?: 0L) > 0L }
+}
+
+internal fun matchesStoreIpa(dest: File, email: String, target: String): Boolean {
+    val bundle = IpaTweaks.metadata(dest).bundleId
+    return ZipFile(dest).use { zip ->
+        val entry = zip.getEntry("iTunesMetadata.plist") ?: return false
+        if (entry.size !in 1L..8_388_608L) return false
+        val meta = zip.getInputStream(entry).use { Plist.parse(it.readBytes()) }
+        val owner = meta.objectForKey("appleId")?.toString()
+        owner.equals(email, true) && if (StoreSearch.isAdamId(target)) {
+            meta.objectForKey("itemId")?.toString() == target
+        } else bundle.equals(target, true)
     }
 }

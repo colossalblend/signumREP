@@ -112,7 +112,7 @@ if [[ "$MODE" == android ]]; then
   cmake -S "$SRC/android" -B "$BLD" ${GEN[@]+"${GEN[@]}"} -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$ANDROID_ABI" -DANDROID_PLATFORM="android-$ANDROID_API" \
-        -DANDROID_STL=c++_static ${EXTRA[@]+"${EXTRA[@]}"}
+        -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON ${EXTRA[@]+"${EXTRA[@]}"}
   echo "==> cmake build (-j$JOBS)"
   cmake --build "$BLD" --parallel "$JOBS"
   NAME="ipatool-cpp-${VERSION}-signum-${SUFFIX}"

@@ -265,6 +265,35 @@ class LockdownClient(
         return apps
     }
 
+    internal fun wallpaper(mux: UsbMux, udid: String): ByteArray? {
+        if (stringValue("UniqueDeviceID") != udid) return null
+        startSession(udid)
+        if (sessionId.isNullOrBlank()) return null
+        val response = request(mapOf("Request" to "StartService", "Service" to "com.apple.springboardservices"))
+        if (response.str("Error") != null) return null
+        val port = response.str("Port")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        val service = mux.connect(port, 1_000)
+        try {
+            val secure = response.objectForKey("EnableServiceSSL")
+            val pipe = if ((secure as? NSNumber)?.boolValue() == true || secure?.toString() == "true") {
+                TlsPipe.start(service, pairingFile(udid))
+            } else RawPipe(service)
+            for (name in listOf("homescreen", "lockscreen")) {
+                val xml = Plist.xml(Plist.dict("command" to "getWallpaperPreviewImage", "wallpaperName" to name))
+                pipe.write(ByteBuffer.allocate(4).putInt(xml.size).array() + xml)
+                val size = ByteBuffer.wrap(pipe.readExact(4, 1_500)).int
+                if (size !in 1..(8 * 1024 * 1024)) return null
+                // Plist.parse пишет диагностический дамп при ошибке разбора.
+                val reply = com.dd.plist.PropertyListParser.parse(pipe.readExact(size, 2_500)) as? NSDictionary
+                val png = reply?.data("pngData") ?: continue
+                if (png.size >= 24 && ByteBuffer.wrap(png).long == 0x89504E470D0A1A0AuL.toLong()) return png
+            }
+            return null
+        } finally {
+            service.close()
+        }
+    }
+
     fun startService(name: String): Int {
         val resp = request(mapOf("Request" to "StartService", "Service" to name))
         val err = resp.str("Error")
@@ -452,6 +481,35 @@ class DeviceService(
 
     /** Последняя известная версия iOS по серийному номеру — пока USB занят установкой. */
     private val knownIos = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    suspend fun preview(udid: String): ByteArray? {
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        if (!udid.matches(Regex("[A-Fa-f0-9-]{16,64}")) || usbLock.hasQueuedThreads() || !usbLock.tryLock()) return null
+        return try {
+            if (!java.io.File(store.pairingDir(), "$udid.plist").isFile) return null
+            val device = AppleUsb.listAppleDevices(context).firstOrNull {
+                AppleUsb.hasPermission(context, it) && it.serialNumber == udid
+            } ?: return null
+            val deadline = android.os.SystemClock.elapsedRealtime() + 4_000
+            fun checkActive() {
+                check(job?.isActive != false && !usbLock.hasQueuedThreads() && android.os.SystemClock.elapsedRealtime() < deadline)
+            }
+            checkActive()
+            val claim = AppleUsb.claim(context, device, preview = true)
+            try {
+                val mux = UsbMux(UsbLink(claim, ::checkActive))
+                mux.handshake(2_000)
+                LockdownClient(store, mux.connect(UsbMux.LOCKDOWN_PORT)).wallpaper(mux, udid)
+            } finally {
+                AppleUsb.release(claim)
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            usbLock.unlock()
+        }
+    }
+
     private val permissionWaiters = java.util.concurrent.CopyOnWriteArrayList<(Boolean) -> Unit>()
 
     fun notifyUsbChanged() {

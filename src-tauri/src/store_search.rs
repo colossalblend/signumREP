@@ -40,6 +40,9 @@ pub async fn search_store_apps(app: tauri::AppHandle, input: SearchStoreAppsInpu
     let Some(query) = normalize_store_search_query(&input.query) else {
         return Ok(Vec::new());
     };
+    if is_bundle_query(&query) {
+        return Ok(itunes_search_apps(&query).await);
+    }
     let variants = search_query_variants(&query);
     let appmagic_requests = futures_util::future::join_all(
         variants
@@ -107,14 +110,25 @@ fn needs_account_lookup(query: &str, apps: &[StoreSearchApp]) -> bool {
     is_adam_id(query) && !apps.iter().any(|app| app.app_store_id == query)
 }
 
+fn is_bundle_query(query: &str) -> bool {
+    crate::app_data_backup::package::valid_bundle_id(query)
+        && query.as_bytes()[0].is_ascii_alphabetic()
+        && !query.ends_with('.') && !query.starts_with("app.store.")
+}
+
 async fn itunes_search_apps(query: &str) -> Vec<StoreSearchApp> {
     let Ok(client) = http_client() else { return Vec::new(); };
-    let responses = if query.chars().all(|ch| ch.is_ascii_digit()) {
-        match crate::apple_http::get_with_retry(client.get(ITUNES_LOOKUP).query(&[("id", query), ("entity", "software")])).await {
-            Ok(response) => response.json::<JsonValue>().await.ok()
-                .map(|value| parse_itunes_apps(&value)).unwrap_or_default(),
-            _ => Vec::new(),
-        }
+    let bundle = is_bundle_query(query);
+    let responses: Vec<StoreSearchApp> = if bundle || is_adam_id(query) {
+        let key = if bundle { "bundleId" } else { "id" };
+        futures_util::future::join_all(["ru", "us"].into_iter().map(|country| async move {
+            let Ok(response) = crate::apple_http::get_with_retry(client.get(ITUNES_LOOKUP).query(&[
+                (key, query), ("entity", "software"), ("country", country),
+            ])).await else { return Vec::new(); };
+            response.json::<JsonValue>().await.ok().map(|value| parse_itunes_apps(&value)).unwrap_or_default()
+        })).await.into_iter().flatten().filter(|hit| if bundle {
+            hit.bundle_id.eq_ignore_ascii_case(query)
+        } else { hit.app_store_id == query }).collect()
     } else {
         futures_util::future::join_all(["ru", "us"].into_iter().map(|country| async move {
             let Ok(response) = crate::apple_http::get_with_retry(client.get(ITUNES_SEARCH).query(&[
@@ -688,6 +702,14 @@ mod tests {
     use super::{group_by_developer, normalize_store_search_query, parse_itunes_apps,
                 parse_search_apps, search_query_variants};
     use serde_json::json;
+
+    #[test]
+    fn bundle_lookup_does_not_swallow_names_or_ids() {
+        assert!(super::is_bundle_query("org.example.Reader-2"));
+        for value in ["Reader", "Reader 2.0", "123456789", "2.0", "com..reader", "app.store.123456789"] {
+            assert!(!super::is_bundle_query(value));
+        }
+    }
 
     #[test]
     fn account_lookup_only_checks_missing_exact_app_ids() {

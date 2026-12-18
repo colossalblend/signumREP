@@ -22,7 +22,7 @@ import pw.appbank.signum.data.models.CatalogVersion
 import pw.appbank.signum.data.models.API_BASES
 import pw.appbank.signum.data.models.OtaUpdateInfo
 
-class SignumApiException(message: String) : Exception(message)
+class SignumApiException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 class SignumApi {
     fun fetchCatalogFeed(): CatalogFeed {
@@ -251,7 +251,7 @@ class SignumApi {
             val outcome = try {
                 Http.api.newCall(req).execute().use { resp -> handleResponse(resp) }
             } catch (e: java.io.IOException) {
-                lastError = SignumApiException("Не удалось подключиться к каталогу. Проверьте интернет.")
+                lastError = SignumApiException("Не удалось подключиться к каталогу. Проверьте интернет.", e)
                 continue
             }
             when (outcome) {

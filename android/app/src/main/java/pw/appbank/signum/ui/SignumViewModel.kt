@@ -46,6 +46,23 @@ import pw.appbank.signum.data.models.HISTORY_SOURCE_REPORTPROBLEM
 import pw.appbank.signum.data.models.SignOptions
 import com.appbank.signum.R
 import androidx.annotation.StringRes
+import pw.appbank.signum.data.apple.IpatoolNativeEngine
+import pw.appbank.signum.data.apple.IpatoolOutput
+
+data class StoreAction(
+    val target: String,
+    val title: String,
+    val download: Boolean,
+    val accounts: List<String>,
+    val version: String? = null,
+    val externalVersionId: String? = null,
+    val selected: Set<String> = emptySet(),
+    val confirming: Boolean = false,
+    val started: Boolean = false,
+    val results: Map<String, String> = emptyMap(),
+) {
+    val running get() = started && results.size < selected.size
+}
 
 data class UiState(
     val settings: AppSettings = AppSettings(),
@@ -60,6 +77,7 @@ data class UiState(
     val storeHits: List<AppStoreSearchHit> = emptyList(),
     val storeSearching: Boolean = false,
     val storeSearchError: String = "",
+    val storeAction: StoreAction? = null,
     val groupFilter: String = "all",
     val offer: CatalogInstallOffer? = null,
     val offerLoading: Boolean = false,
@@ -88,6 +106,7 @@ data class UiState(
     val restoreScans: Map<String, AccountRestoreScan> = emptyMap(),
     val bankAltOpen: Boolean = false,
     val auth: AuthStatus = AuthStatus(false),
+    val accountRequests: Int = 0,
     val loginEmail: String = "",
     val loginPassword: String = "",
     val loginCode: String = "",
@@ -165,7 +184,12 @@ data class UiState(
     val installMethodOpen: Boolean = false,
     /** Сервер не принимает эту версию Signum — экран закрыт окном обновления. */
     val clientOutdated: pw.appbank.signum.data.api.ClientOutdated? = null,
-)
+) {
+    val accountBusy: Boolean get() = accountRequests > 0 || loginBusy || addingAccount || loginStep == "two_factor" ||
+        historyLoading || historyLoadingMore || historyLibraryLoading || historyBusy || storeAction != null ||
+        regionBusy || regionPendingRestore || bulkBusy || developerBatchBusy || bankAltBusy || signBusy ||
+        offerLoading || offer != null || restoreLoading || installMethodOpen
+}
 
 /** QR активации, готовый к показу: живые коды tb.php уже подставлены. */
 data class ActivationView(
@@ -210,6 +234,18 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         ),
     )
     val state: StateFlow<UiState> = _state
+
+    // Сетевой запрос может продолжаться после закрытия карточки.
+    private suspend fun <T> accountRequest(block: suspend () -> T): T {
+        _state.update { it.copy(accountRequests = it.accountRequests + 1) }
+        return try {
+            block()
+        } finally {
+            _state.update { it.copy(accountRequests = it.accountRequests - 1) }
+        }
+    }
+
+    private fun launchAccountRequest(block: suspend () -> Unit) = viewModelScope.launch { accountRequest(block) }
 
     init {
         refreshAuth()
@@ -403,7 +439,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
      * этом не зная. Проверяем при каждом запуске и возвращаем исходную.
      */
     private fun recoverRegionAfterCrash() {
-        viewModelScope.launch {
+        launchAccountRequest {
             val notes = coroutineScope {
                 async(Dispatchers.IO) {
                     suspendRunCatching { engine.region.recoverInterruptedRegionChange() }
@@ -427,13 +463,14 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(catalogLoading = true, catalogError = "") }
             suspendRunCatching { engine.fetchCatalog() }
-                .onSuccess { feed ->
+                .onSuccess { (feed, offline) ->
                     _state.update {
                         it.copy(
                             catalog = feed.apps,
                             groups = feed.groups,
                             banners = feed.banners,
                             catalogLoading = false,
+                            catalogError = if (offline) str(R.string.vm_catalog_offline) else "",
                         )
                     }
                 }
@@ -473,7 +510,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             // приложения показываем выше, студии — ниже, и если студий не
             // нашлось, раздела просто нет.
             launch {
-                val devs = try {
+                val devs = if (StoreSearch.directId(q) != null) emptyList() else try {
                     StoreSearch.searchDevelopers(q)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -511,7 +548,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
      */
     private suspend fun ownedOnActiveAccount(adamId: String): Boolean {
         val owner = engine.settings.activeEmail() ?: return false
-        val owned = suspendRunCatching { engine.listVersionIds(adamId).isNotEmpty() }.getOrDefault(false)
+        val owned = accountRequest { suspendRunCatching { engine.listVersionIds(adamId).isNotEmpty() }.getOrDefault(false) }
         return owned && engine.settings.activeEmail() == owner
     }
 
@@ -660,7 +697,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             return
         }
         offerJob?.cancel()
-        offerJob = viewModelScope.launch {
+        offerJob = launchAccountRequest {
             _state.update {
                 it.copy(
                     offerLoading = true,
@@ -698,6 +735,75 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     }
                 }
         }
+    }
+
+    fun chooseOfferDownload(): Boolean {
+        val state = _state.value
+        val offer = state.offer ?: return false
+        val id = offer.appStoreId?.trim() ?: return false
+        if (!engine.native.available() || !StoreSearch.isAdamId(id)) return false
+        val accounts = engine.settings.knownEmails().filter { it.isNotBlank() && engine.native.hasSession(it) }
+            .distinctBy { it.lowercase() }
+        val active = engine.settings.activeEmail()
+        if (accounts.size < 2 || active !in accounts) return false
+        _state.update { it.copy(storeAction = StoreAction(id, offer.appTitle, true, accounts,
+            version = state.chosenVersion?.version ?: offer.version,
+            externalVersionId = state.chosenVersion?.externalVersionId,
+            selected = setOfNotNull(active))) }
+        return true
+    }
+
+    fun openStoreAction(target: String, title: String, download: Boolean) {
+        if (_state.value.storeAction != null || StoreSearch.directId(target) != target) return
+        val accounts = if (engine.native.available()) engine.settings.knownEmails()
+            .filter { it.isNotBlank() && engine.native.hasSession(it) }.distinctBy { it.lowercase() }
+        else emptyList()
+        _state.update { it.copy(storeAction = StoreAction(target, title, download, accounts)) }
+    }
+
+    fun editStoreAction(action: StoreAction?) = _state.update {
+        if (it.storeAction?.running == true) it else it.copy(storeAction = action)
+    }
+
+    fun submitStoreAction(): Boolean {
+        val action = _state.value.storeAction ?: return false
+        if (!action.confirming || action.started || action.selected.isEmpty() ||
+            !action.accounts.containsAll(action.selected)) return false
+        if (action.download) {
+            val email = action.selected.singleOrNull() ?: return false
+            val numeric = StoreSearch.isAdamId(action.target)
+            engine.jobs.enqueueCatalog(
+                title = action.title, adamId = action.target.takeIf { numeric },
+                bundleId = action.target.takeUnless { numeric }, inStore = true, alreadyOwned = false,
+                version = action.version, externalVersionId = action.externalVersionId, install = false, directOwner = email,
+            )
+            editStoreAction(null)
+            if (_state.value.offer != null) closeOffer()
+            return true
+        }
+        editStoreAction(action.copy(started = true))
+        viewModelScope.launch {
+            for (email in action.accounts.filter { it in action.selected }) {
+                val result = suspendRunCatching {
+                    withContext(Dispatchers.IO) { engine.native.purchase(email, action.target) }
+                }.fold(
+                    onSuccess = { if (it == IpatoolNativeEngine.Purchase.OWNED) "Уже куплено" else "Куплено" },
+                    onFailure = {
+                        when ((it as? IpatoolOutput.IpatoolException)?.kind) {
+                            IpatoolOutput.Kind.PAID_APP -> "Платное приложение"
+                            IpatoolOutput.Kind.SESSION_EXPIRED, IpatoolOutput.Kind.NOT_LOGGED_IN -> "Войдите заново"
+                            IpatoolOutput.Kind.NETWORK, IpatoolOutput.Kind.TIMEOUT -> "Проверьте сеть"
+                            else -> "Покупка не подтверждена"
+                        }
+                    },
+                )
+                _state.update { state ->
+                    val current = state.storeAction ?: return@update state
+                    state.copy(storeAction = current.copy(results = current.results + (email to result)))
+                }
+            }
+        }
+        return false
     }
 
     fun openStoreHit(hit: AppStoreSearchHit) {
@@ -780,14 +886,17 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             _state.update { it.copy(versionsError = str(R.string.vm_podklyuchite_iphone_chtoby_podobrat)) }
             return
         }
-        viewModelScope.launch {
+        launchAccountRequest {
             _state.update { it.copy(versionFitBusy = true, versionsError = "") }
             val fit = coroutineScope {
                 async(Dispatchers.IO) {
                     suspendRunCatching { engine.store.findVersionForDevice(adam, deviceIos) }.getOrNull()
                 }.await()
             }
-            if (_state.value.offer?.appStoreId != adam) return@launch
+            if (_state.value.offer?.appStoreId != adam) {
+                _state.update { it.copy(versionFitBusy = false) }
+                return@launchAccountRequest
+            }
             if (fit == null) {
                 _state.update {
                     it.copy(
@@ -795,7 +904,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                         versionsError = str(R.string.vm_ni_odna_versiya_iz, deviceIos),
                     )
                 }
-                return@launch
+                return@launchAccountRequest
             }
             val picked = AppStoreVersion(
                 version = fit.version,
@@ -1260,7 +1369,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             }
             return
         }
-        viewModelScope.launch {
+        launchAccountRequest {
             _state.update {
                 it.copy(
                     versions = emptyList(),
@@ -1281,8 +1390,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                         }
                     }
                 }
-                .getOrNull() ?: return@launch
-            if (request != storeVersionsRequest || _state.value.offer?.appStoreId != adamId) return@launch
+                .getOrNull() ?: return@launchAccountRequest
+            if (request != storeVersionsRequest || _state.value.offer?.appStoreId != adamId) return@launchAccountRequest
             if (ids.isEmpty()) {
                 _state.update {
                     it.copy(
@@ -1292,7 +1401,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                         versionsError = "",
                     )
                 }
-                return@launch
+                return@launchAccountRequest
             }
             // То, что уже знаем, показываем сразу: значение неизменно, и
             // повторный заход по тому же приложению рисуется без ожидания.
@@ -1316,7 +1425,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     }
                     labelsAsync.awaitAll()
                 }
-                if (request != storeVersionsRequest || _state.value.offer?.appStoreId != adamId) return@launch
+                if (request != storeVersionsRequest || _state.value.offer?.appStoreId != adamId) return@launchAccountRequest
                 val map = labels.toMap()
                 current = current.map { item ->
                     val human = map[item.externalVersionId] ?: item.version
@@ -1370,7 +1479,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 return
             }
         }
-        viewModelScope.launch {
+        launchAccountRequest {
             _state.update { it.copy(restoreLoading = true) }
             val selected = offer.catalogVersions.firstOrNull { it.appStoreId == offer.appStoreId && it.bundleId == offer.bundleId }
                 ?: offer.catalogVersions.firstOrNull { it.appStoreId == offer.appStoreId }
@@ -1676,7 +1785,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     fun restoreOffloaded(app: InstalledApp) {
         if (!app.isPlaceholder) return
-        withInstallMethod(true) { viewModelScope.launch { restoreOffloadedNow(app) } }
+        withInstallMethod(true) { launchAccountRequest { restoreOffloadedNow(app) } }
     }
 
     /**
@@ -1688,7 +1797,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         val apps = _state.value.installed.filter { it.isPlaceholder }
         if (apps.isEmpty()) return
         withInstallMethod(true) {
-            viewModelScope.launch {
+            launchAccountRequest {
                 var ok = 0
                 for (app in apps) if (restoreOffloadedNow(app)) ok++
                 _state.update {
@@ -1885,20 +1994,53 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         }
     }
 
-    fun switchAccount(email: String) {
-        engine.switchAccount(email)
-        refreshAuth()
+    fun switchAccount(email: String): String? {
+        val current = _state.value
+        if (current.auth.email == email) return null
+        fun fail(message: String): String {
+            _state.update { it.copy(loginMessage = message) }
+            return message
+        }
+        if (current.accountBusy || engine.jobs.jobsFlow.value.any { it.status == JobStatus.running || it.status == JobStatus.queued }) {
+            return fail("Дождитесь завершения операции")
+        }
+        val switched = runCatching {
+            if (email !in engine.settings.knownEmails()) return fail("Apple ID больше не сохранён")
+            engine.switchAccount(email)
+        }
+        val auth = runCatching { engine.authStatus() }.getOrElse { return fail("Не удалось проверить Apple ID") }
+        if (auth.email == current.auth.email) return fail("Не удалось сменить Apple ID")
+        val error = when {
+            switched.isFailure || auth.email != email -> "Не удалось сменить Apple ID"
+            !auth.authenticated -> "Войдите в Apple ID заново"
+            else -> null
+        }
         _state.update {
             it.copy(
+                auth = auth,
+                loginEmail = if (auth.authenticated) "" else auth.email.orEmpty(),
+                loginCode = "",
+                loginPassword = "",
                 history = emptyList(),
                 historyHasMore = false,
                 historyNextBatchId = null,
                 historySelected = emptySet(),
                 historyMessage = "",
-                loginMessage = str(R.string.vm_vybran_apple_id, email),
+                historyNeeds2fa = false,
+                history2fa = "",
+                historySource = HISTORY_SOURCE_REPORTPROBLEM,
+                restoreScan = null,
+                restoreScans = emptyMap(),
+                regionCode = "",
+                regionName = "",
+                regionNotice = "",
+                regionMessage = "",
+                loginMessage = error ?: str(R.string.vm_vybran_apple_id, email),
             )
         }
+        if (StoreSearch.isAdamId(StoreSearch.normalizeQuery(current.search).orEmpty())) setSearch(current.search)
         loadCatalog()
+        return error
     }
 
     fun removeAccount(email: String) {

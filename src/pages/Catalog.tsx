@@ -9,6 +9,11 @@ import PageHeader from "../components/PageHeader";
 import RollbackDialog from "../components/RollbackDialog";
 import StatusMessage from "../components/StatusMessage";
 import StoreSearch from "../components/StoreSearch";
+import StoreRegions from "../components/StoreRegions";
+import AccountPurchase from "../components/AccountPurchase";
+import { useDownloadAccount } from "../components/DownloadAccount";
+import { matchesStoreTarget, parseStoreTarget } from "../lib/storeSearch";
+import { startupReady } from "../lib/startup";
 import TestFlightModal from "../components/TestFlightModal";
 import ToggleSwitch from "../components/ToggleSwitch";
 import {
@@ -103,6 +108,17 @@ const RESTORE_REFRESH_STEPS = [
 ];
 
 export default function Catalog() {
+  const [accountRevision, setAccountRevision] = useState(0);
+  useEffect(() => {
+    const reset = () => setAccountRevision(revision => revision + 1);
+    window.addEventListener("signum:account-changed", reset);
+    return () => window.removeEventListener("signum:account-changed", reset);
+  }, []);
+  return <AccountCatalog key={accountRevision} />;
+}
+
+function AccountCatalog() {
+  const download = useDownloadAccount();
   const [apps, setApps] = useState<CatalogApp[]>([]);
   const [groups, setGroups] = useState<CatalogGroup[]>([]);
   const [banners, setBanners] = useState<CatalogBanner[]>([]);
@@ -280,7 +296,7 @@ export default function Catalog() {
       void loadDeviceIos();
     }
     catch (e) { setError(errorMessage(e)); }
-    finally { setLoading(false); }
+    finally { setLoading(false); startupReady("catalog"); }
   }, [loadDeviceIos]);
   useEffect(() => { void load(); }, [load]);
 
@@ -693,7 +709,7 @@ export default function Catalog() {
     // но раньше здесь не было его ветки с временной сменой страны: нажатие
     // молча упиралось в проверку ниже, и ipatool не запускался вовсе.
     const temporaryUsRegion = happNeedsTemporaryUsRegion(selected, versionConfirmedOnAccount);
-    if (!temporaryUsRegion && !versionConfirmedOnAccount) {
+    if (!temporaryUsRegion && !versionConfirmedOnAccount && !selected.in_store) {
       setActionError("На этом Apple ID нет подтверждённой версии для скачивания. Откройте другой Apple ID или обновите список версий.");
       return;
     }
@@ -704,7 +720,10 @@ export default function Catalog() {
     queueBusyRef.current = true;
     setQueueBusy(true);
     try {
+      const email = await download.choose();
+      if (!email) return;
       await command<string>("enqueue_catalog_export", { input: {
+        export_account: email,
         title: selected.title,
         bundle_id: selected.bundle_id,
         app_store_id: selected.app_store_id,
@@ -781,11 +800,12 @@ export default function Catalog() {
   const catalogActionDisabled = catalogActionNeedsOwnedVersion && !offerVersionConfirmedOnAccount;
   // «Купить на Apple ID»: приложение есть в App Store, а в покупках активного
   // Apple ID его версий нет. Без кнопки окно упиралось в «Нет версии в покупках».
-  const canPurchaseOffer = !!offer
+  const canPurchaseOnAccounts = !!offer
     && offer.app_id !== TOUR_APP_ID
     && offer.source === "app_store"
     && offer.in_store
-    && !!offer.app_store_id?.trim()
+    && !!offer.app_store_id?.trim();
+  const canPurchaseOffer = canPurchaseOnAccounts
     && !versionsLoading
     && !versionsError
     && appStoreVersions.length === 0;
@@ -812,7 +832,10 @@ export default function Catalog() {
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const foundApps = useMemo(
     () => {
-      const result = searchCatalogApps(filteredByCompatibility, deferredSearchQuery);
+      const target = parseStoreTarget(deferredSearchQuery);
+      const result = target ? filteredByCompatibility.filter(app =>
+        matchesStoreTarget(target, app.app_store_ids, app.bundle_ids))
+        : searchCatalogApps(filteredByCompatibility, deferredSearchQuery);
       if (catalogSort === "name") return [...result].sort((a, b) => a.title.localeCompare(b.title, "ru"));
       if (catalogSort === "ios") return [...result].sort((a, b) => {
         if (!a.min_ios) return b.min_ios ? -1 : 0;
@@ -906,6 +929,7 @@ export default function Catalog() {
 
   return (
     <div className="mx-auto max-w-[1500px] p-7 lg:p-9">
+      {download.picker}
       <PageHeader title="Каталог" subtitle={catalogSubtitle} actions={
         <div className="flex flex-wrap gap-2">
           {selectMode ? (
@@ -972,24 +996,13 @@ export default function Catalog() {
         ))}
       </div>}
 
-      {scope === "catalog" && tourOffer && !tourDemo && (
-        <section className="panel mt-7 flex flex-wrap items-center justify-between gap-4 border-brand-400/25 p-5">
-          <div className="flex min-w-0 items-start gap-3">
-            <div className="shrink-0 rounded-xl bg-brand-500/15 p-2.5 text-brand-300">
-              <GraduationCap size={20} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-theme">Не разобрались? Пройдите обучение</div>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                За пару минут покажем, как найти нужное приложение и поставить его на iPhone.
-                Ничего менять не придётся — просто пройдём по шагам.
-              </p>
-            </div>
-          </div>
+      {scope === "catalog" && tourOffer && !tourDemo && !searchQuery && (
+        <section className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-brand-400/5 px-4 py-2">
+          <span className="text-sm text-muted">Как установить приложение на iPhone?</span>
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              className="btn-primary"
+              className="btn-secondary px-3 py-2 text-xs"
               onClick={() => {
                 hideTourOffer();
                 setTourOffer(false);
@@ -1026,7 +1039,7 @@ export default function Catalog() {
             value={effectiveSearchQuery}
             readOnly={tourDemo && !!tourTyped}
             onChange={event => onSearchInput(event.target.value)}
-            placeholder="Название, сокращение, ссылка App Store, номер или разработчик"
+            placeholder="Название, разработчик, App Store ID, Bundle ID или ссылка"
             aria-label="Поиск в каталоге"
             aria-keyshortcuts="Control+K Meta+K"
             data-global-search
@@ -1124,7 +1137,7 @@ export default function Catalog() {
 
       <div className="mt-8">
         {loading && !tourDemo ? <StatusMessage loading>Загрузка каталога…</StatusMessage> : error && !tourDemo ? <StatusMessage error={error} /> : apps.length === 0 && !tourDemo ? <StatusMessage error="Каталог пока пуст" /> :
-          visibleApps.length === 0 ? (
+          visibleApps.length === 0 && parseStoreTarget(effectiveSearchQuery) ? null : visibleApps.length === 0 ? (
             <div className="panel px-6 py-10 text-center">
               <Search className="mx-auto text-slate-600" size={28} />
               <p className="mt-3 text-sm font-semibold text-slate-300">Ничего не найдено</p>
@@ -1476,6 +1489,9 @@ export default function Catalog() {
               <button className="rounded-lg p-2 text-slate-500 hover:bg-white/5 hover:text-white" onClick={() => { setOffer(null); setResolveError(""); }}><X size={18} /></button>
             </div>
 
+            {offer.in_store && offer.app_store_id && offer.app_id !== TOUR_APP_ID && (
+              <StoreRegions appStoreId={offer.app_store_id} />
+            )}
             {offer.installed_on_device && (
               <div className="mt-4 flex items-start gap-3 rounded-xl border border-sky-400/20 bg-sky-400/10 p-4">
                 <Smartphone size={18} className="mt-0.5 shrink-0 text-sky-300" />
@@ -1521,25 +1537,10 @@ export default function Catalog() {
               </div>
             )}
 
-            <div className={`mt-5 flex items-start gap-3 rounded-xl border p-4 ${
-              offer.source === "app_store"
-                ? "border-emerald-400/20 bg-emerald-400/10"
-                : "border-amber-400/20 bg-amber-400/10"
-            }`}>
-              <div className="mt-0.5 text-brand-300">
-                {offer.source === "app_store" ? <Store size={18} /> : <RotateCcw size={18} />}
-              </div>
-              <div>
-                <div className="text-sm font-semibold text-slate-100">
-                  {offer.source === "app_store" ? "App Store" : "Восстановление из покупок"}
-                </div>
-                <p className="mt-1 text-xs leading-5 text-slate-400">{offer.message}</p>
-                {offer.description?.trim() && (
-                  <p className="mt-2 text-xs leading-5 text-slate-500">{offer.description.trim()}</p>
-                )}
-                {formatMinIos(offer.min_ios) && <p className="mt-2 text-xs text-slate-500">Минимальная система: {formatMinIos(offer.min_ios)}</p>}
-              </div>
-            </div>
+            {offer.source === "restore" && <p className="mt-4 flex items-center gap-2 text-xs text-muted"><RotateCcw size={14} />Из покупок Apple ID</p>}
+            {offer.description?.trim() && <details className="mt-3 text-xs leading-5 text-muted">
+              <summary className="cursor-pointer">Описание</summary>{offer.description.trim()}
+            </details>}
 
             <div data-tour="sheet-versions" className="mt-5 rounded-xl border border-white/[0.08] p-3">
               <div className="flex items-center justify-between gap-3">
@@ -1610,8 +1611,7 @@ export default function Catalog() {
                   </p>
                 ) : (
                   <p className="mt-2 text-xs text-amber-200/80">
-                    На этом Apple ID нет подтверждённой версии. Установка и скачивание недоступны.
-                    Если приложение было приобретено на другом Apple ID — войдите в него и обновите список.
+                    Нет в покупках. Выберите другой Apple ID или добавьте приложение.
                   </p>
                 )
               ) : (
@@ -1748,7 +1748,7 @@ export default function Catalog() {
                 /* Пока версии не загружены, скачивать нечего: подтверждённой
                    версии ещё нет, и задача повисала бы в очереди до конца
                    опроса — со стороны это выглядело зависанием. */
-                disabled={catalogActionDisabled || versionsLoading || queueBusy}
+                disabled={(catalogActionDisabled && !offer.in_store) || versionsLoading || queueBusy}
                 onClick={() => void queueExport(offer)}
               >
                 <Download size={15} />
@@ -1763,6 +1763,10 @@ export default function Catalog() {
                   {purchasing ? <LoaderCircle size={15} className="animate-spin" /> : <ShoppingBag size={15} />}
                   Купить на Apple ID
                 </button>
+              )}
+              {canPurchaseOnAccounts && offer.app_store_id && (
+                <AccountPurchase disabled={purchasing || queueBusy} onSuccess={() => void loadAppStoreVersions(offer, true)}
+                  items={[{ appStoreId: offer.app_store_id.trim(), bundleId: offer.bundle_id, title: offer.title }]} />
               )}
               {purchaseNote && (
                 <p

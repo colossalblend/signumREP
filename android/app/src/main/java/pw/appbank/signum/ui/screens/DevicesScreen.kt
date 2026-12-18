@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +41,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Image
+import pw.appbank.signum.data.device.DeviceService
+import android.graphics.BitmapFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -139,6 +150,7 @@ fun DevicesScreen(vm: SignumViewModel) {
                         onSelect = { vm.selectDevice(d) },
                         onTrust = vm::trust,
                         onAccess = vm::requestUsb,
+                        previewService = vm.engine.devices,
                     )
                 }
             }
@@ -225,9 +237,34 @@ private fun DeviceCard(
     onSelect: () -> Unit,
     onTrust: () -> Unit,
     onAccess: () -> Unit,
+    previewService: DeviceService,
 ) {
     val c = signumColors
     val shape = RoundedCornerShape(18.dp)
+    val scope = rememberCoroutineScope()
+    val canPreview = d.paired && d.connection == "usb" && (selected || !multiple)
+    var preview by remember(d.udid, canPreview) { mutableStateOf<ImageBitmap?>(null) }
+    var previewLoading by remember(d.udid, canPreview) { mutableStateOf(false) }
+    var failed by remember(d.udid, canPreview) { mutableStateOf(false) }
+    val action = when {
+        previewLoading -> "Получаем обои…"
+        preview != null -> "Обновить обои"
+        failed -> "Обои недоступны. Повторить"
+        else -> "Показать обои"
+    }
+    val refresh: () -> Unit = {
+        if (!previewLoading) {
+            previewLoading = true
+            scope.launch {
+                try {
+                    preview = withContext(Dispatchers.IO) { previewService.preview(d.udid)?.let(::thumbnail) }
+                    failed = preview == null
+                } finally {
+                    previewLoading = false
+                }
+            }
+        }
+    }
     Panel(
         modifier = if (selected && multiple) Modifier.border(1.5.dp, c.brand.copy(alpha = 0.6f), shape) else Modifier,
         onClick = if (multiple) onSelect else null,
@@ -235,12 +272,25 @@ private fun DeviceCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(c.brand.copy(alpha = 0.12f)),
+                    .size(52.dp, if (canPreview) 104.dp else 52.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(c.brand.copy(alpha = 0.12f))
+                    .then(if (canPreview) Modifier.border(2.dp, c.muted, RoundedCornerShape(13.dp))
+                        .clickable(enabled = !previewLoading, onClickLabel = action, onClick = refresh) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.PhoneIphone, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(26.dp))
+                val bitmap = preview
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = "Обои устройства",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Icon(if (canPreview) Icons.Outlined.Refresh else Icons.Outlined.PhoneIphone,
+                        contentDescription = if (canPreview) action else null, tint = c.brandSoft, modifier = Modifier.size(26.dp))
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -260,6 +310,7 @@ private fun DeviceCard(
                         StatusChip(stringResource(R.string.dev_vybrano), c.brandSoft)
                     }
                 }
+                if (canPreview) TextAction(action, onClick = refresh, enabled = !previewLoading)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -284,6 +335,16 @@ private fun DeviceCard(
             TextAction(stringResource(R.string.dev_perepodklyuchit_doverie), onClick = onTrust, color = c.muted)
         }
     }
+}
+
+private fun thumbnail(png: ByteArray): ImageBitmap? {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(png, 0, png.size, opts)
+    if (opts.outWidth !in 1..8192 || opts.outHeight !in 1..8192) return null
+    opts.inJustDecodeBounds = false
+    opts.inSampleSize = 1
+    while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize > 768) opts.inSampleSize *= 2
+    return BitmapFactory.decodeByteArray(png, 0, png.size, opts)?.asImageBitmap()
 }
 
 @Composable

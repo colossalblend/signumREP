@@ -242,17 +242,39 @@ export default function Account() {
                                                                                        
   const regionAddressRequest = useRef(0);
 
-  const load = useCallback(() =>
-    command<AuthStatus>("get_auth_status")
+  const authRequest = useRef(0);
+  const load = useCallback(() => {
+    const request = ++authRequest.current;
+    return command<AuthStatus>("get_auth_status")
       .then(s => {
+        if (request !== authRequest.current) return;
         setStatus(s);
         setHistoryPasswordSaved(!!s.historyPasswordSaved);
         setHistorySessionSaved(!!s.historySessionSaved);
       })
       .catch(() => undefined)
-      .finally(() => setAuthReady(true)),
-  []);
-  useEffect(() => { void load(); }, [load]);
+      .finally(() => { if (request === authRequest.current) setAuthReady(true); });
+  }, []);
+  useEffect(() => {
+    void load();
+    function refresh(event: Event) {
+      if ((event as CustomEvent).detail === "account-page") return;
+      setMessage("");
+      setRegionNeeds2fa(false);
+      setRegion2fa("");
+      void load();
+    }
+    window.addEventListener("signum:account-changed", refresh);
+    return () => {
+      ++authRequest.current;
+      window.removeEventListener("signum:account-changed", refresh);
+    };
+  }, [load]);
+
+  function accountChanged() {
+    window.dispatchEvent(new CustomEvent("signum:account-changed", { detail: "account-page" }));
+    return load();
+  }
 
   const pickAddress = useCallback(async (country: string) => {
     const requestId = ++regionAddressRequest.current;
@@ -982,7 +1004,7 @@ export default function Account() {
 
     // Список аккаунтов обновляем в фоне: форма закрывается сразу после
     // ответа Apple, а не после проверки сессий всех аккаунтов.
-    void load();
+    void accountChanged();
     setHistoryPasswordSaved(true);
 
                                                                                  
@@ -1027,7 +1049,7 @@ export default function Account() {
       if (request !== loginRequestRef.current) {
         // Вход отменили, а Apple всё же ответил: если аккаунт добавился,
         // просто обновляем список, форму не трогаем.
-        if (!result.needs2fa) void load();
+        if (!result.needs2fa) void accountChanged();
         return;
       }
       await applyLoginResult(result);
@@ -1222,7 +1244,7 @@ export default function Account() {
     try {
       await command<void>("switch_apple_account", { input: { email: targetEmail } });
       setMessage(`Активный аккаунт: ${targetEmail}`);
-      await load();
+      await accountChanged();
     } catch (e) {
       const raw = formatAuthError(errorMessage(e));
       setMessage(raw);
@@ -1242,7 +1264,7 @@ export default function Account() {
       await command<void>("remove_apple_account", { input: { email: targetEmail } });
       if (step === "two_factor" && email === targetEmail) resetLogin();
       setMessage("Аккаунт удалён");
-      await load();
+      await accountChanged();
     } catch (e) {
       setMessage(errorMessage(e));
     } finally {
@@ -1564,7 +1586,7 @@ export default function Account() {
           onBusyChange={setBusy}
           onImported={async importedEmail => {
             setMessage(`Аккаунт ${importedEmail} перенесён из IPA Downloader и стал активным`);
-            await load();
+            await accountChanged();
           }}
           onError={text => setMessage(formatAuthError(text))}
         />

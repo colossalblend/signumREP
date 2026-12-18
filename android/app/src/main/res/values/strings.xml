@@ -482,6 +482,7 @@
     <string name="vm_etogo_prilozheniya_uzhe_net">Этого приложения уже нет в App Store. Установить можно, только если оно есть в покупках этого Apple ID.</string>
     <string name="vm_podklyuchite_iphone_chtoby_podobrat">Подключите iPhone, чтобы подобрать версию.</string>
     <string name="vm_ni_odna_versiya_iz">Ни одна версия из покупок не запустится на iOS %1$s.</string>
+    <string name="vm_catalog_offline">Нет связи с каталогом. Показана сохранённая копия. Потяните вниз для обновления.</string>
     <string name="vm_ne_udalos_postavit_v_3">Не удалось поставить в очередь: %1$s</string>
     <string name="vm_snachala_voydite_v_apple_2">Сначала войдите в Apple ID.</string>
     <string name="vm_postavleno_ne_poluchilos">Поставлено %1$s. Не получилось: %2$s</string>

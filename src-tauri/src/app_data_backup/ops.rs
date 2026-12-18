@@ -27,7 +27,7 @@ pub type Progress = Arc<dyn Fn(&str, f64, &str) + Send + Sync>;
 
 /// Одна операция с iPhone за раз: mobilebackup2 не любит параллельных сеансов,
 /// а две полные копии одного телефона в одну папку испортят друг друга.
-fn device_lock() -> &'static tokio::sync::Mutex<()> {
+pub(super) fn device_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
@@ -102,6 +102,7 @@ pub async fn backup_app(
     }
     progress("connect", 0.0, "Подключение к iPhone");
     let _lock = device_lock().lock().await;
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("Сохранение отменено.".into()); }
     let dev = device::connect(udid).await?;
     let facts = device::facts(&dev).await?;
     let app = device::app_facts(&dev, bundle_id).await?.ok_or_else(|| {
@@ -188,7 +189,14 @@ pub async fn backup_app(
             return Err(e);
         }
     };
-    store::commit(root, &id)?;
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        store::discard_staging(root, &id);
+        return Err("Сохранение отменено.".into());
+    }
+    if let Err(error) = store::commit(root, &id) {
+        store::discard_staging(root, &id);
+        return Err(error);
+    }
     progress("done", 100.0, "Данные приложения сохранены");
     Ok(manifest)
 }
@@ -217,10 +225,15 @@ pub async fn restore_backup(
     progress: Progress,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let (pkg_dir, manifest) = store::load(root, id)?;
-    package::verify_blobs(&pkg_dir, &manifest)?;
-    progress("connect", 0.0, "Подключение к iPhone");
     let _lock = device_lock().lock().await;
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("Восстановление отменено.".into()); }
+    progress("verify", 0.0, "Проверяем копию");
+    let (pkg_dir, manifest) = store::load(root, id)?;
+    let (pkg_dir, manifest) = tokio::task::spawn_blocking(move || {
+        package::verify_blobs(&pkg_dir, &manifest)?;
+        Ok::<_, String>((pkg_dir, manifest))
+    }).await.map_err(|_| "Проверка копии прервана.")??;
+    progress("connect", 0.0, "Подключение к iPhone");
     let dev = device::connect(udid).await?;
     let name = manifest.app_name.clone().unwrap_or_else(|| manifest.bundle_id.clone());
     let app = device::app_facts(&dev, &manifest.bundle_id).await?.ok_or_else(|| {
@@ -248,6 +261,10 @@ pub async fn restore_backup(
         return Err(e);
     }
 
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = std::fs::remove_dir_all(&work);
+        return Err("Восстановление отменено.".into());
+    }
     let (tx, fwd) = forward_progress(progress.clone(), "restore", "Восстановление на iPhone".into(), 10.0, 99.0);
     progress("restore", 10.0, "Восстановление на iPhone");
     let result = device::restore(&dev, &work, true, tx, cancel).await;

@@ -7,7 +7,12 @@ permissions:
   contents: write
 
 jobs:
+  engine:
+    uses: ./.github/workflows/build-ipatool-cpp.yml
+    with:
+      platform: macos
   macos:
+    needs: engine
     name: macOS DMG
     runs-on: macos-15
     steps:
@@ -32,6 +37,11 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: ipatool-cpp-signum-*
+          path: engine-dist
+
       - name: Fetch macOS tools
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,6 +49,8 @@ jobs:
           set -eux
           gh release download tools-b42 -R "$GITHUB_REPOSITORY" -p signum-tools-macos-b42.tar.gz -D "$RUNNER_TEMP"
           tar -xzf "$RUNNER_TEMP/signum-tools-macos-b42.tar.gz"
+          git restore -- apple-tools/SOURCE.json apple-tools/macos-{arm64,x64}/SOURCE.json
+          python3 scripts/install-device-tools.py engine-dist macos-arm64 macos-x64
           find apple-tools -type f ! -name '*.dylib' ! -name '*.bin' ! -name '*.json' ! -name '*.txt' -exec chmod +x {} +
           for tool in idevice_id ideviceinfo ideviceinstaller idevicepair; do
             test "$(lipo -archs apple-tools/macos-x64/support/${tool})" = x86_64
