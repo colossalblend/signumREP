@@ -26,6 +26,10 @@ def install(archive, target, artifacts):
     support = root if linux else root / 'support'
     suffix = '.exe' if target == 'windows-x64' else ''
     directory = artifacts / ('ipatool-cpp-signum-' + platform.replace('_', '-'))
+    # download-artifact v6 extracts one match directly into the destination.
+    # With several matches (universal macOS) it creates one folder per target.
+    if not directory.is_dir() and (artifacts / 'SHA256SUMS').is_file():
+        directory = artifacts
     digest, filename = (directory / 'SHA256SUMS').read_text(encoding='utf-8-sig').split()
     if filename != f'ipatool-cpp-{SOURCE["v5_upstream_version"]}-signum-{platform.replace("_", "-")}{suffix}':
         raise ValueError(f'Unexpected engine: {filename}')
