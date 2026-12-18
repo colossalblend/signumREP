@@ -185,11 +185,16 @@ new file mode 100644
 +
 +# ── unicorn (x86 guest only) ─────────────────────────────────────────────────
 +# unicorn's own CMake knows the NDK (ANDROID_ABI → aarch64/x86 TCG host).
++# Prefer release archives over git clone: hosted runners occasionally receive a
++# transient GitHub 503 for the repository endpoint. The codeload URL is a
++# separate fallback, while IPATOOL_DEPS_DIR keeps reproducible offline builds.
 +if(IPATOOL_DEPS_DIR)
 +    set(_unicorn_src SOURCE_DIR "${IPATOOL_DEPS_DIR}/unicorn" DOWNLOAD_COMMAND "")
 +else()
-+    set(_unicorn_src GIT_REPOSITORY https://github.com/unicorn-engine/unicorn.git
-+                     GIT_TAG ${UNICORN_TAG} GIT_SHALLOW TRUE)
++    set(_unicorn_src
++        URL https://github.com/unicorn-engine/unicorn/archive/refs/tags/${UNICORN_TAG}.tar.gz
++            https://codeload.github.com/unicorn-engine/unicorn/tar.gz/refs/tags/${UNICORN_TAG}
++        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 +endif()
 +ExternalProject_Add(unicorn_ep
 +    ${_unicorn_src}
@@ -428,4 +433,3 @@ diff --git a/protect.cpp b/protect.cpp
  #endif
 -- 
 2.43.0
-
