@@ -107,6 +107,24 @@ const RESTORE_REFRESH_STEPS = [
   "Ждём Apple — иногда это пара минут…",
 ];
 
+async function catalogRequest<T>(name: string, input: object, signal: AbortSignal) {
+  const requestId = await command<string>("begin_catalog_request");
+  const cancel = () => {
+    void command("cancel_catalog_request", { requestId })
+      .catch(error => logUi("не удалось отменить запрос каталога", errorMessage(error)));
+  };
+  if (signal.aborted) {
+    cancel();
+    signal.throwIfAborted();
+  }
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await command<T>(name, { requestId, input });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 export default function Catalog() {
   const [accountRevision, setAccountRevision] = useState(0);
   useEffect(() => {
@@ -173,7 +191,7 @@ function AccountCatalog() {
   const [restoreVersionsSearch, setRestoreVersionsSearch] = useState("");
   const VERSIONS_PAGE = 12;
                                                                       
-  const offerRequestRef = useRef(0);
+  const offerRequestRef = useRef<AbortController | null>(null);
   const versionsRequestRef = useRef(0);
   // Число версий в последнем ответе (-1 — ещё грузится): по нему prefetch
   // решает, надо ли перечитать список после получения лицензии.
@@ -231,11 +249,37 @@ function AccountCatalog() {
     setSearchQuery(value);
   }
 
+  const stopRequest = useCallback(() => {
+    offerRequestRef.current?.abort();
+    offerRequestRef.current = null;
+  }, []);
+  useEffect(() => stopRequest, [stopRequest]);
+
+  const closeDetail = useCallback(() => {
+    stopRequest();
+    setDetailLoading(false);
+    setAppRestoreOpen(false);
+    setAppRestoreScan(null);
+  }, [stopRequest]);
+
+  useEffect(() => {
+    if (tourDemo || (!detailLoading && !appRestoreOpen)) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeDetail();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [tourDemo, detailLoading, appRestoreOpen, closeDetail]);
+
   // The walkthrough drives this page's real sheet instead of drawing a replica,
   // using local demo data so nothing is asked of Apple.
   useEffect(() => {
     if (!tourDemo) return;
     if (tourSignal.name === "offer-loading") {
+      closeDetail();
       setOffer(null);
       setLoadingSteps(OPEN_STEPS);
       setDetailLoading(true);
@@ -257,11 +301,12 @@ function AccountCatalog() {
       setDetailLoading(false);
       setOffer(null);
     }
-  }, [tourDemo, tourSignal]);
+  }, [tourDemo, tourSignal, closeDetail]);
 
   // Leaving the tour must not strand demo state on the page.
   useEffect(() => {
     if (tourDemo) return;
+    if (!offerRequestRef.current) setDetailLoading(false);
     setOffer(current => (current?.app_id === TOUR_APP_ID ? null : current));
     setAppStoreVersions(current => (current === tourVersions ? [] : current));
   }, [tourDemo]);
@@ -279,6 +324,7 @@ function AccountCatalog() {
     setLoading(true); setError("");
     try {
                                                                         
+      if (offerRequestRef.current) closeDetail();
       setAppRestoreScan(null);
       // Демо-окно обучения не закрываем: при продолжении обучения с середины
       // оно открывается раньше, чем отработает первая загрузка каталога.
@@ -297,7 +343,7 @@ function AccountCatalog() {
     }
     catch (e) { setError(errorMessage(e)); }
     finally { setLoading(false); startupReady("catalog"); }
-  }, [loadDeviceIos]);
+  }, [loadDeviceIos, closeDetail]);
   useEffect(() => { void load(); }, [load]);
 
   const offerActivation = useMemo(() => {
@@ -429,13 +475,8 @@ function AccountCatalog() {
     }
   }
 
-  async function resolveOffer(appId: string, restoreOnly: boolean) {
-    return command<CatalogInstallOffer>("resolve_catalog_install", {
-      input: { appId, restoreOnly },
-    });
-  }
-
   async function openInstallOffer(app: CatalogApp) {
+    if (offerRequestRef.current) return;
     logUi("открыл приложение", `${app.title} · ${app.id}`);
     // Nothing to resolve, download or sign for a TestFlight title: the invite
     // is the whole delivery. Branch before the offer machinery runs.
@@ -444,7 +485,8 @@ function AccountCatalog() {
       setTestFlightApp(app);
       return;
     }
-    const request = ++offerRequestRef.current;
+    const request = new AbortController();
+    offerRequestRef.current = request;
     ++versionsRequestRef.current;
     setAppStoreVersions([]);
     setChosenVersion(null);
@@ -462,25 +504,30 @@ function AccountCatalog() {
     setAppRestoreOpen(false);
     setAppRestoreScan(null);
     try {
-      const nextOffer = await resolveOffer(app.id, false);
+      const nextOffer = await catalogRequest<CatalogInstallOffer>("resolve_catalog_detail", {
+        appId: app.id, restoreOnly: false,
+      }, request.signal);
       if (request !== offerRequestRef.current) return;
       setOffer(nextOffer);
                                                                       
-      setDetailLoading(false);
       void loadAppStoreVersions(nextOffer);
     } catch (e) {
+      if (request === offerRequestRef.current) setResolveError(errorMessage(e));
+    } finally {
       if (request === offerRequestRef.current) {
-        setResolveError(errorMessage(e));
+        offerRequestRef.current = null;
         setDetailLoading(false);
       }
     }
   }
 
   async function scanAppRestoreVersions(target: CatalogInstallOffer, force = false) {
+    if (offerRequestRef.current) return;
     logUi(force ? "нажал «Обновить список»" : "нажал «Выбрать другую версию»", target.title);
     const appId = target.app_id;
     // Ответ для окна, которое уже закрыли или сменили, не должен его перезаписать.
-    const request = offerRequestRef.current;
+    const request = new AbortController();
+    offerRequestRef.current = request;
     setAppRestoreOpen(true);
     setRestoreVisibleCount(VERSIONS_PAGE);
     setRestoreVersionsSearch("");
@@ -488,14 +535,12 @@ function AccountCatalog() {
     setDetailLoading(true);
     setLoadingSteps(force ? RESTORE_REFRESH_STEPS : RESTORE_SCAN_STEPS);
     try {
-      const scan = await command<AccountRestoreScan>("probe_account_restore_for_app", {
-        input: {
-          appId,
-          force,
-          currentAppStoreId: target.app_store_id ?? null,
-          currentBundleId: target.bundle_id ?? null,
-        },
-      });
+      const scan = await catalogRequest<AccountRestoreScan>("probe_account_restore_for_app", {
+        appId,
+        force,
+        currentAppStoreId: target.app_store_id ?? null,
+        currentBundleId: target.bundle_id ?? null,
+      }, request.signal);
       if (request !== offerRequestRef.current) return;
       setAppRestoreScan({
         ...scan,
@@ -508,7 +553,10 @@ function AccountCatalog() {
         message: errorMessage(e) || "Не удалось загрузить другие версии. Повторите попытку.",
       });
     } finally {
-      if (request === offerRequestRef.current) setDetailLoading(false);
+      if (request === offerRequestRef.current) {
+        offerRequestRef.current = null;
+        setDetailLoading(false);
+      }
     }
   }
 
@@ -1264,9 +1312,14 @@ function AccountCatalog() {
 
       {detailLoading && !appRestoreOpen && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 backdrop-blur-sm">
-          <div className="panel flex items-center gap-3 px-5 py-4">
-            <LoaderCircle className="animate-spin text-brand-300" size={20} />
-            <span className="text-sm text-slate-300"><LoadingSteps steps={loadingSteps} /></span>
+          <div role="dialog" aria-modal="true" aria-label="Подбор версии" className="panel flex items-center gap-3 px-5 py-4">
+            <LoaderCircle aria-hidden="true" className="animate-spin text-brand-300" size={20} />
+            <span role="status" className="text-sm text-slate-300"><LoadingSteps steps={loadingSteps} /></span>
+            {!tourDemo && (
+              <button type="button" autoFocus aria-label="Отменить запрос" title="Отменить запрос (Esc)"
+                className="-mr-2 rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white focus-visible:ring-2 focus-visible:ring-brand-300"
+                onClick={closeDetail}><X size={16} /></button>
+            )}
           </div>
         </div>
       )}
@@ -1289,7 +1342,7 @@ function AccountCatalog() {
           className="fixed inset-0 z-[60] grid place-items-center bg-black/70 p-6 backdrop-blur-md"
           onMouseDown={() => { if (!detailLoading) setAppRestoreOpen(false); }}
         >
-          <div className="panel flex max-h-[85vh] w-full max-w-2xl flex-col p-6" onMouseDown={e => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" aria-label="Другие версии" className="panel flex max-h-[85vh] w-full max-w-2xl flex-col p-6" onMouseDown={e => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-xl font-bold">Другие версии · {offer.app_title}</h2>
@@ -1309,9 +1362,10 @@ function AccountCatalog() {
                   </button>
                 )}
               </div>
-              {!detailLoading && (
-                <button className="rounded-lg p-2 text-slate-500 hover:bg-white/5 hover:text-white" onClick={() => setAppRestoreOpen(false)}><X size={18} /></button>
-              )}
+              <button type="button" autoFocus key={String(detailLoading)} aria-label={detailLoading ? "Отменить запрос" : "Закрыть список версий"}
+                title={detailLoading ? "Отменить запрос (Esc)" : "Закрыть (Esc)"}
+                className="rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white focus-visible:ring-2 focus-visible:ring-brand-300"
+                onClick={closeDetail}><X size={18} /></button>
             </div>
 
             {detailLoading ? (
@@ -1380,7 +1434,6 @@ function AccountCatalog() {
                           key={`${item.app_id}-${item.app_store_id ?? item.bundle_id}-${item.version}`}
                           className="panel flex w-full items-center gap-4 p-4 text-left transition hover:border-white/[0.12] hover:bg-white/[0.04]"
                           onClick={() => {
-                            ++offerRequestRef.current;
                             const next = restoreItemToOffer(item, appRestoreScan.device_ios ?? deviceIos);
                             setAppRestoreOpen(false);
                             setOffer(next);

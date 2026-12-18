@@ -43,3 +43,24 @@ html[data-design="win11"] .catalog-card:has(.catalog-open[aria-pressed="true"]) 
 html.light .catalog-card .text-emerald-300 { color: #056247; }
 html.light .catalog-card .text-amber-300 { color: #854600; }
 html.light .catalog-card .text-violet-300 { color: #6d28d9; }
+
+/* Не трансформируем страницу и секции: внутри них могут быть fixed-диалоги. */
+@keyframes panel-fade {
+  from { opacity: 0; }
+}
+@keyframes panel-open {
+  from { opacity: 0; translate: 0 6px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.lite-reduce-motion, .static-panels) .app-content :is(section.panel, form.panel),
+  html:not(.lite-reduce-motion, .static-panels) .app-content > :not(.fixed) > .page-header {
+    animation: panel-fade 210ms ease-out backwards;
+  }
+  html:not(.lite-reduce-motion, .static-panels) :is(.panel-reveal, dialog[open]),
+  html:not(.lite-reduce-motion, .static-panels) .fixed.inset-0[class*="bg-black/"] > :is(.panel, .rounded-2xl, .rounded-3xl, [role="dialog"]) {
+    animation: panel-open 220ms cubic-bezier(.2,.8,.2,1) backwards;
+  }
+  html:not(.lite-reduce-motion, .static-panels) details[open]:not(.catalog-sort-picker)::details-content {
+    animation: panel-open 220ms cubic-bezier(.2,.8,.2,1) backwards;
+  }
+}

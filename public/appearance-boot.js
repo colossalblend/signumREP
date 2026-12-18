@@ -19,7 +19,7 @@
     root.style.colorScheme = dark ? "dark" : "light";
     root.setAttribute("data-design", s.design === "win11" ? "win11" : "default");
     (s.classes || []).forEach(function (c) {
-      if (/^lite(-[a-z-]+)?$/.test(c)) root.classList.add(c);
+      if (/^lite(-[a-z-]+)?$/.test(c) || c === "static-logo" || c === "static-panels") root.classList.add(c);
     });
     var vars = s.vars || {};
     for (var name in vars) {

@@ -1,58 +1,86 @@
-import { LoaderCircle, Wifi, WifiOff } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Cable, LoaderCircle, ShieldCheck, Wifi, WifiOff } from "lucide-react";
+import { useEffect, useState } from "react";
 import { command, errorMessage } from "../lib/tauri";
-import type { WifiStatus } from "../types";
+import type { DeviceInfo, WifiStatus } from "../types";
 import WifiSyncButton from "./WifiSyncButton";
 
-/** Wi-Fi у выбранного iPhone: виден ли по сети и включена ли синхронизация. */
-export default function DeviceWifiPanel({ udid }: { udid: string }) {
-  const [status, setStatus] = useState<WifiStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState("");
+export function connectionLabel(connection?: string): string {
+  switch (connection?.toLowerCase()) {
+    case "wifi":
+    case "network": return "Wi‑Fi";
+    case "both": return "USB + Wi‑Fi";
+    case "usb": return "USB";
+    case "offline": return "Нет связи";
+    default: return "Нет данных";
+  }
+}
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      setStatus(await command<WifiStatus>("get_device_wifi_status", { input: { udid } }));
-    } catch (e) {
-      setMessage(errorMessage(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [udid]);
+function currentConnection(status: WifiStatus | null, fallback?: string) {
+  if (!status || (!status.usb && !status.wifi && status.message)) return fallback?.toLowerCase();
+  if (status.usb) return status.wifi ? "both" : "usb";
+  return status.wifi ? "wifi" : "offline";
+}
+
+export default function DeviceWifiPanel({ device, locked, onTrust, onConnection }: {
+  device: DeviceInfo;
+  locked: boolean;
+  onTrust: () => void;
+  onConnection: (udid: string, connection: string) => void;
+}) {
+  const { udid } = device;
+  const demo = udid.startsWith("demo");
+  const [status, setStatus] = useState<WifiStatus | null>(null);
+  const [loading, setLoading] = useState(!demo);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    setMessage("");
-    void load();
-  }, [load]);
+    if (demo) return;
+    let active = true;
+    setLoading(true);
+    setStatus(null);
+    setError("");
+    command<WifiStatus>("get_device_wifi_status", { input: { udid } })
+      .then(next => { if (active) setStatus(next); })
+      .catch(e => { if (active) setError(errorMessage(e)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [demo, device, udid]);
 
-  const enabled = status?.wifi_sync_enabled === true || status?.wifi === true;
-  let text: string;
-  if (loading && !status) text = "Проверяем Wi-Fi…";
-  else if (status?.wifi) text = "iPhone виден по Wi-Fi — переподпись и установка работают без кабеля в этой сети.";
-  else if (enabled) text = "Подключение по Wi-Fi включено. Без кабеля iPhone появится, когда он и компьютер в одной сети Wi-Fi.";
-  else if (status?.usb && status.wifi_sync_enabled === false) text = "Подключение по Wi-Fi выключено — без кабеля Signum этот iPhone не увидит, и автопереподпись будет ждать кабель.";
-  else if (status?.usb) text = status.message ? `Не удалось узнать, включён ли Wi-Fi: ${status.message.replace(/^[A-Z_]+:\s*/, "")}` : "Не удалось узнать, включён ли Wi-Fi.";
-  else text = "Подключите iPhone кабелем, чтобы проверить или включить подключение по Wi-Fi.";
+  const connection = currentConnection(status, device.connection);
+  useEffect(() => {
+    if (status && connection) onConnection(udid, connection);
+  }, [connection, onConnection, status, udid]);
+
+  const usb = connection === "usb" || connection === "both";
+  const wifi = connection === "wifi" || connection === "network" || connection === "both";
+  const Icon = wifi ? Wifi : usb ? Cable : WifiOff;
+  let hint = "";
+  if (connection === "offline") hint = "Проверьте кабель или сеть и нажмите «Обновить».";
+  else if (!wifi && status?.wifi_sync_enabled === true) hint = "Синхронизация по Wi‑Fi включена, но устройство пока не видно в сети.";
+  else if (!wifi && status?.wifi_sync_enabled === false) hint = "Синхронизация по Wi‑Fi выключена.";
+  else if (!wifi && status?.message) hint = "Не удалось проверить синхронизацию по Wi‑Fi.";
 
   return (
-    <section className="panel mt-5 flex flex-wrap items-center justify-between gap-4 p-5">
-      <div className="flex min-w-0 flex-1 items-start gap-3">
-        <span className={`mt-0.5 shrink-0 ${enabled ? "text-emerald-300" : "text-slate-500"}`}>
-          {loading ? <LoaderCircle size={18} className="animate-spin" /> : enabled ? <Wifi size={18} /> : <WifiOff size={18} />}
-        </span>
-        <div className="min-w-0">
-          <div className="text-sm font-semibold text-slate-200">Подключение по Wi-Fi</div>
-          <p className="mt-1 text-[11px] leading-5 text-slate-500">{text}</p>
-          {message && <p className="mt-1 text-[11px] leading-5 text-slate-400">{message}</p>}
+    <fieldset disabled={locked} className="mt-4 flex min-w-0 flex-wrap items-center gap-3 border-t border-white/10 pt-3">
+      <legend className="sr-only">Подключение и доверие</legend>
+      <div className="min-w-0 flex-1 basis-40" aria-live="polite">
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          {loading ? <LoaderCircle size={16} className="animate-spin" /> : <Icon size={16} className="text-brand-300" />}
+          {connectionLabel(connection)}
         </div>
+        {(hint || error) && <p className="mt-1 break-words text-xs leading-5 text-slate-400">{error || hint}</p>}
       </div>
-      {status?.usb && status.wifi_sync_enabled !== true && (
-        <WifiSyncButton udid={udid} className="btn-secondary shrink-0" onDone={(next, text) => {
-          setMessage(text);
+      {status?.usb && !wifi && status.wifi_sync_enabled !== true && (
+        <WifiSyncButton udid={udid} onDone={(next, text) => {
+          setError(next ? "" : text);
           if (next) setStatus(next);
         }} />
       )}
-    </section>
+      {!demo && usb && (
+        <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={onTrust}>
+          <ShieldCheck size={15} />Переподключить доверие
+        </button>
+      )}
+    </fieldset>
   );
 }

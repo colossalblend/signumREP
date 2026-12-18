@@ -3,7 +3,7 @@ import {
   Plus, RefreshCw, Search, Smartphone, Trash2, UserRound, X,
 } from "lucide-react";
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import Checkbox from "../components/Checkbox";
 import IpaDownloaderImport from "../components/IpaDownloaderImport";
 import LoginProgress, { type LoginKind } from "../components/LoginProgress";
@@ -181,6 +181,7 @@ const LOGIN_CANCELLED = "Вход отменён. Если Apple успеет е
 
 export default function Account() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
                                                                              
@@ -438,6 +439,15 @@ export default function Account() {
     || status.accounts[0]?.email
     || "";
   const hasAccountProfile = !!activeEmail;
+  useEffect(() => {
+    if (!authReady || !location.state?.focusLogin) return;
+    const form = document.getElementById("account-login-form") ?? document.querySelector('[data-tour="account-2fa"]');
+    if (!form) return;
+    form.scrollIntoView({ block: "center", behavior: document.documentElement.classList.contains("lite-simple-scrolling")
+      || matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    form.querySelector<HTMLInputElement>("input")?.focus({ preventScroll: true });
+    navigate("/account", { replace: true, state: null });
+  }, [authReady, location.state, navigate]);
   const hasAddressForRegion = !!regionAddress
     && regionAddress.countryCode.toUpperCase() === regionTarget.toUpperCase();
   const canLoadHistory = status.authenticated || hasAccountProfile;
@@ -2225,8 +2235,8 @@ export default function Account() {
       </section>
 
       {                                               }
-      {hasAccountProfile && (
-        <section id="account-login-form" className="panel mt-5 border-dashed border-white/[0.08] p-6">
+      {hasAccountProfile && !showLoginForm && !tourDemo && (
+        <section className="panel mt-5 border-dashed border-white/[0.08] p-6">
           <div className="flex items-center gap-3">
             <div className="rounded-xl bg-white/[0.04] p-3 text-slate-400">
               <Plus size={20} />

@@ -879,7 +879,7 @@ html[data-design="win11"] .transition-colors {
    последнем кадре, делает страницу контейнером для position: fixed, и окна
    поверх затемнения (подтверждения в настройках и т. п.) уезжали при
    прокрутке вместе со страницей. */
-html[data-design="win11"] .app-content > * {
+html[data-design="win11"]:where(:not(.static-panels)) .app-content > * {
   animation: win11-page-in 333ms var(--ease-out) backwards;
 }
 @media (prefers-reduced-motion: reduce) {

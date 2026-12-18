@@ -632,6 +632,8 @@ export interface AppSettings {
   /** Меню разработчика: вход в видимом окне консоли (Windows). */
   visible_login_console?: boolean;
   auto_diag: boolean;
+  logo_animation: boolean;
+  panel_animation: boolean;
   lite_static_loaders: boolean;
   lite_reduce_motion: boolean;
   lite_simple_scrolling: boolean;

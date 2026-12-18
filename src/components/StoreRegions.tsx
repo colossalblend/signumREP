@@ -86,7 +86,7 @@ function RegionList({ id }: { id: string }) {
         </span>
         <ChevronDown size={16} aria-hidden className={`motion-safe:transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
-      <div id={panel} hidden={!open} className="px-2 pb-2">
+      <div id={panel} hidden={!open} className="panel-reveal px-2 pb-2">
         {regions.length > 0 && <>
           <label className="my-2 flex items-center gap-2 rounded-control border border-[var(--stroke-control)] bg-[var(--fill-control)] px-2 py-1.5 focus-within:ring-2 focus-within:ring-accent">
             <Search size={14} aria-hidden />

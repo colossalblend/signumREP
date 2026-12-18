@@ -1,31 +1,14 @@
-import { BatteryCharging, Cable, CheckCircle2, Download, HardDrive, List, LoaderCircle, RefreshCw, Save, Search, ShieldCheck, Smartphone, Wifi, X } from "lucide-react";
+import { Battery, Cable, Download, HardDrive, List, LoaderCircle, RefreshCw, Save, Search, ShieldCheck, Smartphone, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { deviceModel, deviceDisplayName, deviceSubtitle } from "../lib/deviceNames";
 import AppDataBackups, { type BackupActions } from "../components/AppDataBackups";
 import DevicePreview from '../components/DevicePreview';
 import AppTransfer from "../components/AppTransfer";
-import DeviceWifiPanel from "../components/DeviceWifiPanel";
+import DeviceWifiPanel, { connectionLabel } from "../components/DeviceWifiPanel";
 import PageHeader from "../components/PageHeader";
 import { command, errorMessage } from "../lib/tauri";
 import type { BulkInstallResult, DeviceInfo, InstalledApp } from "../types";
-
-function connectionLabel(connection?: string): string {
-  switch ((connection || "usb").toLowerCase()) {
-    case "wifi":
-    case "network":
-      return "Wi‑Fi";
-    case "both":
-      return "USB + Wi‑Fi";
-    default:
-      return "USB";
-  }
-}
-
-function connectionIsWifi(connection?: string): boolean {
-  const c = (connection || "").toLowerCase();
-  return c === "wifi" || c === "network" || c === "both";
-}
 
 export default function Devices() {
   const navigate = useNavigate();
@@ -59,6 +42,10 @@ export default function Devices() {
   const [expanded, setExpanded] = useState(false);
   const locked = loading || changing || backupBusy || !!restoreBusy;
   const udid = device && !device.udid.startsWith("demo") ? device.udid : null;
+
+  const updateConnection = useCallback((id: string, connection: string) => {
+    setDevices(list => list.map(item => item.udid === id ? { ...item, connection } : item));
+  }, []);
 
   const resetApps = useCallback(() => {
     appsRequest.current++;
@@ -113,13 +100,14 @@ export default function Devices() {
       const picked = await command<DeviceInfo>("select_device", { input: { udid } });
       if (request !== devicesRequest.current) return;
       setDevice(picked);
+      if (picked.connection) updateConnection(picked.udid, picked.connection);
       resetApps();
     } catch (e) {
       if (request === devicesRequest.current) setMessage(errorMessage(e));
     } finally {
       if (request === devicesRequest.current) setChanging(false);
     }
-  }, [resetApps]);
+  }, [resetApps, updateConnection]);
 
   const loadApps = useCallback(async () => {
     if (!device || changing || appsLoading) return;
@@ -257,21 +245,13 @@ export default function Devices() {
                   <DevicePreview key={device.udid} device={device} />
                 </div>
                 <div className="min-w-56 flex-1">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-xl font-bold">{deviceDisplayName(device, devices)}</h2>
-                    <CheckCircle2 size={17} className="text-emerald-400" />
-                  </div>
-                  <p className="mt-1 truncate text-xs text-slate-500">{deviceSubtitle(device) || "Подключено"}</p>
-                  <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <h2 className="truncate text-xl font-bold">{device.device_name?.trim() || deviceDisplayName(device, devices)}</h2>
+                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
                     <Metric icon={<Smartphone />} label="Модель" value={deviceModel(device)} />
                     <Metric icon={<HardDrive />} label="Система" value={device.product_version ? `iOS ${device.product_version}` : "—"} />
-                    <Metric icon={<BatteryCharging />} label="Заряд" value={device.battery_current_capacity != null ? `${device.battery_current_capacity}%` : "—"} />
-                    <Metric
-                      icon={connectionIsWifi(device.connection) ? <Wifi /> : <Cable />}
-                      label="Подключение"
-                      value={connectionLabel(device.connection)}
-                    />
+                    <DeviceBattery key={device.udid} device={device} />
                   </div>
+                  <DeviceWifiPanel key={device.udid} device={device} locked={locked} onTrust={trust} onConnection={updateConnection} />
                 </div>
               </div>
             </section>
@@ -322,7 +302,7 @@ export default function Devices() {
               <div className="panel flex min-h-40 items-center justify-center p-8 text-sm text-slate-500">Приложения не найдены</div>
             ) : (
               <>
-                <div className="panel mb-3 flex flex-wrap items-center gap-3 px-4 py-3 transition focus-within:border-brand-400/40">
+                <div className="panel panel-reveal mb-3 flex flex-wrap items-center gap-3 px-4 py-3 transition focus-within:border-brand-400/40">
                   <Search className="shrink-0 text-brand-300" size={17} />
                   <input value={appSearch} onChange={event => setAppSearch(event.target.value)} placeholder="Поиск по приложениям" aria-label="Поиск по установленным приложениям" className="min-w-0 flex-1 bg-transparent text-sm text-theme outline-none placeholder:text-muted" />
                   {appSearch && <button type="button" onClick={() => setAppSearch("")} aria-label="Очистить поиск" className="text-slate-500 hover:text-white"><X size={15} /></button>}
@@ -330,7 +310,7 @@ export default function Devices() {
                     Сгруженные
                   </button>
                 </div>
-                <div className="panel max-h-96 divide-y divide-white/10 overflow-y-auto">
+                <div className="panel panel-reveal max-h-96 divide-y divide-white/10 overflow-y-auto">
                 {visibleApps.map(app => (
                     <div key={app.bundle_id} className="flex items-center justify-between gap-3 px-4 py-3">
                       <div className="min-w-0">
@@ -366,11 +346,6 @@ export default function Devices() {
             )}
           </section>
           <details className="border-t border-white/10 py-4">
-            <summary className="cursor-pointer text-sm font-semibold">Подключение и доверие{udid ? " · Wi‑Fi" : ""}</summary>
-            {udid && <fieldset disabled={locked}><DeviceWifiPanel key={udid} udid={udid} /></fieldset>}
-            <button className="btn-secondary mt-3" disabled={locked} onClick={() => void trust()}><ShieldCheck size={16} />Переподключить доверие</button>
-          </details>
-          <details className="border-t border-white/10 py-4">
             <summary className="cursor-pointer text-sm font-semibold">Перенести приложения на новый iPhone</summary>
             <fieldset disabled={locked}><AppTransfer devices={devices} onRefresh={() => refreshDevices(false)} /></fieldset>
           </details>
@@ -378,6 +353,21 @@ export default function Devices() {
       )}
     </div>
   );
+}
+
+function DeviceBattery({ device }: { device: DeviceInfo }) {
+  const [percent, setPercent] = useState<number | null | undefined>(device.battery_current_capacity ?? undefined);
+  useEffect(() => {
+    setPercent(device.battery_current_capacity ?? undefined);
+    if (device.battery_current_capacity != null) return;
+    let active = true;
+    command<number | null>("device_battery", { udid: device.udid, connection: device.connection ?? "usb" })
+      .then(value => { if (active) setPercent(value); })
+      .catch(() => { if (active) setPercent(null); });
+    return () => { active = false; };
+  }, [device]);
+  const value = percent === undefined ? "…" : percent === null ? "Нет данных" : `${percent}%`;
+  return <Metric icon={<Battery />} label="Заряд" value={value} />;
 }
 
 function Metric({ icon, label, value }: { icon: React.ReactElement; label: string; value: string }) {

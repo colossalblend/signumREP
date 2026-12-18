@@ -34,6 +34,8 @@ const empty: AppSettings = {
   lite_design: false,
   detailed_errors: false,
   auto_diag: true,
+  logo_animation: true,
+  panel_animation: true,
   lite_static_loaders: true,
   lite_reduce_motion: true,
   lite_simple_scrolling: true,
@@ -106,6 +108,8 @@ function settingsSnapshot(s: AppSettings): string {
     lite_design: !!s.lite_design,
     detailed_errors: !!s.detailed_errors,
     auto_diag: s.auto_diag !== false,
+    logo_animation: s.logo_animation !== false,
+    panel_animation: s.panel_animation !== false,
     lite_static_loaders: s.lite_static_loaders !== false,
     lite_reduce_motion: s.lite_reduce_motion !== false,
     lite_simple_scrolling: s.lite_simple_scrolling !== false,
@@ -179,6 +183,7 @@ export default function Settings() {
   const savedAppearanceRef = useRef<AppSettings | null>(null);
   savedAppearanceRef.current = savedSettings;
   const appearanceKey = JSON.stringify([
+    settings.logo_animation, settings.panel_animation,
     settings.theme, settings.design, settings.accent, settings.lite_design, settings.lite_static_loaders,
     settings.lite_reduce_motion, settings.lite_simple_scrolling, settings.lite_disable_blur,
     settings.lite_disable_shadows, settings.lite_flat_backgrounds,
@@ -557,7 +562,7 @@ export default function Settings() {
             />
           </div>
           {settings.proxy_enabled && (
-            <div className="mt-3 space-y-2">
+            <div className="panel-reveal mt-3 space-y-2">
               <div className="flex flex-wrap gap-2">
                 {(["socks5", "socks4", "http", "https"] as const).map(kind => (
                   <button
@@ -722,6 +727,15 @@ export default function Settings() {
               </button>
             ))}
           </div>
+          <div className="mt-4 divide-y divide-[var(--app-border)] rounded-xl border border-subtle px-4">
+            {([["logo_animation", "Блик на логотипе"], ["panel_animation", "Плавное открытие блоков"]] as const).map(([key, label]) => (
+              <div key={key} className="flex items-center justify-between gap-4 py-3">
+                <span className="text-xs font-medium">{label}</span>
+                <ToggleSwitch checked={settings[key] !== false} aria-label={label}
+                  onChange={checked => setSettings(s => ({ ...s, [key]: checked }))} />
+              </div>
+            ))}
+          </div>
           <div className="mt-4 flex items-center justify-between gap-4 rounded-xl border border-white/[0.06] bg-black/10 p-4">
             <span className="text-xs font-medium">Упрощённое оформление</span>
             <ToggleSwitch
@@ -732,7 +746,7 @@ export default function Settings() {
           </div>
           <p className="mt-2 text-[11px] leading-4 text-slate-600">Можно оставить только нужные оптимизации. Перезапуск не нужен — сохраните настройки.</p>
           {settings.lite_design && (
-            <div className="mt-3 rounded-xl border border-white/[0.06] bg-black/10 p-3">
+            <div className="panel-reveal mt-3 rounded-xl border border-white/[0.06] bg-black/10 p-3">
               <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Настройки оформления</div>
               <div className="space-y-1.5">
                 {liteOptimizations.map(option => (

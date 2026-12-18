@@ -17,7 +17,7 @@ type AppearanceSettings = Pick<
   | "lite_disable_blur"
   | "lite_disable_shadows"
   | "lite_flat_backgrounds"
-> & Partial<Pick<AppSettings, "design" | "accent">>;
+> & Partial<Pick<AppSettings, "design" | "accent" | "logo_animation" | "panel_animation">>;
 
 /**
  * Снимок оформления для public/appearance-boot.js: тот применяет его до
@@ -126,6 +126,8 @@ export function applyAppearance(settings: AppearanceSettings) {
   root.classList.toggle("dark", resolved === "dark");
   root.classList.toggle("light", resolved === "light");
   root.classList.toggle("lite", settings.lite_design);
+  root.classList.toggle("static-logo", settings.logo_animation === false);
+  root.classList.toggle("static-panels", settings.panel_animation === false);
   root.classList.toggle("lite-static-loaders", settings.lite_design && settings.lite_static_loaders !== false);
   root.classList.toggle("lite-reduce-motion", settings.lite_design && settings.lite_reduce_motion !== false);
   root.classList.toggle("lite-simple-scrolling", settings.lite_design && settings.lite_simple_scrolling !== false);
@@ -147,7 +149,7 @@ export function applyAppearance(settings: AppearanceSettings) {
   saveSnapshot({
     theme: settings.theme,
     design,
-    classes: Array.from(root.classList).filter(c => c === "lite" || c.startsWith("lite-")),
+    classes: Array.from(root.classList).filter(c => c === "lite" || c.startsWith("lite-") || c === "static-logo" || c === "static-panels"),
     vars,
   });
 

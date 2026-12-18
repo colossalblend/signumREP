@@ -395,7 +395,7 @@ fn collect_dir(root: &Path, area: &str, out: &mut Vec<BundleFile>) -> Result<(),
 
 /// Записать файл через временный рядом и переименование: при сбое на месте
 /// остаётся либо старый файл, либо новый целиком.
-fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("Неверный путь: {}", path.display()))?;
@@ -714,6 +714,8 @@ pub async fn import_signum_settings(
     // 4. Список аккаунтов и выбранный аккаунт — из файла. Очередь заданий
     //    с прошлого компьютера не переносится.
     imported_cache.pending_jobs.clear();
+    #[cfg(windows)]
+    crate::downloads_migration::repair_cache(&mut imported_cache);
     if imported_cache.known_app_ids.is_empty() {
         imported_cache.known_app_ids = current_cache.known_app_ids.clone();
     }
@@ -761,6 +763,8 @@ pub async fn import_signum_settings(
     //    прокси, автозапуск и прочее. Папки с прошлого компьютера, которых
     //    здесь не создать, заменяются папками по умолчанию.
     let mut settings = imported_settings;
+    #[cfg(windows)]
+    crate::downloads_migration::normalize(&app, &mut settings.downloads_dir)?;
     let defaults = crate::default_settings(&app)?;
     if settings.downloads_dir.trim().is_empty() || fs::create_dir_all(&settings.downloads_dir).is_err() {
         settings.downloads_dir = defaults.downloads_dir.clone();

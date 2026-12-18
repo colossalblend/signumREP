@@ -15,6 +15,8 @@ mod child_guard;
 mod bank_creds_page;
 mod bank_otp;
 mod diag_log;
+#[cfg(windows)]
+mod downloads_migration;
 mod engine_home;
 mod history_secrets;
 mod install_server;
@@ -361,6 +363,10 @@ struct AppSettings {
     /// server — локальный Wi-Fi сервер: iPhone скачивает приложение сам.
     #[serde(default)]
     install_method: String,
+    #[serde(default = "default_true")]
+    logo_animation: bool,
+    #[serde(default = "default_true")]
+    panel_animation: bool,
     #[serde(default = "default_true")]
     lite_static_loaders: bool,
     #[serde(default = "default_true")]
@@ -1538,6 +1544,8 @@ fn load_cache(app: &AppHandle) -> AppCache {
         .and_then(|raw| serde_json::from_str(strip_utf8_bom(&raw)).ok())
         .unwrap_or_default();
     migrate_auth_accounts(&mut cache);
+    #[cfg(windows)]
+    downloads_migration::repair_cache(&mut cache);
     cache
 }
 
@@ -2090,6 +2098,8 @@ fn remove_apple_account_from_cache(app: &AppHandle, email: &str) -> Result<(), S
 
 fn save_cache(app: &AppHandle, cache: &AppCache) -> Result<(), String> {
     let mut payload = cache.clone();
+    #[cfg(windows)]
+    downloads_migration::repair_cache(&mut payload);
     payload.known_app_ids.sort();
     payload.known_app_ids.dedup();
     let raw = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
@@ -5220,6 +5230,9 @@ fn move_ipa_to_exports(
 }
 
 fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
+    #[cfg(windows)]
+    let downloads = downloads_migration::default_dir(app)?;
+    #[cfg(not(windows))]
     let downloads = app
         .path()
         .app_data_dir()
@@ -5245,6 +5258,8 @@ fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
         detailed_errors: false,
         visible_login_console: false,
         auto_diag: true,
+        logo_animation: true,
+        panel_animation: true,
         lite_static_loaders: true,
         lite_reduce_motion: true,
         lite_simple_scrolling: true,
@@ -5412,8 +5427,14 @@ fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
         settings.design = normalize_design(&settings.design);
         settings.accent = normalize_accent(&settings.accent);
         migrate_ipatool_settings(&raw, &mut settings)?;
-        if sanitize_saved_device_udid(&mut settings) {
-            let _ = fs::write(&path, serde_json::to_string_pretty(&settings).unwrap_or_default());
+        let changed = sanitize_saved_device_udid(&mut settings);
+        #[cfg(windows)]
+        let changed = downloads_migration::normalize(app, &mut settings.downloads_dir)? || changed;
+        if changed {
+            let raw = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
+            if let Err(error) = settings_transfer::write_atomic(&path, &raw) {
+                ipatool_debug_log(&format!("settings migration: {error}"));
+            }
         }
         DETAILED_ERRORS_ENABLED.store(settings.detailed_errors, Ordering::Relaxed);
         VISIBLE_LOGIN_CONSOLE.store(settings.visible_login_console, Ordering::Relaxed);
@@ -5490,6 +5511,8 @@ fn regenerate_ipatool_random_passphrase(app: AppHandle) -> Result<String, String
 #[tauri::command]
 fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     let mut settings = settings;
+    #[cfg(windows)]
+    downloads_migration::normalize(&app, &mut settings.downloads_dir)?;
     // Список замороженных меняет только toggle_frozen_app: экран Настроек
     // сохраняет загруженную раньше копию и иначе стёр бы свежие отметки.
     if let Ok(current) = load_settings(&app) {
@@ -9012,6 +9035,8 @@ async fn fetch_purchase_history(
             detailed_errors: false,
             visible_login_console: false,
             auto_diag: true,
+            logo_animation: true,
+            panel_animation: true,
             lite_static_loaders: true,
             lite_reduce_motion: true,
             lite_simple_scrolling: true,
@@ -10282,8 +10307,61 @@ fn current_catalog_version<'a>(
     find("app_store_id", app_store_id).or_else(|| find("bundle_id", bundle_id))
 }
 
+#[derive(Default)]
+struct CatalogRequests(StdMutex<HashMap<String, Option<tokio::sync::oneshot::Sender<()>>>>);
+
+impl CatalogRequests {
+    fn reserve(&self) -> String {
+        let id = Uuid::new_v4().to_string();
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.clone(), None);
+        id
+    }
+
+    fn remove(&self, id: &str) {
+        // Dropping the sender also wakes a request waiting for the ipatool lock.
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+    }
+
+    async fn run<T>(&self, id: String, work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+        const CANCELLED: &str = "Запрос отменён";
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut requests = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(slot @ None) = requests.get_mut(&id) else { return Err(CANCELLED.into()) };
+            *slot = Some(tx);
+        }
+        let result = tokio::select! {
+            biased;
+            _ = rx => Err(CANCELLED.into()),
+            result = work => result,
+        };
+        self.remove(&id);
+        result
+    }
+}
+
+#[tauri::command]
+fn begin_catalog_request(requests: State<'_, CatalogRequests>) -> String {
+    requests.reserve()
+}
+
+#[tauri::command]
+fn cancel_catalog_request(requests: State<'_, CatalogRequests>, request_id: String) {
+    requests.remove(&request_id);
+}
+
 #[tauri::command]
 async fn probe_account_restore_for_app(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    requests: State<'_, CatalogRequests>,
+    request_id: String,
+    input: ProbeAccountRestoreAppInput,
+) -> Result<AccountRestoreScan, String> {
+    requests.run(request_id, probe_account_restore_for_app_inner(app, state, input)).await
+}
+
+async fn probe_account_restore_for_app_inner(
     app: AppHandle,
     state: State<'_, AppState>,
     input: ProbeAccountRestoreAppInput,
@@ -10463,6 +10541,16 @@ async fn find_restore_offer_on_account(
 }
 
 #[tauri::command]
+async fn resolve_catalog_detail(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    requests: State<'_, CatalogRequests>,
+    request_id: String,
+    input: ResolveCatalogInput,
+) -> Result<CatalogInstallOffer, String> {
+    requests.run(request_id, resolve_catalog_install(app, state, input)).await
+}
+
 async fn resolve_catalog_install(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -12424,7 +12512,14 @@ async fn verify_ipatool_session(app: &AppHandle) -> Result<String, String> {
     // destroys the libcurl jar ipatool-cpp had just written — which is exactly
     // the "cookies but no account yet" state that means Apple is waiting for a
     // 2FA code, so the user was told the login had not been saved.
-    let jar = ipatool_cookie_snapshot();
+    // A cancelled cross-engine probe must restore the jar before releasing the lock.
+    struct ProbeJar(Option<(PathBuf, Vec<u8>)>);
+    impl Drop for ProbeJar {
+        fn drop(&mut self) {
+            restore_ipatool_cookie_snapshot(self.0.take());
+        }
+    }
+    let mut jar = ProbeJar(ipatool_cookie_snapshot());
     // Try the other bundled engine before declaring the session lost.
     for (engine, candidate) in login_tool_paths(app) {
         if candidate.ipatool == tools.ipatool {
@@ -12438,6 +12533,7 @@ async fn verify_ipatool_session(app: &AppHandle) -> Result<String, String> {
                 ));
                 remember_login_engine(app, &engine);
                 // The engine that answered owns the store now; its jar stays.
+                jar.0 = None;
                 return Ok(email);
             }
             Err(other) => ipatool_debug_log(&format!(
@@ -12446,8 +12542,6 @@ async fn verify_ipatool_session(app: &AppHandle) -> Result<String, String> {
             )),
         }
     }
-    // Nobody claimed the session: undo whatever the probes did to the jar.
-    restore_ipatool_cookie_snapshot(jar);
     Err(error)
 }
 
@@ -14350,6 +14444,31 @@ async fn auth_info_owner(program: &str, args: &[String]) -> Result<String, Strin
     result
 }
 
+#[derive(Serialize)]
+struct SidebarAccount {
+    email: String,
+    active: bool,
+    available: bool,
+}
+
+// Открытие меню и возврат фокуса не должны запускать проверку входа.
+// При самом переключении switch_apple_account перепроверяет выбранный профиль.
+#[tauri::command]
+async fn sidebar_accounts(app: AppHandle) -> Vec<SidebarAccount> {
+    if demo_active() {
+        return vec![SidebarAccount { email: demo_email(), active: true, available: true }];
+    }
+    let active = displayed_account(&app);
+    load_cache(&app).apple_accounts.into_iter().map(|account| {
+        let current = active.as_ref() == Some(&account.email);
+        SidebarAccount {
+            available: current || saved_account_session_exists(&app, &account.email),
+            active: current,
+            email: account.email,
+        }
+    }).collect()
+}
+
 #[tauri::command]
 async fn get_auth_status(app: AppHandle) -> Result<AuthStatus, String> {
     if demo_active() {
@@ -14663,6 +14782,40 @@ fn parse_key_values(output: &str) -> HashMap<String, String> {
         .collect()
 }
 
+fn battery_percent(output: &str) -> Option<u8> {
+    let value = output.trim();
+    let value = value.strip_prefix("BatteryCurrentCapacity:").unwrap_or(value);
+    value.trim().parse::<u8>().ok().filter(|n| *n <= 100)
+}
+
+// Запрашиваем только для открытой карточки, не задерживая каталог и выбор iPhone.
+#[tauri::command]
+async fn device_battery(app: AppHandle, udid: String, connection: String) -> Result<Option<u8>, String> {
+    if demo_active() || !is_plausible_udid(&udid) {
+        return Ok(None);
+    }
+    let tools = resolve_tool_paths(&app)?;
+    let mut args = vec![
+        "-u".into(), udid,
+        "-q".into(), "com.apple.mobile.battery".into(),
+        "-k".into(), "BatteryCurrentCapacity".into(),
+    ];
+    for network in [false, true] {
+        if connection != "both" && network != matches!(connection.as_str(), "wifi" | "network") {
+            continue;
+        }
+        if network {
+            args.push("-n".into());
+        }
+        if let Ok(output) = run_process_raw_error(&tools.ideviceinfo, &args, Duration::from_secs(4), None).await {
+            if let Some(percent) = battery_percent(&output) {
+                return Ok(Some(percent));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn device_info_from_values(
     values: &HashMap<String, String>,
     connection: &str,
@@ -14678,7 +14831,7 @@ fn device_info_from_values(
         device_name: values.get("DeviceName").cloned(),
         battery_current_capacity: values
             .get("BatteryCurrentCapacity")
-            .and_then(|v| v.parse().ok()),
+            .and_then(|v| battery_percent(v)),
         connection: connection.to_string(),
     })
 }
@@ -21498,13 +21651,24 @@ async fn clear_finished_install_jobs(state: State<'_, AppState>) -> Result<usize
 }
 
 async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>) {
+    // Пока старые загрузки переносятся, пользователь уже может добавить
+    // новые задания. Их не нужно восстанавливать или ставить в очередь дважды.
+    let startup_ids: HashSet<_> = load_cache(&app).pending_jobs.into_iter().map(|job| job.id).collect();
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || downloads_migration::run(&handle)).await {
+            ipatool_debug_log(&format!("downloads migration: {error}"));
+        }
+    }
     let mut cache = load_cache(&app);
-    let records = std::mem::take(&mut cache.pending_jobs);
+    let (records, new_jobs): (Vec<_>, Vec<_>) = std::mem::take(&mut cache.pending_jobs)
+        .into_iter().partition(|job| startup_ids.contains(&job.id));
     // Данные приложений: временные файлы прошлого запуска и планы отката
     // задач, которых больше нет в очереди.
     app_data_backup::cleanup_on_startup(&app);
     if let Ok(root) = app_data_backup::root_dir(&app) {
-        let alive: HashSet<String> = records.iter().map(|r| r.id.clone()).collect();
+        let alive: HashSet<String> = records.iter().chain(&new_jobs).map(|r| r.id.clone()).collect();
         app_data_backup::plan::retain(&root, |id| alive.contains(id));
     }
     // Сначала записываем счётчик возобновлений и убираем то, что сами не
@@ -21518,6 +21682,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             record.resume_attempts += 1;
             record
         })
+        .chain(new_jobs)
         .collect();
     let _ = save_cache(&app, &cache);
     let state = app.state::<AppState>();
@@ -24882,6 +25047,45 @@ for ($i = 0; $i -lt 60; $i++) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn battery_reading_requires_a_real_percentage() {
+        assert_eq!(battery_percent("0\r\n"), Some(0));
+        assert_eq!(battery_percent("BatteryCurrentCapacity: 100\n"), Some(100));
+        for invalid in ["", "-1", "101", "256", "BatteryIsCharging: 1", "ERROR: 1"] {
+            assert_eq!(battery_percent(invalid), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_cancel_before_dispatch_never_polls_work() {
+        let requests = super::CatalogRequests::default();
+        let id = requests.reserve();
+        requests.remove(&id);
+        let result: Result<(), String> = requests.run(id, async { panic!("cancelled work started") }).await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn catalog_cancel_drops_running_work_without_cancelling_retry() {
+        let requests = super::CatalogRequests::default();
+        let lock = tokio::sync::Mutex::new(());
+        let first = requests.reserve();
+        let work = requests.run(first.clone(), async {
+            let _guard = lock.lock().await;
+            std::future::pending::<Result<(), String>>().await
+        });
+        tokio::pin!(work);
+        assert!(futures_util::poll!(&mut work).is_pending());
+        assert!(lock.try_lock().is_err());
+        let retry = requests.reserve();
+        requests.remove(&first);
+        assert!(matches!(futures_util::poll!(&mut work), std::task::Poll::Ready(Err(_))));
+        assert!(lock.try_lock().is_ok());
+        requests.remove(&first);
+        assert_eq!(requests.run(retry, async { Ok(42) }).await, Ok(42));
+        assert!(requests.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn nested_and_afc_install_errors_do_not_resend_the_ipa() {
         for raw in [
             "ERROR: Install failed. Got error \"APIInternalError\" with code 0x00000000: copyfile failed: No space left on device",
@@ -27012,6 +27216,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(state)
+        .manage(CatalogRequests::default())
         .setup(move |app| {
             if uninstall::is_mode() {
                 uninstall::configure_window(app)?;
@@ -27138,7 +27343,9 @@ fn main() {
             store_search::search_store_apps,
             store_search::search_store_developers,
             store_search::developer_apps,
-            resolve_catalog_install,
+            begin_catalog_request,
+            cancel_catalog_request,
+            resolve_catalog_detail,
             probe_account_restore_catalog,
             probe_account_restore_for_app,
             resolve_app_store_versions_ios,
@@ -27173,6 +27380,7 @@ fn main() {
             switch_apple_account,
             remove_apple_account,
             get_auth_status,
+            sidebar_accounts,
             enqueue_sign_and_install,
             inspect_ipa,
             submit_signing_2fa,
@@ -27187,6 +27395,7 @@ fn main() {
             bank_alt_clear_cache,
             bank_alt_stop_page,
             list_connected_devices,
+            device_battery,
             select_device,
             get_device_info,
             trust_device,
