@@ -6,4 +6,7 @@
         <item name="android:windowBackground">#070912</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+    <style name="Theme.Signum.Launch" parent="Theme.Signum">
+        <item name="android:windowBackground">@drawable/signum_first_frame</item>
+    </style>
 </resources>

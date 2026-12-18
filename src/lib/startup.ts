@@ -1,7 +1,10 @@
+import { invoke } from "@tauri-apps/api/core";
+import intro from "../../assets/startup/signum-intro.webp";
+
 const splash = document.getElementById("startup");
 const root = document.getElementById("root");
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("lite-reduce-motion");
-const pending = new Set(["settings", "catalog"]);
+const pending = new Set(["settings", "catalog", "mounted"]);
 let finished = false;
 let played = false;
 
@@ -17,24 +20,51 @@ export function revealWindow(immediate = false) {
   window.dispatchEvent(new Event("signum:opened"));
 }
 
-export function startupReady(part: "settings" | "catalog") {
-  pending.delete(part);
+export function startupReady(part: "settings" | "catalog" | "mounted") {
+  if (!pending.delete(part)) return;
   if (played && pending.size === 0) revealWindow();
 }
 
 export function startupVisible() { return !finished && !!splash; }
 
-if (splash) {
-  const image = splash.querySelector("img");
-  const start = () => window.setTimeout(() => {
+async function showFirstFrame() {
+  const image = document.querySelector<HTMLImageElement>("#launch-mark");
+  // Hidden WebView2 windows may suspend requestAnimationFrame. Decoding the
+  // small first frame works while hidden; begin the animation once visible.
+  await image?.decode().catch(() => undefined);
+  if ("__TAURI_INTERNALS__" in window) {
+    await invoke("startup_frame_ready").catch(() => undefined);
+  }
+  // A tray launch preloads the app offscreen. Start the visual timeline only
+  // when the user actually opens the window for the first time.
+  if (document.hidden) {
+    await new Promise<void>(resolve => {
+      const visible = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", visible);
+        resolve();
+      };
+      document.addEventListener("visibilitychange", visible);
+    });
+  }
+  if (finished) return;
+  if (image && !reduced) {
+    const poster = image.src;
+    image.onerror = () => { image.onerror = null; image.src = poster; };
+    image.src = intro;
+  }
+  window.setTimeout(() => {
     played = true;
     if (!pending.size) revealWindow();
   }, reduced ? 0 : 3600);
-  if (!image || image.complete) start();
-  else {
-    image.addEventListener("load", start, { once: true });
-    image.addEventListener("error", start, { once: true });
-  }
-  // A slow catalog request must never prevent access to local files or settings.
-  window.setTimeout(() => revealWindow(), reduced ? 300 : 4400);
+  // Slow network requests must not block local features. Keep the mark up
+  // until the interface is mounted even if its bundle takes longer to load.
+  window.setTimeout(() => {
+    startupReady("catalog");
+    startupReady("settings");
+  }, reduced ? 300 : 4400);
+}
+
+if (splash) {
+  void showFirstFrame();
 }

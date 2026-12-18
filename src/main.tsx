@@ -1,12 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { revealWindow } from "./lib/startup";
-import React from "react";
-import ReactDOM from "react-dom/client";
-import App from "./App";
-import UninstallApp from "./pages/Uninstall";
-import "./index.css";
-import "./styles/win11.css";
-import "./styles/personalization.css";
 
    
                                                                           
@@ -49,16 +42,18 @@ function installContextMenuGuard() {
 installContextMenuGuard();
 
 async function boot() {
-  let uninstall = false;
-  try {
-    uninstall = await invoke<boolean>("is_uninstall_mode");
-  } catch {
-    uninstall = false;
-  }
+  const [{ mount }, uninstall] = await Promise.all([
+    import("./mount"),
+    invoke<boolean>("is_uninstall_mode").catch(() => false),
+  ]);
   if (uninstall) revealWindow(true);
-  ReactDOM.createRoot(document.getElementById("root")!).render(
-    <React.StrictMode>{uninstall ? <UninstallApp /> : <App />}</React.StrictMode>,
-  );
+  mount(uninstall);
 }
 
-void boot();
+void boot().catch(() => {
+  revealWindow(true);
+  const retry = document.createElement("button");
+  retry.textContent = "Повторить запуск";
+  retry.onclick = () => location.reload();
+  document.getElementById("root")?.replaceChildren(retry);
+});

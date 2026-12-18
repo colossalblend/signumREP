@@ -148,6 +148,7 @@ export default function Layout() {
   }, [navigate]);
 
   useEffect(() => {
+    startupReady("mounted");
     command<AppSettings>("get_settings")
       .then(settings => {
         setDetailedErrors(settings.detailed_errors);

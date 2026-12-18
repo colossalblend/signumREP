@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Signum.Launch" parent="Theme.Signum">
+        <item name="android:windowSplashScreenBackground">@color/signum_launch_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/signum_launch_icon</item>
+    </style>
+</resources>

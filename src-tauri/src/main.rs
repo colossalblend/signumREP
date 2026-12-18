@@ -18,6 +18,8 @@ mod diag_log;
 mod engine_home;
 mod history_secrets;
 mod install_server;
+#[cfg(windows)]
+mod launch_window;
 mod ipa_inspect;
 mod pty_login;
 mod settings_transfer;
@@ -2221,6 +2223,8 @@ fn show_window(app: &AppHandle) {
         return;
     };
     let _ = window.show();
+    #[cfg(windows)]
+    launch_window::finish();
     let _ = window.unminimize();
     let _ = window.set_focus();
     app.state::<AppState>()
@@ -26922,6 +26926,26 @@ fn prepare_linux_runtime() {
 #[cfg(not(target_os = "linux"))]
 fn prepare_linux_runtime() {}
 
+#[tauri::command]
+fn startup_frame_ready(app: AppHandle) {
+    if uninstall::is_mode() { return; }
+    #[cfg(windows)]
+    {
+        static OPENED: AtomicBool = AtomicBool::new(false);
+        if OPENED.swap(true, Ordering::AcqRel) { return; }
+        if !app.state::<AppState>().background_mode.load(Ordering::Relaxed) {
+            if let Some(window) = app.get_webview_window("main") {
+                restore_window_state(&window);
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+        launch_window::finish();
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 fn main() {
     // The detached support uploader also uses HTTPS, but exits before the
     // Tauri builder is created. Install rustls' provider before that early path.
@@ -26935,6 +26959,12 @@ fn main() {
         uninstall::run_silent();
         return;
     }
+    let silent_start = std::env::args().any(|arg| arg == "--background");
+    #[cfg(windows)]
+    if !silent_start && !uninstall::is_mode() {
+        std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF090D17");
+        launch_window::start();
+    }
     // isideload (iloader) error reporting for Apple GSA / Developer network errors.
     let _ = isideload::init();
     let queue = Arc::new(InstallQueue::default());
@@ -26946,7 +26976,7 @@ fn main() {
         queue,
         ipatool_lock: Arc::new(Mutex::new(())),
         cancel_flags: Arc::new(StdMutex::new(HashMap::new())),
-        background_mode: Arc::new(AtomicBool::new(false)),
+        background_mode: Arc::new(AtomicBool::new(silent_start)),
         account_version_cache: Arc::new(StdMutex::new(HashMap::new())),
         version_probe_cache: Arc::new(StdMutex::new(HashMap::new())),
         version_picker_cache: Arc::new(StdMutex::new(HashMap::new())),
@@ -26986,6 +27016,8 @@ fn main() {
         .setup(move |app| {
             if uninstall::is_mode() {
                 uninstall::configure_window(app)?;
+                #[cfg(windows)]
+                if let Some(window) = app.get_webview_window("main") { window.show()?; }
                 return Ok(());
             }
             // До всего, что трогает сессию движка: своя папка вместо общего
@@ -27006,8 +27038,15 @@ fn main() {
                 LEGACY_LOGOUT_NOTICE.store(true, Ordering::SeqCst);
             }
             // Запущены автозапуском — работаем из трея, окно не показываем.
-            let silent_start = std::env::args().any(|arg| arg == "--background");
-            app.state::<AppState>().background_mode.store(silent_start, Ordering::Relaxed);
+            #[cfg(windows)]
+            if !silent_start {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    // Fail open if a WebView cannot deliver the first-frame IPC.
+                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    startup_frame_ready(handle);
+                });
+            }
             let startup_settings = load_settings(&app.handle()).ok();
             if startup_settings.as_ref().is_some_and(|s| s.wants_autostart()) {
                 // Запись автозапуска могли снести чистильщиком или другой
@@ -27024,6 +27063,7 @@ fn main() {
                     // so traffic lights are visible and draggable area works well.
                     let _ = window.set_title_bar_style(tauri::TitleBarStyle::Overlay);
                 }
+                #[cfg(not(windows))]
                 if !silent_start {
                     restore_window_state(&window);
                 }
@@ -27066,6 +27106,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            startup_frame_ready,
             get_settings,
             get_ipatool_engine_status,
             get_app_version_info,

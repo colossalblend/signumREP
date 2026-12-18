@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -28,12 +29,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import pw.appbank.signum.ui.theme.signumColors
 
 @Composable
 internal fun LaunchMark(ready: Boolean, onFinish: () -> Unit) {
     val context = LocalContext.current
-    val colors = signumColors
     val shown = remember { Motion(0f) }
     val opacity = remember { Motion(1f) }
     val loaded by rememberUpdatedState(ready)
@@ -55,22 +54,17 @@ internal fun LaunchMark(ready: Boolean, onFinish: () -> Unit) {
     }
     DisposableEffect(Unit) { onDispose { (mark as? Animatable)?.stop() } }
     Box(
-        Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value }.background(colors.background)
+        Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value }.background(colorResource(R.color.signum_launch_background))
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.graphicsLayer {
-            alpha = shown.value
-            scaleX = .84f + .16f * shown.value
-            scaleY = scaleX
-        }) {
-            AndroidView(
-                factory = { ImageView(it).apply { setImageResource(R.drawable.signum_icon) } },
-                update = { view -> mark?.let { if (view.drawable !== it) view.setImageDrawable(it) } },
-                modifier = Modifier.size(96.dp),
-            )
-            Spacer(Modifier.height(18.dp))
-            Text("Signum", color = colors.text, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1).sp)
-        }
+        AndroidView(
+            factory = { ImageView(it).apply { setImageResource(R.drawable.signum_icon) } },
+            update = { view -> mark?.let { if (view.drawable !== it) view.setImageDrawable(it) } },
+            modifier = Modifier.size(96.dp),
+        )
+        Text("Signum", modifier = Modifier.offset(y = 84.dp).graphicsLayer { alpha = shown.value },
+            color = androidx.compose.ui.graphics.Color.White, fontSize = 28.sp,
+            fontWeight = FontWeight.SemiBold, letterSpacing = (-1).sp)
     }
 }

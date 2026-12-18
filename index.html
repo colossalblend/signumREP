@@ -7,15 +7,13 @@
     <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)" />
     <title>Signum</title>
     <!-- Оформление до первой отрисовки (тема, дизайн, акцент): см. src/lib/appearance.ts -->
-    <script src="/appearance-boot.js"></script>
+    <link rel="preload" as="image" href="/assets/signum-icon.png" />
     <link rel="stylesheet" href="/src/styles/startup.css" />
+    <script src="/appearance-boot.js" defer></script>
   </head>
   <body>
     <div id="startup" role="status" aria-label="Запуск Signum" data-tauri-drag-region>
-      <picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="/assets/signum-icon.png" />
-        <img src="/assets/startup/signum-intro.webp" width="112" height="112" alt="" draggable="false" />
-      </picture>
+      <img id="launch-mark" src="/assets/signum-icon.png" fetchpriority="high" width="112" height="112" alt="" draggable="false" />
       <strong>Signum</strong>
     </div>
     <div id="root" inert></div>

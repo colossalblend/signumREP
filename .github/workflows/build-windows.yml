@@ -75,7 +75,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download tools-b42 -R "$GITHUB_REPOSITORY" -p signum-tools-windows-b42.zip -D "$RUNNER_TEMP"
-          unzip -o -q "$RUNNER_TEMP/signum-tools-windows-b42.zip"
+          python -m zipfile -e "$RUNNER_TEMP/signum-tools-windows-b42.zip" .
           git restore -- apple-tools/SOURCE.json apple-tools/windows-x64/SOURCE.json
           python scripts/install-device-tools.py engine-dist windows-x64
           test -f apple-tools/windows-x64/v5/ipatool.exe
