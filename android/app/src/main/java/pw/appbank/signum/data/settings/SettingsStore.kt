@@ -51,8 +51,6 @@ class SettingsStore(context: Context) {
         downloadsDir = prefs.getString("downloads_dir", "") ?: "",
         exportsDir = prefs.getString("exports_dir", "") ?: "",
         favoriteAppIds = prefs.getStringSet("favorite_app_ids", emptySet())!!.toList().sorted(),
-        ipatoolEngine = normalizeIpatoolEngine(prefs.getString("ipatool_engine", "auto")),
-        storeEngine = normalizeStoreEngine(prefs.getString("store_engine", "kotlin")),
         proxyEnabled = prefs.getBoolean("proxy_enabled", false),
         proxyKind = prefs.getString("proxy_kind", "socks5") ?: "socks5",
         proxyHost = prefs.getString("proxy_host", "") ?: "",
@@ -64,7 +62,6 @@ class SettingsStore(context: Context) {
     )
 
     fun save(settings: AppSettings) {
-        val engine = normalizeIpatoolEngine(settings.ipatoolEngine)
         prefs.edit {
             putString("theme", settings.theme)
             putBoolean("dynamic_color", settings.dynamicColor)
@@ -81,8 +78,6 @@ class SettingsStore(context: Context) {
             putString("downloads_dir", settings.downloadsDir)
             putString("exports_dir", settings.exportsDir)
             putStringSet("favorite_app_ids", settings.favoriteAppIds.toSet())
-            putString("ipatool_engine", engine)
-            putString("store_engine", normalizeStoreEngine(settings.storeEngine))
             putBoolean("proxy_enabled", settings.proxyEnabled)
             putString("proxy_kind", settings.proxyKind)
             putString("proxy_host", settings.proxyHost)
@@ -101,12 +96,6 @@ class SettingsStore(context: Context) {
             else -> "usb"
         }
 
-    private fun normalizeStoreEngine(raw: String?): String =
-        when (raw?.trim()?.lowercase()) {
-            "native" -> "native"
-            else -> "kotlin"
-        }
-
     /**
      * Секрет этой установки для нативного движка (IPATOOL_MACHINE_ID): из него
      * ipatool выводит ключ файла аккаунта. В Android нет /etc/machine-id и DMI —
@@ -120,12 +109,6 @@ class SettingsStore(context: Context) {
         secrets.edit(commit = true) { putString("ipatool_machine_id", id) }
         return id
     }
-
-    private fun normalizeIpatoolEngine(raw: String?): String =
-        when (raw?.trim()?.lowercase()) {
-            "v6" -> "v6"
-            else -> "auto"
-        }
 
     /**
      * Переключает закрепление приложения.
@@ -264,10 +247,10 @@ class SettingsStore(context: Context) {
     fun knownEmails(): List<String> =
         prefs.getStringSet("accounts", emptySet())!!.toList().sorted()
 
-    fun accountInfos(): List<AppleAccountInfo> {
+    fun accountInfos(hasSession: (String) -> Boolean): List<AppleAccountInfo> {
         val active = activeEmail()
         return knownEmails().map { email ->
-            val session = !loadSessionBlob("store_$email").isNullOrBlank()
+            val session = hasSession(email)
             AppleAccountInfo(
                 email = email,
                 active = email == active,

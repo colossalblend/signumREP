@@ -15,9 +15,9 @@
 
 **Причина:** Apple ждёт код **в JSON-теле POST**, а клиент слал его заголовком `security-code` — malformed request. Плюс пропускали обязательные заголовки.
 
-**Фикс в `AppleAccount.kt`:**
-- `verifyDevice2fa`: теперь `gs.postJson(url, {"securityCode":{"code":code}}, build2faHeaders(ani))` — как в `ipatool` (ref: `C:\ipatool\ipatool-main\pkg\gsa\gsa.go`, функция `validate2FA`/`apply2FAHeaders`).
-- `build2faHeaders`: добавлены `X-Apple-I-Client-Time`, `X-Apple-Locale`, `X-Apple-I-TimeZone`. Без них `-45003`.
+Этот исторический раздел описывает удалённый Kotlin-клиент. Текущий вход
+выполняется нативным `ipatool-cpp`: `auth login` и передача кода через stdin
+или `--auth-code`; отдельный `AppleAccount.kt` больше не используется.
 
 После этого в GSA вход идёт дальше — этап логина корректен.
 
@@ -28,15 +28,19 @@
 
 ## App Store session на Android
 
-Старые заметки ниже о том, что `sapsigner` отсутствует, устарели: сейчас `libsapsigner.so` лежит в `app/src/main/jniLibs/arm64-v8a/`, Android-сборка включает его как исполняемый файл, а `SignumApp` запускает SAP self-test при старте и пишет результат в Logcat (`SignumStore`).
+Старые заметки ниже о Kotlin SAP-клиенте устарели: Android использует единый
+нативный `libipatool.so`, который собирается и проверяется в GitHub Actions.
 
-Перед выпуском APK проверь на целевом устройстве строки `SAP selftest OK` и успешный вход в App Store. Успешная компиляция сама по себе не подтверждает работу FairPlay helper на устройстве.
+Перед выпуском APK workflow проверяет наличие и архитектуру `libipatool.so`,
+его командный контракт, подпись APK и hosted emulator smoke test. Реальный
+вход Apple ID и FairPlay требуют отдельной проверки на физическом устройстве.
 
 Уведомления о ходе и завершении задач уже реализованы через foreground `QueueService`; разрешение на уведомления запрашивается при первой поставленной задаче.
 
 ## Правила, которые держать в голове
 
-- Не ставить APK на второй adb исполнение. Только Pixel.
+- Не запускать локальные сборки и эмуляторы; Android build/smoke выполняются в
+  GitHub Actions.
 - Изменение не публиковать в APK-канал.
 - Публичная репозитория. Пароли, cookie, PLIST Никогда не коммитить.
 - Логи Play-iOS (`SignumLogin`, `SignumStore`, `SignumDl`, `SignumUsb`, `SignumMux`, `SignumPair`) — смотреть logcat. Остерегаться dump шума от WindowManager etc.

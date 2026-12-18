@@ -10,8 +10,7 @@ import pw.appbank.signum.data.apple.IpatoolOutput.IpatoolException
 import pw.appbank.signum.data.apple.IpatoolOutput.Kind
 
 /**
- * Разбор вывода ipatool-cpp 1.3.7 + патчи Signum (main.cpp, `--format json`).
- * Строки взяты из кода log_output/print_red_err движка, а не придуманы.
+ * Разбор вывода ipatool-cpp 1.3.8 + патчи Signum 0001–0010 (`--format json`).
  */
 class IpatoolOutputTest {
     @Test
@@ -87,7 +86,17 @@ class IpatoolOutputTest {
     fun resultWithoutSuccessIsFailure() {
         val e = expectFailure { IpatoolOutput.account("""{"email":"a@b.c","success":false}""") }
         assertEquals(Kind.UNKNOWN, e.kind)
-        assertTrue(e.fallbackToKotlin)
+        assertFalse(e.toString().contains("a@b.c"))
+    }
+
+    @Test
+    fun sessionRequiresAnOwnerAndOnlyRecognizesAppleDomainAliases() {
+        assertTrue(sameAppleId(" User@me.com ", "user@icloud.com"))
+        assertTrue(sameAppleId("user@mac.com", "USER@me.com"))
+        assertFalse(sameAppleId("user@example.com", "user@icloud.com"))
+        assertFalse(sameAppleId("user@mac.com", "other@icloud.com"))
+        assertFalse(sameAppleId("", ""))
+        assertEquals(Kind.NO_OUTPUT, expectFailure { IpatoolOutput.account("""{"success":true,"email":null}""") }.kind)
     }
 
     @Test
@@ -127,6 +136,23 @@ class IpatoolOutputTest {
     @Test
     fun searchWithoutAppsIsEmpty() {
         assertTrue(IpatoolOutput.search("""{"apps":[],"count":0,"success":true}""").isEmpty())
+    }
+
+    @Test
+    fun multilineAppsWithoutSuccessKeepOuterObject() {
+        val out = """
+            {
+                "apps": [
+                    {"id":123,"name":"A }"},
+                    {"id":456,"name":"B"}
+                ],
+                "count":2
+            }
+        """.trimIndent()
+        assertEquals("2", IpatoolOutput.lastJsonObject(out)?.get("count").toString())
+        assertEquals(listOf("123", "456"), IpatoolOutput.search(out).map { it.id })
+        assertNull(IpatoolOutput.lastJsonObject(out.dropLast(1)))
+        expectFailure { IpatoolOutput.search("""{"apps":[],"success":false}""") }
     }
 
     // ── list-versions ───────────────────────────────────────────────────────
@@ -211,14 +237,16 @@ class IpatoolOutputTest {
     fun notLoggedIn() {
         val e = IpatoolOutput.classify(1, "Not logged in.\n")
         assertEquals(Kind.NOT_LOGGED_IN, e.kind)
-        assertTrue(e.fallbackToKotlin)
     }
 
     @Test
     fun twoFactorRequired() {
         val e = IpatoolOutput.classify(1, "Enter 2FA code: \nError: two-factor auth code required. Retry with --auth-code CODE\n")
         assertEquals(Kind.AUTH_CODE_REQUIRED, e.kind)
-        assertFalse(e.fallbackToKotlin)
+        val wrongCode = "Login error: Your Apple ID or password was entered incorrectly."
+        assertEquals(Kind.AUTH_CODE_REQUIRED, IpatoolOutput.classify(1, wrongCode, submittedCode = true).kind)
+        assertEquals(Kind.AUTH_CODE_REQUIRED, IpatoolOutput.classify(1, "Login error: MZFinance.BadLogin.Configurator_message", submittedCode = true).kind)
+        assertEquals(Kind.AUTH_CODE_REQUIRED, IpatoolOutput.classify(1, "Login error: Invalid verification code").kind)
     }
 
     @Test
@@ -229,15 +257,15 @@ class IpatoolOutputTest {
                 "Or re-run with --purchase to acquire the license automatically.\n",
         )
         assertEquals(Kind.LICENSE_REQUIRED, e.kind)
-        assertFalse(e.fallbackToKotlin)
-        assertEquals("you must purchase this app first.", e.raw)
+        assertFalse(e.licenseReported)
+        assertTrue(IpatoolOutput.classify(1, "Purchase error: license already exists").licenseReported)
+        assertFalse(IpatoolOutput.classify(1, "Purchase error: license already exists?").licenseReported)
     }
 
     @Test
     fun paidApp() {
         val e = IpatoolOutput.classify(1, "Error: purchasing paid apps is not supported.\n")
         assertEquals(Kind.PAID_APP, e.kind)
-        assertFalse(e.fallbackToKotlin)
     }
 
     @Test
@@ -247,21 +275,33 @@ class IpatoolOutputTest {
             "Session expired. Enter 2FA code to re-authenticate: Re-login failed: 2FA code rejected\nError: session expired. Please log in again.\n",
         )
         assertEquals(Kind.SESSION_EXPIRED, e.kind)
-        assertTrue(e.fallbackToKotlin)
+        assertEquals(Kind.SESSION_EXPIRED, IpatoolOutput.classify(1, "list-purchases failed for 2025: HTTP 401").kind)
     }
 
     @Test
     fun badCredentials() {
         val e = IpatoolOutput.classify(1, "Login error: Your Apple ID or password was entered incorrectly.\n")
         assertEquals(Kind.BAD_CREDENTIALS, e.kind)
-        assertFalse(e.fallbackToKotlin)
     }
 
     @Test
-    fun unknownLoginErrorFallsBack() {
+    fun unknownLoginError() {
         val e = IpatoolOutput.classify(1, "Login error: kbsync generation failed\n")
         assertEquals(Kind.LOGIN_FAILED, e.kind)
-        assertTrue(e.fallbackToKotlin)
+        assertFalse(e.message!!.contains("kbsync"))
+    }
+
+    @Test
+    fun httpErrorsTakePriorityOverLoginAndNeverEchoBody() {
+        for (status in listOf("status=503", "HTTP 500", "HTTP/2 502", "HTTP 599")) {
+            val e = IpatoolOutput.classify(1, "Login error: something went wrong ($status)\npassword=secret")
+            assertEquals(Kind.SERVER_ERROR, e.kind)
+            assertFalse(e.toString().contains("secret"))
+        }
+        val rate = IpatoolOutput.classify(1, "Login error: rate limited by Apple (HTTP 429): token=secret")
+        assertEquals(Kind.RATE_LIMITED, rate.kind)
+        assertFalse(rate.toString().contains("secret"))
+        assertEquals(Kind.LOGIN_FAILED, IpatoolOutput.classify(1, "Login error: status=5002").kind)
     }
 
     @Test
@@ -271,8 +311,7 @@ class IpatoolOutputTest {
             "Warning: App Store bag request failed: x\nPROGRESS:12\nDownload error: Couldn't resolve host name\n",
         )
         assertEquals(Kind.NETWORK, e.kind)
-        assertEquals("Download error: Couldn't resolve host name", e.raw)
-        assertTrue(e.fallbackToKotlin)
+        assertFalse(e.toString().contains("resolve host"))
     }
 
     @Test
@@ -286,7 +325,6 @@ class IpatoolOutputTest {
         // 128 + SIGSEGV(11): так Process.exitValue() видит смерть от сигнала на Android.
         val e = IpatoolOutput.classify(139, "")
         assertEquals(Kind.CRASH, e.kind)
-        assertTrue(e.fallbackToKotlin)
         assertTrue(e.message!!.contains("139"))
     }
 
@@ -297,10 +335,10 @@ class IpatoolOutputTest {
     }
 
     @Test
-    fun unknownErrorKeepsRawText() {
+    fun unknownErrorHidesRawText() {
         val e = IpatoolOutput.classify(1, "Error: invalid response: empty songList [tried: redownload: HTTP 200]\n")
         assertEquals(Kind.UNKNOWN, e.kind)
-        assertTrue(e.message!!.contains("empty songList"))
+        assertFalse(e.message!!.contains("empty songList"))
     }
 
     // ── Окружение ───────────────────────────────────────────────────────────
@@ -334,5 +372,7 @@ class IpatoolOutputTest {
         assertFalse(env.containsKey("IPATOOL_DEVICE_MAC"))
         assertFalse(env.keys.any { it.contains("proxy", ignoreCase = true) })
         assertTrue(IpatoolOutput.inheritedToDrop.contains("IPATOOL_PASSWORD"))
+        assertTrue(IpatoolOutput.inheritedToDrop.contains("IPATOOL_STOP_FILE"))
+        assertTrue(IpatoolOutput.inheritedToDrop.contains("IPATOOL_DOWNLOAD_KIB"))
     }
 }

@@ -36,7 +36,7 @@ import pw.appbank.signum.ui.theme.signumColors
 fun AccountSwitcher(
     auth: AuthStatus,
     busy: Boolean,
-    nativeSession: (String) -> Boolean,
+    onLogin: () -> Unit,
     onSwitch: (String) -> String?,
     modifier: Modifier = Modifier,
 ) {
@@ -78,18 +78,17 @@ fun AccountSwitcher(
                 style = MaterialTheme.typography.labelMedium, color = if (error == null) c.muted else c.danger)
             auth.accounts.forEach { account ->
                 val current = account.email == auth.email
-                val ready = if (current) auth.authenticated else nativeSession(account.email) ||
-                    (account.sessionSaved && account.sessionState in listOf(SessionState.active, SessionState.saved))
+                val ready = if (current) auth.authenticated else account.sessionSaved && account.sessionState == SessionState.saved
                 val status = when {
                     current && ready -> "Активен"
-                    current -> "Выбран · нужен вход"
+                    current -> "Войти снова"
                     ready -> "Сессия сохранена"
                     account.sessionState == SessionState.needs_2fa -> "Нужен код"
                     account.sessionState == SessionState.expired -> "Вход истёк"
                     else -> "Нужен вход"
                 }
                 DropdownMenuItem(
-                    enabled = !busy && !current && ready,
+                    enabled = !busy && (if (current) !ready else ready),
                     text = {
                         Column(Modifier.padding(vertical = 4.dp)) {
                             Text(account.email, color = if ((busy || !ready) && !current) c.muted else c.text,
@@ -99,8 +98,13 @@ fun AccountSwitcher(
                         }
                     },
                     onClick = {
-                        error = onSwitch(account.email)
-                        if (error == null) dismiss()
+                        if (current) {
+                            dismiss()
+                            onLogin()
+                        } else {
+                            error = onSwitch(account.email)
+                            if (error == null) dismiss()
+                        }
                     },
                 )
             }

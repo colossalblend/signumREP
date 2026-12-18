@@ -59,6 +59,8 @@ import pw.appbank.signum.ui.theme.dynamicColorAvailable
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
 import com.appbank.signum.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Сколько нажатий на версию открывают меню разработчика — как на ПК. */
 private const val DEV_MENU_TAPS = 7
@@ -81,13 +83,23 @@ fun SettingsScreen(
     }
     // Читаем через стор, а не через AppSettings: там лежит сырой uri, а показать
     // надо имя папки, и оно же должно исчезнуть, если доступ к папке отозвали.
-    var folderLabel by remember { mutableStateOf(vm.engine.settings.downloadsTreeLabel()) }
+    var folderRevision by remember { mutableIntStateOf(0) }
+    var folderLabel by remember { mutableStateOf("") }
+    var canExport by remember { mutableStateOf(false) }
+    LaunchedEffect(folderRevision) {
+        val settings = vm.engine.settings
+        val (label, available) = withContext(Dispatchers.IO) {
+            settings.downloadsTreeLabel() to settings.canExportToDownloads()
+        }
+        folderLabel = label
+        canExport = available
+    }
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
         if (uri != null) {
             vm.engine.settings.setDownloadsTree(uri)
-            folderLabel = vm.engine.settings.downloadsTreeLabel()
+            folderRevision++
         }
     }
     var devUnlocked by rememberSaveable { mutableStateOf(vm.engine.settings.devMenuUnlocked()) }
@@ -182,49 +194,6 @@ fun SettingsScreen(
         }
 
         Panel {
-            SectionTitle(stringResource(R.string.set_vhod_i_zagruzka_prilozheniy))
-            Spacer(Modifier.height(6.dp))
-            Text(
-                stringResource(R.string.set_rekomenduem_avto_signum_sam),
-                color = c.muted,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            )
-            Spacer(Modifier.height(10.dp))
-            SegmentedControl(
-                options = listOf("auto" to stringResource(R.string.set_avto), "v6" to "V6"),
-                selected = s.ipatoolEngine,
-                onSelect = { vm.saveSettings(s.copy(ipatoolEngine = it)) },
-            )
-            Spacer(Modifier.height(10.dp))
-            RowDivider()
-            Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.set_dvizhok), color = c.text, fontSize = 14.sp)
-            Spacer(Modifier.height(4.dp))
-            // Файл движка есть не в каждой сборке (его кладёт CI, в git его нет):
-            // без него «нативный» всё равно работал бы на Kotlin.
-            val nativeAvailable = remember { vm.engine.native.available() }
-            Text(
-                when {
-                    !nativeAvailable ->
-                        stringResource(R.string.set_v_etoy_sborke_net)
-                    s.storeEngine == "native" ->
-                        stringResource(R.string.set_ipatool_cpp_kak_na)
-                    else ->
-                        stringResource(R.string.set_kotlin_vstroennyy_klient_signum)
-                },
-                color = c.muted,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-            SegmentedControl(
-                options = listOf("kotlin" to "Kotlin", "native" to stringResource(R.string.set_ipatool_nativnyy)),
-                selected = if (nativeAvailable) s.storeEngine else "kotlin",
-                onSelect = { if (nativeAvailable) vm.saveSettings(s.copy(storeEngine = it)) },
-            )
-            Spacer(Modifier.height(8.dp))
-            RowDivider()
             ToggleRow(
                 stringResource(R.string.set_proksi_dlya_apple),
                 s.proxyEnabled,
@@ -347,7 +316,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(6.dp))
             Text(
                 if (folderLabel.isBlank()) {
-                    if (vm.engine.settings.canExportToDownloads()) stringResource(R.string.set_downloads_signum_papka_po)
+                    if (canExport) stringResource(R.string.set_downloads_signum_papka_po)
                     else stringResource(R.string.set_vyberite_papku_chtoby_sohranyat)
                 } else {
                     folderLabel

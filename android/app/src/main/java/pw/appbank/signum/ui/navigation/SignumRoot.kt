@@ -105,6 +105,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.appbank.signum.R
 import pw.appbank.signum.data.engine.SignumEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import pw.appbank.signum.data.jobs.QueueService
 import pw.appbank.signum.data.models.APP_VERSION
 import pw.appbank.signum.data.models.JobStatus
@@ -226,7 +228,7 @@ fun SignumRoot(engine: SignumEngine) {
                         AccountSwitcher(
                             auth = state.auth,
                             busy = activeJobs > 0 || state.accountBusy,
-                            nativeSession = { engine.useNative() && engine.native.hasSession(it) },
+                            onLogin = { goTab("account") },
                             onSwitch = vm::switchAccount,
                             modifier = Modifier.weight(1.4f),
                         )
@@ -807,8 +809,8 @@ private fun UpdateBanner(
  * установка из этого источника ещё не разрешена: без этого системное окно
  * просто не появится, и выглядит это как «кнопка не работает».
  */
-private fun installApk(ctx: android.content.Context, file: java.io.File): String? {
-    if (!file.isFile) return ctx.getString(R.string.root_fayl_obnovleniya_ne_nayden)
+private suspend fun installApk(ctx: android.content.Context, file: java.io.File): String? {
+    if (!withContext(Dispatchers.IO) { file.isFile }) return ctx.getString(R.string.root_fayl_obnovleniya_ne_nayden)
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
         !ctx.packageManager.canRequestPackageInstalls()
     ) {
@@ -822,9 +824,9 @@ private fun installApk(ctx: android.content.Context, file: java.io.File): String
             ctx.getString(R.string.root_razreshite_ustanovku_iz_signum)
         }.getOrElse { ctx.getString(R.string.root_razreshite_ustanovku_prilozheniy_iz) }
     }
-    val uri = runCatching {
-        androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
-    }.getOrNull() ?: return ctx.getString(R.string.root_ne_udalos_otkryt_fayl)
+    val uri = withContext(Dispatchers.IO) {
+        runCatching { androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file) }.getOrNull()
+    } ?: return ctx.getString(R.string.root_ne_udalos_otkryt_fayl)
     return runCatching {
         ctx.startActivity(
             android.content.Intent(android.content.Intent.ACTION_VIEW)

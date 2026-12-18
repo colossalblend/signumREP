@@ -1,16 +1,13 @@
 package pw.appbank.signum
 
 import android.app.Application
-import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import pw.appbank.signum.data.api.DiagLog
-import pw.appbank.signum.data.apple.SapSigner
 import pw.appbank.signum.data.engine.SignumEngine
 import pw.appbank.signum.data.jobs.QueueService
-import pw.appbank.signum.data.models.JobStatus
 
 class SignumApp : Application() {
     lateinit var engine: SignumEngine
@@ -26,7 +23,6 @@ class SignumApp : Application() {
         engine = SignumEngine(this)
         watchQueue()
         sendDiagWhenBackgrounded()
-        runSapSelfTest()
     }
 
     // Как только в очереди появляется незаконченное дело, поднимаем фоновую службу.
@@ -77,19 +73,4 @@ class SignumApp : Application() {
         }
     }
 
-    // Diagnostic: exercise the SAP helper at launch and log the exact result,
-    // so signing failures surface without spending an Apple login attempt.
-    private fun runSapSelfTest() {
-        Thread({
-            try {
-                val sap = SapSigner(engine.settings)
-                Log.i("SignumStore", "SAP selftest: available=${sap.available()}")
-                val t0 = System.currentTimeMillis()
-                val sig = sap.sign("selftest".toByteArray())
-                Log.i("SignumStore", "SAP selftest OK: ${sig.size} bytes in ${System.currentTimeMillis() - t0}ms")
-            } catch (e: Throwable) {
-                Log.e("SignumStore", "SAP selftest FAILED: ${e.message}", e)
-            }
-        }, "sap-selftest").apply { isDaemon = true; start() }
-    }
 }

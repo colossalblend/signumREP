@@ -3,9 +3,9 @@
     <string name="app_name">Signum</string>
     <!-- AboutScreen -->
     <string name="about_apple_id_i_app">Apple ID и App Store</string>
-    <string name="about_protokol_vhoda_pokupki_i">Протокол входа, покупки и скачивания IPA</string>
+    <string name="about_ipatool_role">Нативный клиент App Store с доработками Signum: вход, выбор версии и загрузка IPA</string>
     <string name="about_fairplay_i_podpis_zaprosov">FairPlay и подпись запросов к App Store</string>
-    <string name="about_emulyatsiya_dlya_sapsigner">Эмуляция для sapsigner</string>
+    <string name="about_unicorn_role">Компонент нативного движка ipatool</string>
     <string name="about_iphone_po_usb">iPhone по USB</string>
     <string name="about_protokoly_usbmux_lockdown_i">Протоколы usbmux, lockdown и установки — образец для Android-версии</string>
     <string name="about_tls_sopryazhenie_s_iphone">TLS-сопряжение с iPhone и сертификаты</string>
@@ -182,6 +182,7 @@
     <string name="acc_zaprosit_novyy_kod">Запросить новый код</string>
     <string name="acc_dobavit_apple_id">Добавить Apple ID</string>
     <string name="acc_voyti_v_apple_id">Войти в Apple ID</string>
+    <string name="acc_sign_in_again">Войдите в Apple ID снова</string>
     <string name="acc_parol_hranitsya_tolko_na">Пароль хранится только на этом телефоне в зашифрованном виде.</string>
     <string name="acc_parol">Пароль</string>
     <string name="acc_skryt_parol">Скрыть пароль</string>
@@ -236,14 +237,6 @@
     <string name="set_avtoproverka_obnovleniy">Автопроверка обновлений</string>
     <string name="set_pri_zapuske_signum_sam">При запуске Signum сам узнает о новой версии и покажет баннер.</string>
     <string name="set_proverit_seychas">Проверить сейчас</string>
-    <string name="set_vhod_i_zagruzka_prilozheniy">Вход и загрузка приложений</string>
-    <string name="set_rekomenduem_avto_signum_sam">Рекомендуем «Авто»: Signum сам выбирает безопасную схему входа. «V6» принудительно включает профиль Apple Configurator — попробуйте его, если не удаётся войти или загрузить приложение.</string>
-    <string name="set_avto">Авто</string>
-    <string name="set_dvizhok">Движок</string>
-    <string name="set_v_etoy_sborke_net">В этой сборке нет нативного движка — всё работает на Kotlin-клиенте.</string>
-    <string name="set_ipatool_cpp_kak_na">ipatool-cpp (как на компьютере): вход, версии и загрузка идут через него. Если он не справится, Signum сам повторит на Kotlin. Экспериментально — после смены движка войдите в Apple ID заново.</string>
-    <string name="set_kotlin_vstroennyy_klient_signum">Kotlin — встроенный клиент Signum, проверен на телефонах. ipatool (нативный) — тот же движок, что на компьютере, экспериментально.</string>
-    <string name="set_ipatool_nativnyy">ipatool (нативный)</string>
     <string name="set_proksi_dlya_apple">Прокси для Apple</string>
     <string name="set_nuzhen_tam_gde_apple">Нужен там, где Apple недоступна напрямую. Работает и для загрузок — VPN на весь телефон включать не требуется.</string>
     <string name="set_adres">Адрес</string>
@@ -560,7 +553,7 @@
     <string name="eng_vvedite_6_znachnyy_kod">Введите 6-значный код 2FA с доверенного устройства Apple.</string>
     <string name="eng_apple_ne_prinyal_kod">Apple не принял код. Введите новый 6-значный код 2FA.</string>
     <string name="eng_vitrina">\u0020(витрина %1$s)</string>
-    <string name="eng_apple_id_dobavlen_i">Apple ID добавлен и выбран для установок — нативный движок ipatool%1$s</string>
+    <string name="eng_apple_id_dobavlen_i">Apple ID выбран для установок%1$s</string>
     <string name="eng_snachala_voydite_v_apple">Сначала войдите в Apple ID</string>
     <string name="eng_prilozhenie_ne_naydeno_v">Приложение не найдено в AppMagic и iTunes. Войдите в Apple ID, чтобы проверить покупки.</string>
     <string name="eng_apple_id_izmenilsya_povtorite">Apple ID изменился. Повторите поиск.</string>
@@ -581,7 +574,7 @@
     <string name="eng_ne_udalos_opredelit_prilozhenie">Не удалось определить приложение. Выберите другую версию.</string>
     <string name="eng_snachala_voydite_v_apple_2">Сначала войдите в Apple ID на странице «Аккаунт»</string>
     <string name="eng_vyberite_dostupnuyu_papku_skachivaniya">Выберите доступную папку скачивания в настройках.</string>
-    <string name="eng_nativnyy_dvizhok_ipatool">Нативный движок ipatool…</string>
+    <string name="eng_nativnyy_dvizhok_ipatool">Подключение к App Store…</string>
     <string name="eng_vhod_v_app_store">Вход в App Store…</string>
     <string name="eng_peresobiraem_fayl">Пересобираем файл…</string>
     <string name="eng_sohraneno">Сохранено: %1$s</string>

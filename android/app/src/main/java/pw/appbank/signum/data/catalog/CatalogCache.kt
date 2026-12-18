@@ -30,7 +30,11 @@ internal class CatalogCache(private val file: File) {
             is UnknownHostException, is ConnectException, is SocketTimeoutException -> Unit
             else -> return null
         }
-        if (System.currentTimeMillis() - file.lastModified() !in 0L..86_400_000L) return null
+        return readFresh()
+    }
+
+    fun readFresh(): CatalogFeed? {
+        if (file.length() !in 1L..8_388_608L || System.currentTimeMillis() - file.lastModified() !in 0L..86_400_000L) return null
         return try {
             SignumJson.decodeFromString<CatalogFeed>(file.readText()).takeIf { it.apps.isNotEmpty() }
         } catch (_: IOException) {

@@ -126,7 +126,7 @@ jobs:
       matrix:
         # arm64-v8a идёт в APK; x86_64 — для эмуляторов и проверки, в APK не
         # кладётся (папка x86_64 в jniLibs сменила бы основную ABI приложения
-        # на эмуляторе, и libsapsigner.so, который есть только под arm64, пропал бы).
+        # на эмуляторе, и Android arm64 engine не попал бы в APK.
         abi: [arm64-v8a, x86_64]
     steps:
       - uses: actions/checkout@v5

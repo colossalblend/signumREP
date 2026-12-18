@@ -60,17 +60,21 @@ npm run build:win
 
 ## Android
 
-Нативное приложение: каталог, вход в Apple ID, поиск приложений, iPhone по USB. **Фонового поддержания сессии покупок нет.**
+Нативное приложение: каталог с быстрым кэшем, единый ipatool-cpp для входа в
+Apple ID/2FA, покупок, ownership, версий и IPA-загрузок, несколько Apple ID,
+история покупок, восстановление приложений, выбор совместимой версии для iOS,
+очередь с паузой/отменой/повтором, экспорт IPA и установка на iPhone по USB,
+Wi‑Fi или локальному серверу. Реальные Apple ID, покупка и физический iPhone
+проверяются отдельно от hosted CI.
 
 ```text
 android/          # Android Studio → Open
 ```
 
-```powershell
-cd android
-.\gradlew.bat :app:assembleDebug
-# APK: android\app\build\outputs\apk\debug\app-debug.apk
-```
+Сборка Android выполняется удалённым workflow GitHub Actions
+`.github/workflows/build-android.yml`: unit tests, signed release APK и hosted
+emulator smoke test. Локальные Gradle-сборки и эмуляторы для проекта не
+запускаются.
 
 Нужны кабель OTG и разрешение USB. На iPhone — «Доверять».
 
@@ -83,14 +87,16 @@ cd android
 **Linux:**
 - `usbmuxd`, `libimobiledevice-utils`, `ideviceinstaller` (apt)
 - положите Linux-бинарь `ipatool` в `linux_x64/` (x86_64) или `linux_arm64/`
-- для входа и App Store restore нужен Linux-compatible `sapsigner` рядом с `ipatool`
+- для App Store restore нужен ipatool-cpp с поддержкой SAP/KBSync внутри бинаря
 - без бандла Signum ищет `ipatool` / `idevice*` в PATH
 
 **Windows:**
 - инструменты из `apple-tools/windows-x64/`
 - Apple Mobile Device Support / iTunes / iCloud — для USB и anisette
 
-Для Android в `android/app/src/main/jniLibs/arm64-v8a/` нужен `libsapsigner.so`, а в `android/app/src/main/assets/sap/` — `CommerceKit`, `storeagent`, `CommerceCore`, `CoreFP`, `CoreFP.icxs`. Это поставляемые отдельно бинарные компоненты (см. `ANDROID.md`), в репозиторий они не коммитятся.
+Для Android нативный App Store-движок `libipatool.so` собирается в GitHub
+Actions из `third_party/ipatool-cpp` и автоматически кладётся в APK. Старые
+`libsapsigner.so` и `assets/sap/*` больше не используются.
 
 ## Сторонние компоненты и источники
 
@@ -98,12 +104,12 @@ cd android
 
 | Компонент | Версия | Откуда берётся | Назначение |
 |-----------|--------|----------------|------------|
-| **ipatool-cpp** (движок v5) | 1.3.7-signum.1 | Сборка Signum: [Sorvigolova/ipatool](https://github.com/Sorvigolova/ipatool/releases/tag/v1.3.7) v1.3.7 (852bb24, вендорено в `third_party/ipatool-cpp/`) + патчи 0001–0006 (в том числе докачка IPA), собрана `.github/workflows/build-ipatool-cpp.yml`. Приходит людям обновлением компонентов (`tools.php`, зеркало `files/tools/`); установщик по-прежнему несёт upstream 1.3.7 как проверенный запасной движок. Файлы и SHA-256 — `apple-tools/SOURCE.json` (`v5_mirror_upload`), см. также `third_party/ipatool-cpp/SIGNUM-VENDOR.md` | вход в Apple ID, покупка, `list-versions`, скачивание IPA; SAP/KBSync внутри бинаря |
-| **ipatool** Go (движок v4) | majd/ipatool 2.6.0 + sapfix | [majd/ipatool](https://github.com/majd/ipatool), [maksimryabkin/ipatool](https://github.com/maksimryabkin/ipatool) (`2.3.2-sapfix.1`) | резервный движок |
-| **KBSync / sapsigner** | Unicorn 2.1.4 | [t0rr3sp3dr0/sapsigner](https://github.com/t0rr3sp3dr0/sapsigner) (Go + Unicorn) | FairPlay и `X-Apple-ActionSignature` |
-| **Unicorn Engine** | 2.1.4 | [unicorn-engine/unicorn](https://github.com/unicorn-engine/unicorn), `brew install unicorn` | эмуляция для `kbsync`/`sapsigner`; на Windows DLL кладётся в `%LOCALAPPDATA%\ipatool\unicorn\2.1.4` |
+| **ipatool-cpp** (движок v5) | 1.3.8-signum | Вендорные исходники [Sorvigolova/ipatool](https://github.com/Sorvigolova/ipatool) в `third_party/ipatool-cpp/` + патчи Signum, собираются `.github/workflows/build-ipatool-cpp.yml` и `build-android.yml` | вход в Apple ID, 2FA, покупки, `list-versions`, история и скачивание IPA; SAP/KBSync внутри бинаря |
+| **ipatool** Go (движок v4) | legacy | исторический desktop fallback | только старые desktop-сборки |
+| **KBSync / SAP** | встроены в ipatool-cpp | исходники ipatool-cpp и патчи Signum | FairPlay и `X-Apple-ActionSignature` |
+| **Unicorn Engine** | встроенная зависимость ipatool-cpp | [unicorn-engine/unicorn](https://github.com/unicorn-engine/unicorn) | FairPlay-компонент нативного ipatool |
 | **zsign** | upstream | [zhlynn/zsign](https://github.com/zhlynn/zsign) (`build/macos`) | переподпись IPA |
-| **anisette** | 3.0.0-legacy | legacy-sidecar из ipatool 3.0.0 | только для старого движка v3 |
+| **anisette** | legacy | старый Kotlin-клиент Android удалён | не входит в Android App Store flow |
 | **IPA_Downloader** | 4.6.2 | [kda2495/IPA_Downloader](https://github.com/kda2495/IPA_Downloader/releases/tag/4.6.2) (device-tools побайтно те же, что в 4.5.1; SHA-256 перепроверены) | актуальные `ideviceinfo`, `ideviceinstaller`, `idevice_id`, `idevicepair`; Wi‑Fi-подключение с приоритетом USB |
 | **libimobiledevice / libplist / usbmuxd** | brew/apt | [libimobiledevice](https://github.com/libimobiledevice) | USB: pairing, info, install |
 | **isideload** | 0.2.25 | [nab138/isideload](https://github.com/nab138/isideload), вендорен в `src-tauri/vendor/isideload` | sideload/установка из Rust |
@@ -121,7 +127,8 @@ cd android
 
 - AGP 9.3.1, Kotlin 2.2.10, Compose BOM 2026.02.01, Navigation Compose 2.9.6, Lifecycle 2.11.
 - OkHttp 4.12, Coil 2.7, kotlinx-serialization 1.8.1, BouncyCastle 1.80, dd-plist 1.28, ZXing 3.5.4, androidx security-crypto, documentfile.
-- `libsapsigner.so` собирается из [t0rr3sp3dr0/sapsigner](https://github.com/t0rr3sp3dr0/sapsigner) с Unicorn; SAP-компоненты Apple поставляются отдельно.
+- Android использует только `libipatool.so`; SAP/KBSync-компоненты входят в
+  нативный ipatool-cpp и не упаковываются отдельными helper-файлами.
 
 ## Что скачивается при сборке и работе
 
@@ -133,7 +140,8 @@ cd android
 - **macOS device-tools / kbsync / zsign:** `.github/workflows/build-mac-tools.yml` — `brew install libimobiledevice ideviceinstaller unicorn`, клон `t0rr3sp3dr0/sapsigner`, `zhlynn/zsign`; зависимости перепривязываются на `@executable_path`.
 - **Обновление движков без переустановки:** манифест `backend/signum/files/tools/manifest.json` и API; файлы проверяются по SHA-256 и кладутся в папку конфигурации приложения (`tools/`), IPA-кэш — в app data.
 - **Unicorn DLL на Windows:** копируется из ресурсов рядом с `ipatool.exe` в кэш `%LOCALAPPDATA%\ipatool\unicorn\2.1.4\<sha256>\`.
-- **Android:** Gradle/Maven Central; `libsapsigner.so` и SAP-ассеты — из локальной сборки (в репозиторий не входят).
+- **Android:** Gradle/Maven Central; `libipatool.so` собирается удалённым
+  workflow из vendored исходников и проверяется внутри signed APK.
 
 ## Основные файлы
 

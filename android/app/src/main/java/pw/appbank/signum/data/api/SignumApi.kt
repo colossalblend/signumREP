@@ -30,7 +30,7 @@ class SignumApi {
         val list = root["apps"] as? JsonArray
             ?: root["data"] as? JsonArray
             ?: throw SignumApiException("Не удалось загрузить каталог")
-        val bust = System.currentTimeMillis().toString()
+        val bust = iconCacheKey()
         val parsed = list.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
             parseCatalogApp(obj, bust)
@@ -77,7 +77,7 @@ class SignumApi {
 
     fun fetchCatalogAppDetail(id: String): CatalogAppDetail {
         val root = fetchAppInfo(id)
-        val bust = System.currentTimeMillis().toString()
+        val bust = iconCacheKey()
         val versions = root.arr("versions")?.mapNotNull { el ->
             parseCatalogVersion(el as? JsonObject ?: return@mapNotNull null, bust)
         }.orEmpty()
@@ -222,6 +222,9 @@ class SignumApi {
             )
         }
     }
+
+    // Let Coil reuse the same URL for the catalog and detail sheet all day.
+    private fun iconCacheKey() = (System.currentTimeMillis() / 86_400_000L).toString()
 
     private fun cacheBust(url: String, bust: String): String {
         if (url.contains("signum_cb=")) return url

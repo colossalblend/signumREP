@@ -247,6 +247,13 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     private fun launchAccountRequest(block: suspend () -> Unit) = viewModelScope.launch { accountRequest(block) }
 
+    private var catalogJob: Job? = null
+    private var loginJob: Job? = null
+    private var historyJob: Job? = null
+    private var regionRecoveryJob: Job? = null
+    private var versionsJob: Job? = null
+    private var restoreJob: Job? = null
+
     init {
         refreshAuth()
         loadCatalog()
@@ -439,7 +446,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
      * этом не зная. Проверяем при каждом запуске и возвращаем исходную.
      */
     private fun recoverRegionAfterCrash() {
-        launchAccountRequest {
+        regionRecoveryJob?.cancel()
+        regionRecoveryJob = launchAccountRequest {
             val notes = coroutineScope {
                 async(Dispatchers.IO) {
                     suspendRunCatching { engine.region.recoverInterruptedRegionChange() }
@@ -456,12 +464,24 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     override fun onCleared() {
         engine.devices.onUsbChange = null
+        loginJob?.cancel()
+        historyJob?.cancel()
+        regionRecoveryJob?.cancel()
+        versionsJob?.cancel()
+        restoreJob?.cancel()
+        engine.native.cancelPendingLogin()
         super.onCleared()
     }
 
     fun loadCatalog() {
-        viewModelScope.launch {
-            _state.update { it.copy(catalogLoading = true, catalogError = "") }
+        if (catalogJob?.isActive == true) return
+        catalogJob = viewModelScope.launch {
+            _state.update { it.copy(catalogLoading = it.catalog.isEmpty(), catalogError = "") }
+            if (_state.value.catalog.isEmpty()) {
+                engine.cachedCatalog()?.let { feed ->
+                    _state.update { it.copy(catalog = feed.apps, groups = feed.groups, banners = feed.banners, catalogLoading = false) }
+                }
+            }
             suspendRunCatching { engine.fetchCatalog() }
                 .onSuccess { (feed, offline) ->
                     _state.update {
@@ -741,10 +761,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         val state = _state.value
         val offer = state.offer ?: return false
         val id = offer.appStoreId?.trim() ?: return false
-        if (!engine.native.available() || !StoreSearch.isAdamId(id)) return false
-        val accounts = engine.settings.knownEmails().filter { it.isNotBlank() && engine.native.hasSession(it) }
-            .distinctBy { it.lowercase() }
-        val active = engine.settings.activeEmail()
+        if (!StoreSearch.isAdamId(id)) return false
+        val accounts = state.auth.accounts.filter { it.sessionSaved }.map { it.email }
+        val active = state.auth.email
         if (accounts.size < 2 || active !in accounts) return false
         _state.update { it.copy(storeAction = StoreAction(id, offer.appTitle, true, accounts,
             version = state.chosenVersion?.version ?: offer.version,
@@ -755,9 +774,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     fun openStoreAction(target: String, title: String, download: Boolean) {
         if (_state.value.storeAction != null || StoreSearch.directId(target) != target) return
-        val accounts = if (engine.native.available()) engine.settings.knownEmails()
-            .filter { it.isNotBlank() && engine.native.hasSession(it) }.distinctBy { it.lowercase() }
-        else emptyList()
+        val accounts = _state.value.auth.accounts.filter { it.sessionSaved }.map { it.email }
         _state.update { it.copy(storeAction = StoreAction(target, title, download, accounts)) }
     }
 
@@ -850,15 +867,16 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         loadStoreVersions(hit.adamId, force = false)
     }
 
-    fun closeOffer() = _state.update {
-        it.copy(
-            offer = null,
-            offerError = "",
-            offerLoading = false,
-            bankAltOpen = false,
-            restoreOpen = false,
-            versionsLoading = false,
-        )
+    fun closeOffer() {
+        ++storeVersionsRequest
+        offerJob?.cancel()
+        versionsJob?.cancel()
+        restoreJob?.cancel()
+        _state.update { it.copy(
+            offer = null, offerError = "", offerLoading = false, bankAltOpen = false,
+            restoreOpen = false, restoreLoading = false, versionsLoading = false,
+            versions = emptyList(), chosenVersion = null, versionsIosPending = emptySet(),
+        ) }
     }
 
     fun closeOfferError() = _state.update { it.copy(offerError = "") }
@@ -1348,12 +1366,13 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 ?.let { activationForInstalled(it, adam, offer.bundleId, offer.title) }
                 ?.let { pendingActivations[jobId] = offer.appTitle to it }
         }
-        _state.update { it.copy(offer = null, offerError = "", bankAltOpen = false) }
+        closeOffer()
     }
 
     private var storeVersionsRequest = 0
 
     private fun loadStoreVersions(adamId: String?, force: Boolean) {
+        versionsJob?.cancel()
         val request = ++storeVersionsRequest
         if (adamId.isNullOrBlank()) {
             _state.update { it.copy(versions = emptyList(), versionsLoading = false, versionsError = "") }
@@ -1369,7 +1388,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             }
             return
         }
-        launchAccountRequest {
+        versionsJob = launchAccountRequest {
             _state.update {
                 it.copy(
                     versions = emptyList(),
@@ -1479,7 +1498,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 return
             }
         }
-        launchAccountRequest {
+        restoreJob?.cancel()
+        restoreJob = launchAccountRequest {
             _state.update { it.copy(restoreLoading = true) }
             val selected = offer.catalogVersions.firstOrNull { it.appStoreId == offer.appStoreId && it.bundleId == offer.bundleId }
                 ?: offer.catalogVersions.firstOrNull { it.appStoreId == offer.appStoreId }
@@ -1525,7 +1545,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun setLoginCode(v: String) = _state.update { it.copy(loginCode = v.filter { ch -> ch.isDigit() }.take(6)) }
 
     fun submitLogin() {
-        viewModelScope.launch {
+        if (_state.value.loginBusy) return
+        loginJob?.cancel()
+        loginJob = viewModelScope.launch {
             _state.update { it.copy(loginBusy = true, loginMessage = "") }
             val s = _state.value
             suspendRunCatching { engine.login(s.loginEmail, s.loginPassword, s.loginCode.takeIf { it.length >= 6 }) }
@@ -1540,9 +1562,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                             loginStep = if (r.needs2fa) "two_factor" else "credentials",
                             loginMessage = r.message.orEmpty(),
                             loginCode = "",
+                            loginPassword = if (r.needs2fa) it.loginPassword else "",
                         )
                     }
-                    if (!r.needs2fa) loadHistory(false)
                 }
                 .onFailure { e ->
                     _state.update { it.copy(loginBusy = false, loginMessage = Errors.localize(e.message ?: "")) }
@@ -1551,9 +1573,13 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     }
 
     fun resendLoginCode() {
-        viewModelScope.launch {
+        if (_state.value.loginBusy) return
+        val current = _state.value
+        if (current.loginEmail.isBlank() || current.loginPassword.isBlank()) return
+        loginJob?.cancel()
+        loginJob = viewModelScope.launch {
             _state.update { it.copy(loginBusy = true) }
-            suspendRunCatching { engine.resendCode() }
+            suspendRunCatching { engine.resendCode(current.loginEmail, current.loginPassword) }
                 .onSuccess { r ->
                     _state.update { it.copy(loginBusy = false, loginMessage = r.message.orEmpty(), loginStep = "two_factor") }
                 }
@@ -1565,6 +1591,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     fun logout() {
         DiagLog.note("ui", "нажал «Выйти из Apple ID»")
+        loginJob?.cancel()
+        historyJob?.cancel()
+        engine.native.cancelPendingLogin()
         engine.logout()
         refreshAuth()
         _state.update {
@@ -1585,8 +1614,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun loadHistory(force: Boolean) {
         // Двойное нажатие запускало два запроса подряд, и Apple присылала
         // два кода — второй делал первый недействительным.
-        if (_state.value.historyLoading) return
-        viewModelScope.launch {
+        if (_state.value.historyLoading || _state.value.historyLibraryLoading) return
+        historyJob?.cancel()
+        historyJob = viewModelScope.launch {
             _state.update { it.copy(historyLoading = true, historyMessage = "") }
             engine.cachedHistory()?.let { cached ->
                 if (!force) _state.update { it.copy(history = cached.apps, historySource = cached.source) }
@@ -1623,8 +1653,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
      * экран показывает плашку и кнопку «Повторить с кодом».
      */
     fun loadHistoryViaLibrary() {
-        if (_state.value.historyLibraryLoading) return
-        viewModelScope.launch {
+        if (_state.value.historyLibraryLoading || _state.value.historyLoading) return
+        historyJob?.cancel()
+        historyJob = viewModelScope.launch {
             _state.update { it.copy(historyLibraryLoading = true, historyMessage = "") }
             suspendRunCatching { engine.fetchHistoryViaLibrary() }
                 .onSuccess { r ->
@@ -1837,6 +1868,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                     version = null,
                     externalVersionId = compatible.first,
                     install = true,
+                    ownerEmail = owner,
                 )
             }.onSuccess {
                 _state.update { it.copy(deviceMessage = str(R.string.vm_dobavleno_v_ochered_vosstanovleniya, app.name ?: app.bundleId)) }
@@ -2004,6 +2036,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (current.accountBusy || engine.jobs.jobsFlow.value.any { it.status == JobStatus.running || it.status == JobStatus.queued }) {
             return fail("Дождитесь завершения операции")
         }
+        historyJob?.cancel()
+        versionsJob?.cancel()
+        restoreJob?.cancel()
         val switched = runCatching {
             if (email !in engine.settings.knownEmails()) return fail("Apple ID больше не сохранён")
             engine.switchAccount(email)
@@ -2044,6 +2079,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     }
 
     fun removeAccount(email: String) {
+        historyJob?.cancel()
+        versionsJob?.cancel()
+        restoreJob?.cancel()
         engine.removeAccount(email)
         refreshAuth()
         _state.update {
@@ -2102,8 +2140,12 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         )
     }
 
-    fun cancelAddAccount() = _state.update {
-        it.copy(addingAccount = false, loginStep = "credentials", loginCode = "", loginPassword = "", loginMessage = "")
+    fun cancelAddAccount() {
+        loginJob?.cancel()
+        engine.native.cancelPendingLogin()
+        _state.update {
+            it.copy(addingAccount = false, loginStep = "credentials", loginCode = "", loginPassword = "", loginMessage = "", loginBusy = false)
+        }
     }
 
     /** Вызывается экраном, когда вход завершился: форму добавления закрываем. */

@@ -97,10 +97,19 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
     var confirmRemove by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(s.auth.authenticated, s.auth.email) {
-        if (s.auth.authenticated && s.history.isEmpty()) vm.loadHistory(false)
+        val current = vm.state.value
+        if (current.auth.authenticated && !current.loginBusy && !current.addingAccount &&
+            !current.historyLoading && !current.historyLibraryLoading && !current.historyNeeds2fa &&
+            current.history.isEmpty() && current.historyMessage.isBlank()
+        ) vm.loadHistory(false)
+        val email = current.auth.email
+        if (!current.auth.authenticated && !email.isNullOrBlank() && !current.addingAccount &&
+            !current.loginBusy && current.loginStep == "credentials" && current.loginEmail.isBlank() &&
+            current.loginPassword.isEmpty()
+        ) vm.setLoginEmail(email)
     }
     // Вход в добавленный аккаунт завершился — форму закрываем.
-    LaunchedEffect(s.auth.email, s.loginStep, s.loginBusy) { vm.finishAddAccountIfDone() }
+    LaunchedEffect(s.auth.authenticated, s.auth.email, s.loginStep, s.loginBusy) { vm.finishAddAccountIfDone() }
 
     val showLogin = !s.auth.authenticated || s.addingAccount
     // Фильтр истории (нормализация Unicode по каждой строке) — только при смене
@@ -294,6 +303,7 @@ private fun Avatar(email: String, size: Int) {
 private fun LoginCard(vm: SignumViewModel, s: UiState) {
     val c = signumColors
     var showPw by rememberSaveable { mutableStateOf(false) }
+    val submit = { if (!vm.state.value.loginBusy) vm.submitLogin() }
     Panel {
         if (s.loginStep == "two_factor") {
             SectionTitle(stringResource(R.string.acc_kod_podtverzhdeniya_apple))
@@ -311,20 +321,27 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
                 placeholder = stringResource(R.string.acc_6_tsifr),
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
                 // «Готово» на клавиатуре сразу отправляет код, если он полный.
-                actions = KeyboardActions(onDone = { if (s.loginCode.length == 6 && !s.loginBusy) vm.submitLogin() }),
+                actions = KeyboardActions(onDone = { if (s.loginCode.length == 6) submit() }),
             )
             Spacer(Modifier.height(10.dp))
             PrimaryButton(
                 stringResource(R.string.acc_podtverdit),
-                onClick = vm::submitLogin,
+                onClick = submit,
                 loading = s.loginBusy,
                 enabled = s.loginCode.length == 6,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
-            SecondaryButton(stringResource(R.string.acc_zaprosit_novyy_kod), onClick = vm::resendLoginCode, enabled = !s.loginBusy, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.acc_zaprosit_novyy_kod), onClick = {
+                if (!vm.state.value.loginBusy) vm.resendLoginCode()
+            }, enabled = !s.loginBusy, modifier = Modifier.fillMaxWidth())
         } else {
-            SectionTitle(if (s.addingAccount) stringResource(R.string.acc_dobavit_apple_id) else stringResource(R.string.acc_voyti_v_apple_id))
+            val relogin = s.auth.accounts.any { !it.sessionSaved && it.email.equals(s.loginEmail.trim(), ignoreCase = true) }
+            SectionTitle(stringResource(when {
+                relogin -> R.string.acc_sign_in_again
+                s.addingAccount -> R.string.acc_dobavit_apple_id
+                else -> R.string.acc_voyti_v_apple_id
+            }))
             Spacer(Modifier.height(4.dp))
             Text(
                 stringResource(R.string.acc_parol_hranitsya_tolko_na),
@@ -348,7 +365,7 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 actions = KeyboardActions(
                     onDone = {
-                        if (s.loginEmail.isNotBlank() && s.loginPassword.isNotBlank() && !s.loginBusy) vm.submitLogin()
+                        if (s.loginEmail.isNotBlank() && s.loginPassword.isNotBlank()) submit()
                     },
                 ),
                 trailing = {
@@ -364,7 +381,7 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
             Spacer(Modifier.height(12.dp))
             PrimaryButton(
                 stringResource(R.string.acc_voyti),
-                onClick = vm::submitLogin,
+                onClick = submit,
                 loading = s.loginBusy,
                 enabled = s.loginEmail.isNotBlank() && s.loginPassword.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),

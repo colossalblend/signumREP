@@ -72,9 +72,8 @@ private data class Library(val name: String, @StringRes val role: Int, val url: 
  */
 private val LIBRARY_GROUPS = listOf(
     R.string.about_apple_id_i_app to listOf(
-        Library("ipatool", R.string.about_protokol_vhoda_pokupki_i, "https://github.com/majd/ipatool"),
-        Library("sapsigner", R.string.about_fairplay_i_podpis_zaprosov, "https://github.com/t0rr3sp3dr0/sapsigner"),
-        Library("Unicorn Engine", R.string.about_emulyatsiya_dlya_sapsigner, "https://github.com/unicorn-engine/unicorn"),
+        Library("ipatool 1.3.8", R.string.about_ipatool_role, "https://github.com/Sorvigolova/ipatool"),
+        Library("Unicorn Engine", R.string.about_unicorn_role, "https://github.com/unicorn-engine/unicorn"),
     ),
     R.string.about_iphone_po_usb to listOf(
         Library("libimobiledevice", R.string.about_protokoly_usbmux_lockdown_i, "https://github.com/libimobiledevice/libimobiledevice"),

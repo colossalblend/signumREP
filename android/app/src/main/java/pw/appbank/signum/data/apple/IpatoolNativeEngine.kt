@@ -12,23 +12,20 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.UUID
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * Нативный движок App Store: ipatool-cpp 1.3.8 + патчи Signum 0001–0009,
+ * Нативный движок App Store: ipatool-cpp 1.3.8 + патчи Signum 0001–0010,
  * собранный NDK (патч 0007) и лежащий в APK как исполняемый файл
  * `lib/arm64-v8a/libipatool.so`. Запускается из nativeLibraryDir тем же
- * способом, что и libsapsigner.so (useLegacyPackaging → файл распакован и
- * исполним).
- *
- * Те же операции, что у [AppStoreClient]: вход с 2FA, auth info, поиск,
- * покупка, list-versions, get-version-metadata, загрузка с прогрессом и
- * докачкой. Выбирается в настройках («Движок»), по умолчанию — Kotlin;
- * при отказе движка SignumEngine повторяет операцию на Kotlin.
+ * через applicationInfo.nativeLibraryDir (useLegacyPackaging → файл распакован
+ * и исполним).
  *
  * Каждый Apple ID — свой HOME (filesDir/ipatool/<хэш почты>): в нём
  * `.ipatool/account` (AES-GCM, ключ из IPATOOL_MACHINE_ID) и `.ipatool/cookies`.
@@ -42,7 +39,7 @@ import kotlin.concurrent.withLock
  */
 class IpatoolNativeEngine(
     private val settings: SettingsStore,
-    /** GUID устройства Kotlin-клиента (store_guid.txt), «AA.BB.CC.DD.EE.FF». */
+    /** GUID устройства (store_guid.txt), «AA.BB.CC.DD.EE.FF». */
     private val deviceId: () -> String?,
 ) {
     sealed class LoginOutcome {
@@ -50,14 +47,19 @@ class IpatoolNativeEngine(
         data object NeedsCode : LoginOutcome()
     }
 
-    private val lock = ReentrantLock()
+    private class PendingLogin(val email: String, val run: Running, val passwordDigest: ByteArray) {
+        var expiry: ScheduledFuture<*>? = null
+    }
 
-    private class PendingLogin(val email: String, val run: Running, val startedAt: Long)
-
-    @Volatile
-    private var pending: PendingLogin? = null
-
-    private val versionCache = ConcurrentHashMap<String, Pair<Long, List<String>>>()
+    private inline fun <T> locked(checkCancelled: () -> Unit = {}, block: () -> T): T {
+        while (!lock.tryLock(200, TimeUnit.MILLISECONDS)) checkCancelled()
+        try {
+            checkCancelled()
+            return block()
+        } finally {
+            lock.unlock()
+        }
+    }
 
     fun binary(): File? = File(settings.nativeLibDir(), BINARY).takeIf { it.isFile && it.length() > 0 }
 
@@ -73,106 +75,112 @@ class IpatoolNativeEngine(
 
     /** Сохранён ли у движка вход для этого Apple ID. */
     fun hasSession(email: String?): Boolean =
-        !email.isNullOrBlank() && File(homeFor(email), ".ipatool/account").isFile
+        !email.isNullOrBlank() && File(homeFor(email), ".ipatool/account").let { it.isFile && it.length() > 0 }
 
     /** Забыть вход движка (файл аккаунта и куки) — выход и удаление Apple ID. */
-    fun forget(email: String) {
-        cancelPendingLogin()
-        versionCache.keys.removeAll { it.startsWith("${email.lowercase(Locale.US)}:") }
-        runCatching { homeFor(email).deleteRecursively() }
+    fun forget(email: String) = lock.withLock {
+        if (pending.get()?.email.equals(email.trim(), true)) cancelPendingLogin()
+        invalidateVersions(email)
+        check(homeFor(email).deleteRecursively()) { "Не удалось удалить сессию Apple ID." }
+    }
+
+    private fun invalidateVersions(email: String) {
+        versionCache.keys.removeAll { it.startsWith("${email.trim().lowercase(Locale.US)}:") }
     }
 
     // ── Вход ────────────────────────────────────────────────────────────────
 
-    fun login(email: String, password: String, code: String?): LoginOutcome {
+    fun login(email: String, password: String, code: String?, checkCancelled: () -> Unit = {}): LoginOutcome = locked(checkCancelled) {
         val em = email.trim().lowercase(Locale.US)
-        val digits = code?.filter(Char::isDigit)?.takeIf { it.isNotEmpty() }
-        val waiting = pending
-        if (digits != null && waiting != null && waiting.email == em && waiting.run.proc.isAlive) {
-            pending = null
-            note("auth login: код 2FA передан в тот же процесс")
-            return lock.withLock { finishLogin(waiting.run.also { it.sendLine(digits) }, em) }
+        require(em.isNotEmpty() && !em.startsWith('-') && password.isNotBlank() && '\u0000' !in em && '\u0000' !in password) { "Проверьте Apple ID и пароль." }
+        val digits = code?.filterNot(Char::isWhitespace)?.takeIf { it.isNotEmpty() }
+        if (digits != null && (digits.length != 6 || digits.any { it !in '0'..'9' })) {
+            throw IpatoolException(Kind.AUTH_CODE_REQUIRED, "Введите шестизначный код Apple.")
         }
-        cancelPendingLogin()
-        return lock.withLock {
+        val digest = MessageDigest.getInstance("SHA-256").digest(password.toByteArray())
+        val waiting = pending.get()?.takeIf {
+            it.email == em && it.run.proc.isAlive && MessageDigest.isEqual(digest, it.passwordDigest)
+        }
+        if (waiting != null && digits == null) return@locked LoginOutcome.NeedsCode
+        val run = if (waiting != null && pending.compareAndSet(waiting, null)) {
+            waiting.expiry?.cancel(false)
+            waiting.run
+        } else {
+            cancelPendingLogin()
             val args = mutableListOf("auth", "login", "-e", em)
-            // Процесса, который ждёт код, уже нет — запасной путь: код аргументом.
             if (digits != null) args += listOf("--auth-code", digits)
-            val run = start(
-                em, args,
-                mapOf("IPATOOL_PASSWORD" to password, "IPATOOL_2FA_STDIN" to "1"),
-            )
-            if (digits != null) {
-                note("auth login: код 2FA вторым процессом (--auth-code)")
-                run.closeStdin()
-                return@withLock finishLogin(run, em)
-            }
-            // Ждём либо конца процесса, либо подсказки ввода кода.
-            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(LOGIN_TIMEOUT_MS)
-            try {
-                while (true) {
-                    var prompt = false
-                    run.drain { if (IpatoolOutput.isTwoFactorPrompt(it)) prompt = true }
-                    if (prompt) {
-                        val p = PendingLogin(em, run, System.currentTimeMillis())
-                        pending = p
-                        expireLater(p)
-                        note("auth login: Apple ждёт код 2FA, процесс ждёт ввода")
-                        return@withLock LoginOutcome.NeedsCode
-                    }
-                    if (run.proc.waitFor(200, TimeUnit.MILLISECONDS)) break
-                    if (System.nanoTime() > deadline) {
-                        run.kill()
-                        throw IpatoolException(Kind.TIMEOUT, "Нативный движок не ответил на вход за ${LOGIN_TIMEOUT_MS / 1000} с.")
-                    }
-                }
-            } catch (t: Throwable) {
-                run.kill()
-                throw t
-            }
-            finishLogin(run, em)
+            start(em, args, mapOf("IPATOOL_PASSWORD" to password, "IPATOOL_2FA_STDIN" to "1"))
         }
-    }
-
-    private fun finishLogin(run: Running, email: String): LoginOutcome {
-        val stdout = run.await(LOGIN_TIMEOUT_MS)
-        val account = IpatoolOutput.account(stdout)
-        versionCache.keys.removeAll { it.startsWith("$email:") }
-        note("auth login: успешно, витрина ${account.storefront}")
-        return LoginOutcome.Success(account)
+        var retained = false
+        try {
+            if (digits != null) {
+                if (waiting?.run === run) run.sendLine(digits) else run.closeStdin()
+            }
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(LOGIN_TIMEOUT_MS)
+            while (!run.proc.waitFor(200, TimeUnit.MILLISECONDS)) {
+                checkCancelled()
+                if (digits == null && run.prompt) {
+                    val p = PendingLogin(em, run, digest)
+                    p.expiry = expiryTimer.schedule({
+                        if (pending.compareAndSet(p, null)) p.run.kill()
+                    }, PENDING_LOGIN_MS, TimeUnit.MILLISECONDS)
+                    pending.set(p)
+                    try {
+                        checkCancelled()
+                    } catch (t: Throwable) {
+                        pending.compareAndSet(p, null)
+                        p.expiry?.cancel(false)
+                        throw t
+                    }
+                    retained = true
+                    return@locked LoginOutcome.NeedsCode
+                }
+                if (System.nanoTime() - deadline >= 0) throw IpatoolException(Kind.TIMEOUT, "Время входа истекло.")
+            }
+            checkCancelled()
+            val account = IpatoolOutput.account(run.result(digits != null))
+            invalidateVersions(em)
+            val saved = IpatoolOutput.account(exec(em, listOf("auth", "info"), onTick = checkCancelled))
+            if (!sameAppleId(em, account.email) || !saved.email.equals(account.email, true)) {
+                forget(em)
+                throw IpatoolException(Kind.LOGIN_FAILED, "Сессия не соответствует Apple ID.")
+            }
+            LoginOutcome.Success(saved)
+        } finally {
+            if (!retained) run.kill()
+        }
     }
 
     fun cancelPendingLogin() {
-        val p = pending ?: return
-        pending = null
+        val p = pending.getAndSet(null) ?: return
+        p.expiry?.cancel(false)
         p.run.kill()
-    }
-
-    private fun expireLater(p: PendingLogin) {
-        Thread({
-            runCatching { Thread.sleep(PENDING_LOGIN_MS) }
-            if (pending === p) {
-                pending = null
-                p.run.kill()
-                note("auth login: код 2FA не введён за ${PENDING_LOGIN_MS / 60000} мин — процесс остановлен")
-            }
-        }, "ipatool-2fa-expiry").apply { isDaemon = true }.start()
     }
 
     // ── Команды аккаунта ────────────────────────────────────────────────────
 
     fun accountInfo(email: String): IpatoolOutput.Account =
-        IpatoolOutput.account(exec(email, listOf("auth", "info")))
+        checkedAccount(email) {}
+
+    private fun checkedAccount(email: String, onTick: () -> Unit): IpatoolOutput.Account {
+        val account = IpatoolOutput.account(exec(email, listOf("auth", "info"), onTick = onTick))
+        if (!sameAppleId(email, account.email)) throw IpatoolException(Kind.NOT_LOGGED_IN, "Войдите в этот Apple ID заново.")
+        return account
+    }
+
+    fun listPurchases(email: String): String =
+        exec(email, listOf("list-purchases", "--all"), idleTimeoutMs = PURCHASES_TIMEOUT_MS)
 
     fun search(email: String, term: String, limit: Int = 5): List<IpatoolOutput.SearchApp> {
         val q = term.trim()
         if (q.isEmpty()) return emptyList()
+        require(!q.startsWith('-') && '\u0000' !in q) { "Проверьте поисковый запрос." }
         return IpatoolOutput.search(exec(email, listOf("search", q, "-l", limit.coerceIn(1, 200).toString())))
     }
 
-    private fun verifySession(email: String) {
-        check(email in settings.knownEmails() && hasSession(email) &&
-            accountInfo(email).email.trim().equals(email, ignoreCase = true)) { "Войдите в этот Apple ID заново" }
+    private fun verifySession(email: String, onTick: () -> Unit = {}) {
+        check(settings.knownEmails().any { it.equals(email.trim(), true) } && hasSession(email)) { "Войдите в этот Apple ID заново" }
+        checkedAccount(email, onTick)
     }
 
     enum class Purchase { ACQUIRED, OWNED }
@@ -184,44 +192,59 @@ class IpatoolNativeEngine(
             IpatoolOutput.result(exec(email, listOf("purchase") + target))
             Purchase.ACQUIRED
         } catch (e: IpatoolException) {
-            if (e.exitCode != 1 || !e.raw.equals("Purchase error: license already exists", ignoreCase = true)) throw e
+            if (e.exitCode != 1 || !e.licenseReported) throw e
             // Движок также возвращает эту строку при HTTP 500.
             if (!confirmedLicense(exec(email, listOf("list-versions") + target), adamId)) throw e
             Purchase.OWNED
         }
-        versionCache.remove("${email.lowercase(Locale.US)}:${adamId.trim()}")
+        invalidateVersions(email)
         result
     }
 
-    /** Сборки приложения, актуальная первой. Не куплено — пустой список, как у Kotlin. */
-    fun listVersionIds(email: String, adamId: String, force: Boolean = false): List<String> {
-        val key = "${email.lowercase(Locale.US)}:${adamId.trim()}"
+    /** Сборки приложения, актуальная первой. Не куплено — пустой список. */
+    fun listVersionIds(email: String, adamId: String, force: Boolean = false): List<String> = locked {
+        val target = nativeTarget(adamId.trim())
+        val key = "${email.trim().lowercase(Locale.US)}:${adamId.trim()}"
+        if (!hasSession(email)) throw IpatoolException(Kind.NOT_LOGGED_IN, "Войдите в Apple ID.")
         if (!force) versionCache[key]?.let { (at, ids) ->
-            if (System.currentTimeMillis() - at in 0..VERSION_TTL_MS) return ids
+            if (System.nanoTime() - at in 0..TimeUnit.MILLISECONDS.toNanos(VERSION_TTL_MS)) return@locked ids.toList()
         }
+        versionCache.remove(key)
         val ids = try {
-            IpatoolOutput.latestFirst(IpatoolOutput.versions(exec(email, listOf("list-versions", "-i", adamId.trim()))).ids)
+            IpatoolOutput.latestFirst(IpatoolOutput.versions(exec(email, listOf("list-versions") + target)).ids)
         } catch (e: IpatoolException) {
             if (e.kind != Kind.LICENSE_REQUIRED) throw e
             emptyList()
         }
-        versionCache[key] = System.currentTimeMillis() to ids
-        return ids
+        if (ids.isNotEmpty()) {
+            if (versionCache.size >= 128) versionCache.remove(versionCache.keys.first())
+            versionCache[key] = System.nanoTime() to ids.toList()
+        }
+        ids
     }
 
     fun versionMetadata(email: String, adamId: String, externalVersionId: String): IpatoolOutput.VersionMeta =
         IpatoolOutput.versionMetadata(
-            exec(email, listOf("get-version-metadata", "-i", adamId.trim(), "--external-version-id", externalVersionId.trim())),
+            exec(email, listOf("get-version-metadata") + nativeTarget(adamId.trim()) + versionArgs(externalVersionId)),
         )
 
-    fun revoke(email: String) {
-        runCatching { exec(email, listOf("auth", "revoke")) }
-        forget(email)
+    private fun versionArgs(value: String): List<String> {
+        val id = value.trim()
+        require(id.all { it in '0'..'9' } && (id.toLongOrNull() ?: 0) > 0) { "Проверьте идентификатор версии." }
+        return listOf("--external-version-id", id)
+    }
+
+    fun revoke(email: String) = lock.withLock {
+        try {
+            exec(email, listOf("auth", "revoke"))
+            Unit
+        } finally {
+            forget(email)
+        }
     }
 
     /**
-     * `download --purchase`: лицензия берётся только если её нет (как
-     * `download --purchase` в ipatool и purchaseAndDownload в Kotlin), sinf и
+     * `download --purchase`: лицензия берётся только если её нет, sinf и
      * iTunesMetadata вшивает сам движок. Частичный файл — `<dest>.tmp` с
      * маркером `<dest>.tmp.resume` (патч 0006): внутри процесса движок сам
      * докачивает после обрыва, а если процесс всё же упал с сетевой ошибкой и
@@ -242,28 +265,29 @@ class IpatoolNativeEngine(
         args += nativeTarget(adamId)
         args += listOf("-o", dest.absolutePath)
         externalVersionId?.trim()?.takeIf { it.isNotEmpty() && it != "latest" }?.let {
-            args += listOf("--external-version-id", it)
+            args += versionArgs(it)
         }
         args += "--purchase"
         var attempt = 0
         while (true) {
             val before = partial.length()
-            if (before > 0) onProgress(35f, "Докачиваем IPA (ipatool)… ${before / MB} МБ")
-            else onProgress(22f, "Запрашиваем IPA (ipatool)…")
+            checkCancelled()
+            if (before > 0) onProgress(35f, "Докачиваем IPA… ${before / MB} МБ")
+            else onProgress(22f, "Запрашиваем IPA…")
             try {
-                val stdout = exec(email, args, idleTimeoutMs = DOWNLOAD_IDLE_MS, onTick = checkCancelled, verifyOwner = verifyOwner) { line ->
+                val stdout = exec(email, args, idleTimeoutMs = DOWNLOAD_IDLE_MS, onTick = checkCancelled, verifyOwner = verifyOwner) { line, received ->
                     val pct = IpatoolOutput.progress(line) ?: return@exec
-                    val have = partial.length().takeIf { it > 0 } ?: dest.length()
-                    onProgress(IpatoolOutput.jobPercent(pct), "Скачиваем IPA (ipatool)… $pct% · ${have / MB} МБ")
+                    val have = received ?: partial.length().takeIf { it > 0 } ?: dest.length()
+                    onProgress(IpatoolOutput.jobPercent(pct), "Скачиваем IPA… $pct% · ${have / MB} МБ")
                 }
                 val result = IpatoolOutput.download(stdout)
                 val out = File(result.output)
                 if (out.absolutePath != dest.absolutePath || !dest.isFile || dest.length() < 1000) {
-                    throw IpatoolException(Kind.NO_OUTPUT, "Нативный движок не сохранил IPA.", result.output, 0)
+                    throw IpatoolException(Kind.NO_OUTPUT, "Не удалось сохранить IPA.", exitCode = 0)
                 }
                 if (verifyOwner) check(matchesStoreIpa(dest, email, adamId)) { "Не удалось подтвердить приложение или Apple ID" }
-                versionCache.remove("${email.lowercase(Locale.US)}:${adamId.trim()}")
-                onProgress(70f, "IPA скачан (ipatool)")
+                checkCancelled()
+                onProgress(70f, "IPA скачан")
                 return result
             } catch (e: IpatoolException) {
                 // Отменили — не перезапускаем процесс ради докачки.
@@ -277,7 +301,7 @@ class IpatoolNativeEngine(
         }
     }
 
-    /** Частичные файлы движка рядом с [dest] — убрать перед загрузкой Kotlin-клиентом. */
+    /** Частичные файлы движка рядом с [dest]. */
     fun dropPartials(dest: File) {
         for (suffix in listOf(".tmp", ".tmp.resume", ".pack")) runCatching { File(dest.path + suffix).delete() }
     }
@@ -303,7 +327,7 @@ class IpatoolNativeEngine(
     private fun start(email: String, args: List<String>, extraEnv: Map<String, String> = emptyMap()): Running {
         val bin = binary()
             ?: throw IpatoolException(Kind.UNAVAILABLE, "В этой сборке Signum нет нативного движка ipatool.")
-        if (!bin.canExecute()) bin.setExecutable(true, false)
+        if (!bin.canExecute()) throw IpatoolException(Kind.UNAVAILABLE, "Запуск ipatool недоступен.")
         val env = environment(email)
         val pb = ProcessBuilder(listOf(bin.absolutePath, "--format", "json") + args)
             .directory(File(env.getValue("HOME")))
@@ -312,13 +336,18 @@ class IpatoolNativeEngine(
             putAll(env)
             putAll(extraEnv)
         }
-        note("запуск: ${args.firstOrNull()} ${args.getOrNull(1)?.takeIf { args.first() == "auth" }.orEmpty()}".trim())
+        note("запуск: ${args.first()}")
         val proc = try {
             pb.start()
-        } catch (e: IOException) {
-            throw IpatoolException(Kind.UNAVAILABLE, "Не удалось запустить нативный движок: ${e.message}", e.message.orEmpty())
+        } catch (_: IOException) {
+            throw IpatoolException(Kind.UNAVAILABLE, "Не удалось запустить ipatool.")
         }
-        return Running(proc)
+        return try {
+            Running(proc)
+        } catch (t: Throwable) {
+            proc.destroyForcibly()
+            throw t
+        }
     }
 
     /**
@@ -335,99 +364,149 @@ class IpatoolNativeEngine(
         idleTimeoutMs: Long = COMMAND_TIMEOUT_MS,
         onTick: () -> Unit = {},
         verifyOwner: Boolean = false,
-        onLine: ((String) -> Unit)? = null,
-    ): String = lock.withLock {
+        onLine: ((String, Long?) -> Unit)? = null,
+    ): String = locked(onTick) {
         if (verifyOwner) {
-            verifySession(email)
+            verifySession(email, onTick)
             onTick()
         }
-        val started = System.currentTimeMillis()
-        val run = start(email, args)
-        run.closeStdin()
+        val download = args.first() == "download"
+        val stop = if (download) File(settings.cacheDir(), "ipatool-stop-${UUID.randomUUID()}") else null
+        // Патч 0010: ноль включает IPA_BYTES без ограничения скорости.
+        val run = start(email, args, if (stop == null) emptyMap() else mapOf(
+            "IPATOOL_STOP_FILE" to stop.absolutePath, "IPATOOL_DOWNLOAD_KIB" to "0",
+        ))
         try {
+            run.closeStdin()
             while (true) {
                 onTick()
-                run.drain { onLine?.invoke(it) }
+                run.progress.getAndSet(null)?.let { onLine?.invoke(it, run.received) }
                 if (run.proc.waitFor(250, TimeUnit.MILLISECONDS)) break
-                if (System.currentTimeMillis() - run.lastActivity > idleTimeoutMs) {
-                    run.kill()
-                    throw IpatoolException(Kind.TIMEOUT, "Нативный движок не отвечает ${idleTimeoutMs / 1000} с (${args.first()}).")
+                if (System.nanoTime() - run.lastActivity > TimeUnit.MILLISECONDS.toNanos(idleTimeoutMs)) {
+                    throw IpatoolException(Kind.TIMEOUT, "Время ожидания ответа истекло.")
                 }
             }
-            val stdout = run.await(5_000)
-            run.drain { onLine?.invoke(it) }
-            note("${args.first()}: готово за ${(System.currentTimeMillis() - started) / 1000} с")
+            onTick()
+            val stdout = run.result()
+            run.progress.getAndSet(null)?.let { onLine?.invoke(it, run.received) }
+            onTick()
             stdout
-        } catch (t: Throwable) {
-            run.kill()
-            throw t
+        } finally {
+            if (download) invalidateVersions(email)
+            run.kill(stop)
         }
     }
 
-    private inner class Running(val proc: Process) {
-        private val out = StringBuffer()
-        private val err = StringBuffer()
-        private val lines = LinkedBlockingQueue<String>()
+    private class Running(val proc: Process) {
+        private val out = StringBuilder()
+        private val err = StringBuilder()
+        val progress = AtomicReference<String?>()
+        @Volatile var received: Long? = null
+        @Volatile var prompt = false
+        @Volatile private var failed = false
+        private var saveFailed = false
 
         @Volatile
-        var lastActivity: Long = System.currentTimeMillis()
+        var lastActivity: Long = System.nanoTime()
 
         private val outThread = Thread({
-            runCatching {
-                proc.inputStream.bufferedReader().forEachLine {
-                    out.append(it).append('\n')
-                    lastActivity = System.currentTimeMillis()
+            try {
+                proc.inputStream.bufferedReader().use { reader ->
+                    val buffer = CharArray(8192)
+                    while (true) {
+                        val n = reader.read(buffer)
+                        if (n < 0) break
+                        if (out.length + n > OUT_LIMIT) {
+                            failed = true
+                            proc.destroyForcibly()
+                            break
+                        }
+                        out.append(buffer, 0, n)
+                        lastActivity = System.nanoTime()
+                    }
                 }
+            } catch (_: IOException) {
+                failed = true
             }
         }, "ipatool-stdout").apply { isDaemon = true; start() }
 
         private val errThread = Thread({
-            runCatching {
-                proc.errorStream.bufferedReader().forEachLine {
-                    if (err.length < ERR_LIMIT) err.append(it).append('\n')
-                    lines.put(it)
-                    lastActivity = System.currentTimeMillis()
+            try {
+                var previousProgress: String? = null
+                proc.errorStream.bufferedReader().forEachLine { line ->
+                    when {
+                        IpatoolOutput.isTwoFactorPrompt(line) -> prompt = true
+                        line.startsWith("IPA_BYTES:") -> {
+                            val bytes = line.substringAfter(':').substringBefore(':').toLongOrNull() ?: return@forEachLine
+                            if (bytes <= (received ?: -1L)) return@forEachLine
+                            received = bytes
+                        }
+                        IpatoolOutput.progress(line) != null -> {
+                            progress.set(line)
+                            if (previousProgress == line) return@forEachLine
+                            previousProgress = line
+                        }
+                        line.startsWith("Warning: could not save account") -> saveFailed = true
+                        else -> {
+                            err.append(line.take(ERR_LIMIT)).append('\n')
+                            if (err.length > ERR_LIMIT) err.delete(0, err.length - ERR_LIMIT)
+                        }
+                    }
+                    lastActivity = System.nanoTime()
                 }
+            } catch (_: IOException) {
+                failed = true
             }
         }, "ipatool-stderr").apply { isDaemon = true; start() }
 
-        fun drain(each: (String) -> Unit) {
-            while (true) each(lines.poll() ?: return)
-        }
-
         fun sendLine(text: String) {
-            runCatching {
+            try {
                 proc.outputStream.write("$text\n".toByteArray())
                 proc.outputStream.flush()
+            } catch (_: IOException) {
+                throw IpatoolException(Kind.AUTH_CODE_REQUIRED, "Запрос кода истёк. Запросите новый код.")
+            } finally {
+                closeStdin()
             }
-            closeStdin()
         }
 
         fun closeStdin() {
             runCatching { proc.outputStream.close() }
         }
 
-        /** Дождаться конца; ненулевой код → [IpatoolOutput.classify]. */
-        fun await(timeoutMs: Long): String {
-            if (!proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-                kill()
-                throw IpatoolException(Kind.TIMEOUT, "Нативный движок не завершился за ${timeoutMs / 1000} с.")
-            }
+        fun result(submittedCode: Boolean = false): String {
             outThread.join(2_000)
             errThread.join(2_000)
-            val code = proc.exitValue()
-            if (code != 0) {
-                val e = IpatoolOutput.classify(code, err.toString())
-                note("ошибка: код $code, ${e.kind}: ${e.raw.take(300)}")
-                throw e
+            if (outThread.isAlive || errThread.isAlive || failed) {
+                throw IpatoolException(Kind.NO_OUTPUT, "Не удалось прочитать ответ ipatool.")
             }
+            val code = proc.exitValue()
+            if (code != 0) throw IpatoolOutput.classify(code, err.toString(), submittedCode)
+            if (saveFailed) throw IpatoolException(Kind.LOGIN_FAILED, "Не удалось сохранить сессию Apple ID.")
             return out.toString()
         }
 
-        fun kill() {
-            if (!proc.isAlive) return
-            proc.destroy()
-            if (!runCatching { proc.waitFor(2, TimeUnit.SECONDS) }.getOrDefault(false)) proc.destroyForcibly()
+        fun kill(stop: File? = null) {
+            try {
+                if (proc.isAlive && stop != null && runCatching { stop.createNewFile() }.getOrDefault(false)) {
+                    proc.waitFor(2, TimeUnit.SECONDS)
+                }
+                if (proc.isAlive) {
+                    proc.destroy()
+                    if (!proc.waitFor(500, TimeUnit.MILLISECONDS)) {
+                        proc.destroyForcibly()
+                        proc.waitFor(1, TimeUnit.SECONDS)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                proc.destroyForcibly()
+                Thread.currentThread().interrupt()
+            } finally {
+                closeStdin()
+                runCatching { proc.inputStream.close() }
+                runCatching { proc.errorStream.close() }
+                stop?.delete()
+            }
         }
     }
 
@@ -437,18 +516,35 @@ class IpatoolNativeEngine(
     }
 
     companion object {
+        private val lock = ReentrantLock(true)
+        private val pending = AtomicReference<PendingLogin?>()
+        private val expiryTimer = ScheduledThreadPoolExecutor(1) { task ->
+            Thread(task, "ipatool-2fa-expiry").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
+        private val versionCache = LinkedHashMap<String, Pair<Long, List<String>>>(128, 0.75f, true)
         const val BINARY = "libipatool.so"
         private const val TAG = "SignumIpatool"
         private const val MB = 1024L * 1024L
         private const val ERR_LIMIT = 64 * 1024
+        private const val OUT_LIMIT = 32 * 1024 * 1024
         private const val LOGIN_TIMEOUT_MS = 120_000L
         private const val COMMAND_TIMEOUT_MS = 180_000L
-        /** ipatool повторяет PROGRESS раз в секунду и во время пауз докачки. */
+        private const val PURCHASES_TIMEOUT_MS = 15 * 60_000L
         private const val DOWNLOAD_IDLE_MS = 300_000L
         private const val PENDING_LOGIN_MS = 10 * 60_000L
         private const val VERSION_TTL_MS = 3_600_000L
         private const val RESUME_RUNS = 2
     }
+}
+
+internal fun sameAppleId(expected: String, actual: String): Boolean {
+    val a = expected.trim().lowercase(Locale.US)
+    val b = actual.trim().lowercase(Locale.US)
+    if (a.isEmpty() || b.isEmpty()) return false
+    if (a == b) return true
+    val aliases = setOf("icloud.com", "me.com", "mac.com")
+    return a.substringBefore('@').isNotEmpty() && a.substringBefore('@') == b.substringBefore('@') &&
+        a.substringAfter('@', "") in aliases && b.substringAfter('@', "") in aliases
 }
 
 internal fun nativeTarget(id: String): List<String> = when {
@@ -470,7 +566,7 @@ internal fun matchesStoreIpa(dest: File, email: String, target: String): Boolean
         if (entry.size !in 1L..8_388_608L) return false
         val meta = zip.getInputStream(entry).use { Plist.parse(it.readBytes()) }
         val owner = meta.objectForKey("appleId")?.toString()
-        owner.equals(email, true) && if (StoreSearch.isAdamId(target)) {
+        sameAppleId(email, owner.orEmpty()) && if (StoreSearch.isAdamId(target)) {
             meta.objectForKey("itemId")?.toString() == target
         } else bundle.equals(target, true)
     }

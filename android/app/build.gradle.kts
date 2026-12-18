@@ -16,9 +16,9 @@ android {
         minSdk = 26
         // targetSdk поднимать только после прогона на устройстве: новые
         // ограничения платформы задевают установку по USB/Wi-Fi и запуск
-        // libsapsigner.so.
+        // libipatool.so.
         targetSdk = 36
-        versionCode = 45
+        versionCode = 46
         versionName = "1.2.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -92,8 +92,7 @@ android {
             excludes += "META-INF/NOTICE.md"
         }
         jniLibs {
-            // The SAP signer ships as an executable named libsapsigner.so and is
-            // run from nativeLibraryDir; it must be extracted to disk to exec.
+            // ipatool runs from nativeLibraryDir, so Android must extract it.
             useLegacyPackaging = true
         }
     }
