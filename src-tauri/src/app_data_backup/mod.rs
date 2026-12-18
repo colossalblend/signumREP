@@ -16,6 +16,8 @@ pub mod ops;
 pub mod package;
 pub mod plan;
 pub mod store;
+#[cfg(windows)]
+pub(crate) mod preview_cache;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -31,13 +33,41 @@ use store::BackupSummary;
 pub const PROGRESS_EVENT: &str = "app-data-progress";
 
 #[tauri::command]
-pub async fn device_preview(udid: String) -> Option<(&'static str, String)> {
+pub async fn device_preview(
+    app: AppHandle, udid: String, refresh: Option<bool>,
+    requests: tauri::State<'_, crate::CatalogRequests>, request_id: String,
+) -> Result<Option<(&'static str, String)>, String> {
+    requests.run(request_id, async {
+        Ok(read_preview(&app, &udid, refresh.unwrap_or(false)).await)
+    }).await
+}
+
+async fn read_preview(app: &AppHandle, udid: &str, refresh: bool) -> Option<(&'static str, String)> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use std::time::Duration;
 
-    let (source, bytes) = tokio::time::timeout(Duration::from_secs(4), device::preview(&udid))
-        .await
-        .ok()??;
+    if !crate::is_plausible_udid(udid) { return None; }
+    #[cfg(windows)]
+    let cache = preview_cache::PreviewCache::new(app, udid);
+    #[cfg(windows)]
+    if !refresh {
+        if let Some(entry) = cache.clone() {
+            if let Ok(Some(preview)) = tokio::task::spawn_blocking(move || entry.load()).await {
+                return Some(preview);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, refresh);
+    let probe = tokio::time::timeout(Duration::from_secs(4), device::preview(udid));
+    let (source, bytes) = crate::device_insights::idle(app, probe).await?.ok()??;
+    #[cfg(windows)]
+    if let Some(entry) = cache {
+        return tokio::task::spawn_blocking(move || {
+            entry.store(source, &bytes);
+            (source, format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+        }).await.ok();
+    }
     let mut url = String::from("data:image/png;base64,");
     STANDARD.encode_string(bytes, &mut url);
     Some((source, url))

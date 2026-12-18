@@ -4,7 +4,8 @@
 
 export type InstallMethod = "usb" | "server";
 
-type Listener = (open: boolean) => void;
+export type InstallSource = "catalog" | "local" | "signing";
+type Listener = (source: InstallSource | null) => void;
 
 let listener: Listener | null = null;
 let resolver: ((method: InstallMethod | null) => void) | null = null;
@@ -13,13 +14,13 @@ let resolver: ((method: InstallMethod | null) => void) | null = null;
  * Показывает диалог выбора способа установки и ждёт решения пользователя.
  * Второй вызок, пока диалог открыт, не создаёт новый диалог.
  */
-export function pickInstallMethod(): Promise<InstallMethod | null> {
+export function pickInstallMethod(source: InstallSource): Promise<InstallMethod | null> {
   if (resolver) {
     return Promise.resolve(null);
   }
   return new Promise(resolve => {
     resolver = resolve;
-    listener?.(true);
+    listener?.(source);
   });
 }
 
@@ -27,7 +28,7 @@ export function pickInstallMethod(): Promise<InstallMethod | null> {
 export function resolveInstallMethod(method: InstallMethod | null) {
   const resolve = resolver;
   resolver = null;
-  listener?.(false);
+  listener?.(null);
   resolve?.(method);
 }
 

@@ -8,6 +8,11 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
 
 const BATCH: usize = 4;
+pub(crate) fn flag_code(code: &str) -> Option<&'static str> {
+    MARKETS.split_whitespace().filter_map(|pair| pair.split_once(':'))
+        .find(|(iso3, iso2)| iso3.eq_ignore_ascii_case(code) || iso2.eq_ignore_ascii_case(code))
+        .map(|(_, iso2)| iso2)
+}
 const TTL: Duration = Duration::from_secs(30 * 60);
 static SLOTS: Semaphore = Semaphore::const_new(2);
 type Cache = HashMap<(u64, &'static str), (Instant, bool)>;
@@ -89,7 +94,14 @@ async fn probe(id: u64, iso2: &'static str) -> Option<bool> {
 }
 
 #[tauri::command]
-pub async fn app_regions(app_store_id: String, codes: Option<Vec<String>>) -> Result<Vec<Region>, String> {
+pub async fn app_regions(
+    app_store_id: String, codes: Option<Vec<String>>,
+    requests: tauri::State<'_, super::CatalogRequests>, request_id: String,
+) -> Result<Vec<Region>, String> {
+    requests.run(request_id, app_regions_inner(app_store_id, codes)).await
+}
+
+async fn app_regions_inner(app_store_id: String, codes: Option<Vec<String>>) -> Result<Vec<Region>, String> {
     let id = app_store_id
         .parse::<u64>()
         .ok()

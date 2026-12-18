@@ -1,6 +1,6 @@
 import { ImageOff, LoaderCircle, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
-import { command } from "../lib/tauri";
+import { catalogCommand } from "../lib/catalogRequest";
 import type { DeviceInfo } from "../types";
 
 const sources = {
@@ -11,22 +11,32 @@ const sources = {
 type Preview = [keyof typeof sources, string] | null;
 
 export default function DevicePreview({ device }: { device: DeviceInfo }) {
+  const [profile, setProfile] = useState(0);
+  useEffect(() => {
+    const reset = () => setProfile(current => current + 1);
+    window.addEventListener("signum:account-changed", reset);
+    return () => window.removeEventListener("signum:account-changed", reset);
+  }, []);
+  return <CurrentPreview key={`${profile}:${device.udid}`} device={device} />;
+}
+
+function CurrentPreview({ device }: { device: DeviceInfo }) {
   const [preview, setPreview] = useState<Preview>(null);
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
     const timer = window.setTimeout(async () => {
-      const result = await command<Preview>("device_preview", { udid: device.udid }).catch(() => null);
-      if (active) {
+      const result = await catalogCommand<Preview>("device_preview", { udid: device.udid, refresh: revision > 0 }, controller.signal).catch(() => null);
+      if (!controller.signal.aborted) {
         setPreview(result);
         setLoading(false);
       }
     }, 0);
     return () => {
-      active = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [device, revision]);

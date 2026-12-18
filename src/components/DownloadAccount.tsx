@@ -1,7 +1,8 @@
-import { Check, Download, UserRound } from "lucide-react";
+import { Check, Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { command } from "../lib/tauri";
-import type { AppleAccountInfo, AuthStatus } from "../types";
+import { profileName, readAppleAuth } from "../lib/appleAccounts";
+import { AppleAvatar } from "./AppleProfile";
+import type { AppleAccountInfo } from "../types";
 
 /** Resolve the choice once, before queueing. Batch downloads share it. */
 export function useDownloadAccount() {
@@ -23,7 +24,7 @@ export function useDownloadAccount() {
   useEffect(() => { if (accounts.length) dialog.current?.showModal(); }, [accounts]);
 
   async function choose() {
-    const auth = await command<AuthStatus>("get_auth_status");
+    const auth = await readAppleAuth();
     if (!alive.current || pending.current) return null;
     const ready = auth.accounts.filter(a => a.active || a.session_saved);
     const active = ready.find(a => a.active)?.email ?? auth.email;
@@ -41,8 +42,12 @@ export function useDownloadAccount() {
       <div className="my-4 max-h-[52vh] space-y-1.5 overflow-y-auto">
         {accounts.map(({ email, active }) => <label key={email} className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 focus-within:ring-2 focus-within:ring-brand-400 ${selected === email ? 'border-brand-400/50 bg-brand-500/10' : 'border-transparent hover:bg-brand-400/10'}`}>
           <input className="sr-only" type="radio" name="download-account" value={email} checked={selected === email} onChange={() => setSelected(email)} />
-          <UserRound size={17} className="shrink-0 text-brand-400" />
-          <span className="min-w-0 flex-1 truncate text-sm" title={email}>{email}{active && <small className="block text-muted">Текущий</small>}</span>
+          <AppleAvatar email={email} />
+          <span className="min-w-0 flex-1 truncate text-sm" title={email}>
+            {profileName(email) && <bdi className="block truncate font-medium">{profileName(email)}</bdi>}
+            <span className="block truncate">{email}</span>
+          </span>
+          {active && <small className="text-muted">Текущий</small>}
           {selected === email && <Check size={16} className="shrink-0 text-brand-400" />}
         </label>)}
       </div>

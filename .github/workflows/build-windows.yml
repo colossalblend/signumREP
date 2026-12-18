@@ -92,7 +92,7 @@ jobs:
       - name: Verify installer version and payload
         shell: bash
         run: |
-          test -s installers/Signum_1.2.4_Setup.exe
+          test -s installers/Signum_1.2.5_Setup.exe
           python - <<'PY'
           import zipfile
           from pathlib import Path
@@ -104,22 +104,24 @@ jobs:
           # поэтому проверяем и точное имя, и вложенный путь.
           ipa = 'resources/apple-tools/windows-x64/v5/ipatool.exe'
           assert z.read(ipa) == Path('apple-tools/windows-x64/v5/ipatool.exe').read_bytes(), 'wrong bundled engine'
+          assert b'IPA_BYTES:' in z.read(ipa) and b'IPATOOL_DOWNLOAD_KIB' in z.read(ipa), 'download controls missing'
           assert next(Path('frontend-dist/assets').glob('signum-intro-*.webp')).read_bytes() == Path('assets/startup/signum-intro.webp').read_bytes()
+          assert next(Path('frontend-dist/assets').glob('signum-reflection-*.webp')).read_bytes() == Path('assets/signum-reflection.webp').read_bytes()
           print('Windows installer payload:', len(names), 'files')
           PY
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: signum-windows-installer-1.2.4
-          path: installers/Signum_1.2.4_Setup.exe
+          name: signum-windows-installer-1.2.5
+          path: installers/Signum_1.2.5_Setup.exe
           if-no-files-found: error
           retention-days: 14
 
       - name: Upload Signum exe
         uses: actions/upload-artifact@v4
         with:
-          name: signum-windows-exe-1.2.4
+          name: signum-windows-exe-1.2.5
           path: src-tauri/target/release/signum.exe
           if-no-files-found: error
           retention-days: 14

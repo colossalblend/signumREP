@@ -5,6 +5,8 @@ import {
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import Checkbox from "../components/Checkbox";
+import { AppleAvatar, AppleName } from "../components/AppleProfile";
+import { readAppleAuth, refreshProfiles, saveProfileName } from "../lib/appleAccounts";
 import IpaDownloaderImport from "../components/IpaDownloaderImport";
 import LoginProgress, { type LoginKind } from "../components/LoginProgress";
 import PageHeader from "../components/PageHeader";
@@ -36,8 +38,12 @@ import type {
 function accountStateLabel(state: SessionState): string {
   switch (state) {
     case "active":
-    case "saved":
       return "Готов к восстановлению";
+    case "saved": return "Сессия сохранена";
+    case "expired": return "Сессия истекла";
+    case "needs_2fa": return "Нужен код подтверждения";
+    case "damaged": return "Сессия повреждена";
+    case "not_saved": return "Сессия не сохранена";
     default:
       return "Нужно подключить";
   }
@@ -199,6 +205,7 @@ export default function Account() {
   const loginRequestRef = useRef(0);
                                                                            
   const [authReady, setAuthReady] = useState(false);
+  const [authFailed, setAuthFailed] = useState(false);
   const [status, setStatus] = useState<AuthStatus>({ authenticated: false, accounts: [] });
   const [historyPasswordSaved, setHistoryPasswordSaved] = useState(false);
   const [historySessionSaved, setHistorySessionSaved] = useState(false);
@@ -242,25 +249,29 @@ export default function Account() {
   const regionIntent = useRef<"read" | "change">("read");
                                                                                        
   const regionAddressRequest = useRef(0);
+  const regionRequest = useRef(0);
 
   const authRequest = useRef(0);
-  const load = useCallback(() => {
+  const load = useCallback((force = false) => {
     const request = ++authRequest.current;
-    return command<AuthStatus>("get_auth_status")
+    setAuthFailed(false);
+    return readAppleAuth(force)
       .then(s => {
         if (request !== authRequest.current) return;
         setStatus(s);
         setHistoryPasswordSaved(!!s.historyPasswordSaved);
         setHistorySessionSaved(!!s.historySessionSaved);
       })
-      .catch(() => undefined)
+      .catch(() => { if (request === authRequest.current) setAuthFailed(true); })
       .finally(() => { if (request === authRequest.current) setAuthReady(true); });
   }, []);
   useEffect(() => {
     void load();
     function refresh(event: Event) {
-      if ((event as CustomEvent).detail === "account-page") return;
-      setMessage("");
+      ++regionRequest.current;
+      setRegionBusy(false);
+      if ((event as CustomEvent).detail !== "account-page") setMessage("");
+      setAuthReady(false);
       setRegionNeeds2fa(false);
       setRegion2fa("");
       void load();
@@ -268,13 +279,14 @@ export default function Account() {
     window.addEventListener("signum:account-changed", refresh);
     return () => {
       ++authRequest.current;
+      ++regionRequest.current;
       window.removeEventListener("signum:account-changed", refresh);
     };
   }, [load]);
 
   function accountChanged() {
     window.dispatchEvent(new CustomEvent("signum:account-changed", { detail: "account-page" }));
-    return load();
+    return readAppleAuth().catch(() => undefined);
   }
 
   const pickAddress = useCallback(async (country: string) => {
@@ -302,6 +314,7 @@ export default function Account() {
   async function refreshStoreRegion(twoFactorCode?: string) {
     if (!hasAccountProfile || regionBusy) return;
     regionIntent.current = "read";
+    const request = ++regionRequest.current;
     setRegionBusy(true);
     setRegionError("");
     try {
@@ -311,6 +324,8 @@ export default function Account() {
           twoFactorCode: twoFactorCode || null,
         },
       });
+      if (!result.needs2fa && result.countryCode) void refreshProfiles();
+      if (request !== regionRequest.current) return;
       if (result.needs2fa) {
         setRegionNeeds2fa(true);
         setRegion2fa("");
@@ -329,6 +344,7 @@ export default function Account() {
         void pickAddress(result.countryCode);
       }
     } catch (e) {
+      if (request !== regionRequest.current) return;
       const msg = errorMessage(e);
       const submittedCode = (twoFactorCode || "").replace(/\D/g, "").slice(0, 6);
       const codeRejected = /код не принят|неверн(?:ый|ого).*код|устаревш(?:ий|его).*код|invalid\s*(?:2fa|verification|auth).*code/i.test(msg);
@@ -338,7 +354,7 @@ export default function Account() {
       }
       setRegionError(msg);
     } finally {
-      setRegionBusy(false);
+      if (request === regionRequest.current) setRegionBusy(false);
     }
   }
 
@@ -349,6 +365,7 @@ export default function Account() {
       return;
     }
     regionIntent.current = "change";
+    const request = ++regionRequest.current;
     const digits = region2fa.replace(/\D/g, "").slice(0, 6);
     setRegionBusy(true);
     setRegionError("");
@@ -362,6 +379,8 @@ export default function Account() {
           twoFactorCode: digits.length >= 6 ? digits : null,
         },
       });
+      if (result.ok && !result.needs2fa) void refreshProfiles();
+      if (request !== regionRequest.current) return;
       if (result.needs2fa) {
         setRegionNeeds2fa(true);
         setRegion2fa("");
@@ -381,6 +400,7 @@ export default function Account() {
         setRegionMessage("");
       }
     } catch (e) {
+      if (request !== regionRequest.current) return;
       const msg = errorMessage(e);
       const codeRejected = /код не принят|неверн(?:ый|ого).*код|устаревш(?:ий|его).*код|invalid\s*(?:2fa|verification|auth).*code/i.test(msg);
       if (!codeRejected && digits.length >= 6) {
@@ -390,12 +410,13 @@ export default function Account() {
       setRegionError(msg);
       setRegionMessage("");
     } finally {
-      setRegionBusy(false);
+      if (request === regionRequest.current) setRegionBusy(false);
     }
   }
 
   async function resendRegionCode() {
     if (!hasAccountProfile || regionBusy) return;
+    const request = ++regionRequest.current;
     setRegionBusy(true);
     setRegionError("");
     setRegionMessage("Отправляем новый код…");
@@ -410,6 +431,7 @@ export default function Account() {
             resendCode: true,
           },
         });
+        if (request !== regionRequest.current) return;
         setRegionMessage(result.message || "Новый код отправлен.");
       } else {
         const result = await command<StoreRegionStatus>("get_store_region", {
@@ -419,15 +441,17 @@ export default function Account() {
             resendCode: true,
           },
         });
+        if (request !== regionRequest.current) return;
         setRegionMessage(result.message || "Новый код отправлен.");
       }
       setRegionNeeds2fa(true);
       setRegion2fa("");
     } catch (e) {
+      if (request !== regionRequest.current) return;
       setRegionError(errorMessage(e));
       setRegionMessage("");
     } finally {
-      setRegionBusy(false);
+      if (request === regionRequest.current) setRegionBusy(false);
     }
   }
 
@@ -436,7 +460,6 @@ export default function Account() {
   const activeEmail =
     status.email
     || status.accounts.find(a => a.active)?.email
-    || status.accounts[0]?.email
     || "";
   const hasAccountProfile = !!activeEmail;
   useEffect(() => {
@@ -648,7 +671,7 @@ export default function Account() {
         forceRefresh: forceRefresh && !loadMore,
         append: loadMore || !!opts?.loadAll,
       });
-      void load();
+      void load(true);
     } catch (e) {
       const msg = errorMessage(e);
       if (!loadMore && historyItems.length === 0) {
@@ -1158,6 +1181,11 @@ export default function Account() {
           resend_code: true,
         },
       });
+      if (!result.needs2fa) {
+        if (request === loginRequestRef.current) await applyLoginResult(result);
+        else void accountChanged();
+        return;
+      }
       if (request !== loginRequestRef.current) return;
       setMessage(
         result.message
@@ -1206,7 +1234,7 @@ export default function Account() {
         setStep("credentials");
         setMessage(result.message || "История покупок готова.");
         setHistoryMessage(result.message || "История покупок готова.");
-        await load();
+        await load(true);
         return;
       }
       openHistory2faForm();
@@ -1257,6 +1285,7 @@ export default function Account() {
       await accountChanged();
     } catch (e) {
       const raw = formatAuthError(errorMessage(e));
+      await accountChanged();
       setMessage(raw);
       if (raw.includes("Войдите") || raw.includes("2FA") || raw.includes("устарела")) {
         startRelogin(targetEmail);
@@ -1272,10 +1301,12 @@ export default function Account() {
     setMessage("");
     try {
       await command<void>("remove_apple_account", { input: { email: targetEmail } });
+      const cleared = saveProfileName(targetEmail, "");
       if (step === "two_factor" && email === targetEmail) resetLogin();
-      setMessage("Аккаунт удалён");
+      setMessage(cleared ? "Аккаунт удалён" : "Аккаунт удалён, но локальное название не удалось очистить.");
       await accountChanged();
     } catch (e) {
+      await accountChanged();
       setMessage(errorMessage(e));
     } finally {
       setBusy(false);
@@ -1291,9 +1322,7 @@ export default function Account() {
   const historySubtitle = activeEmail
     ? `Покупки · ${activeEmail}`
     : "Войдите в Apple ID, чтобы открыть историю";
-  const sessionOk = status.authenticated
-    || activeAccount?.session_state === "active"
-    || activeAccount?.session_state === "saved";
+  const sessionOk = status.authenticated;
   const catalogErrorText = (activeAccount?.session_error || status.catalogError || "").trim();
   const catalogUnavailable = !!activeAccount && !sessionOk && (historyPasswordSaved || !!catalogErrorText);
   const canReuseSavedPassword = !!activeEmail && email.trim() === activeEmail && historyPasswordSaved;
@@ -1404,6 +1433,11 @@ export default function Account() {
     </>
   );
 
+  if (authFailed) return <div className="mx-auto max-w-3xl p-7 text-theme">
+    <p role="alert">Не удалось проверить состояние Apple ID.</p>
+    <button type="button" className="btn-secondary mt-4" onClick={() => { setAuthReady(false); void load(true); }}>Повторить</button>
+  </div>;
+
   if (!authReady) {
     return (
       <div className="mx-auto grid max-w-3xl place-items-center p-7 lg:p-9" style={{ minHeight: "60vh" }}>
@@ -1419,10 +1453,10 @@ export default function Account() {
     <div className="mx-auto max-w-3xl p-7 lg:p-9">
       <PageHeader
         title="Аккаунт"
-        subtitle={
-          hasAccountProfile
-            ? `Сейчас активен ${activeEmail}`
-            : "Apple ID, история покупок и добавление аккаунтов"
+        subtitle={hasAccountProfile ? `Выбран ${activeEmail}` : "Apple ID, история покупок и добавление аккаунтов"}
+        actions={
+          <button type="button" className="btn-secondary text-xs" disabled={busy || regionBusy || historyLoading || step === "two_factor"}
+            onClick={() => { setAuthReady(false); void refreshProfiles(); void load(true); }}><RefreshCw size={15} />Обновить статус</button>
         }
       />
 
@@ -1447,30 +1481,28 @@ export default function Account() {
       )}
 
       {                                                               }
-      {hasAccountProfile ? (
+      {hasAccountProfile || hasAccounts ? (
         <section className="panel mt-6 overflow-hidden p-0">
-          <div className="border-b border-white/[0.06] bg-gradient-to-br from-emerald-500/[0.07] via-transparent to-transparent px-6 py-5">
+          {hasAccountProfile && <div className="border-b border-subtle px-6 py-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="flex min-w-0 items-start gap-4">
-                <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/20">
-                  <UserRound size={22} />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[11px] font-medium uppercase tracking-wider text-emerald-300/90">
-                    Активный Apple ID
+              <div className="flex min-w-0 flex-1 items-start gap-4">
+                <AppleAvatar email={activeEmail} large />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium uppercase tracking-wider text-muted">
+                    Выбранный Apple ID
                   </div>
-                  <div className="mt-1 truncate text-base font-semibold text-slate-50 sm:text-lg">
-                    {activeEmail}
+                  <div className="mt-1 text-base font-semibold">
+                    <AppleName key={activeEmail} email={activeEmail} disabled={busy} />
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {sessionOk ? (
                       <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                         <CheckCircle2 size={11} />
-                        Восстановление доступно
+                        {activeAccount?.session_state === "saved" ? "Сессия сохранена" : "Восстановление доступно"}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/25 bg-amber-400/10 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-                        Восстановление недоступно
+                        {activeAccount ? accountStateLabel(activeAccount.session_state) : "Восстановление недоступно"}
                       </span>
                     )}
                     {historySessionSaved && (
@@ -1496,7 +1528,7 @@ export default function Account() {
                 Выйти
               </button>
             </div>
-          </div>
+          </div>}
 
           {catalogUnavailable && (
             <div className="mx-6 mb-5 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-4" role="status">
@@ -1517,7 +1549,7 @@ export default function Account() {
             </div>
           )}
 
-          {!catalogUnavailable && !sessionOk && (
+          {hasAccountProfile && !catalogUnavailable && !sessionOk && (
             <div className="mx-6 mb-5 flex flex-wrap gap-2">
               <button type="button" className="btn-secondary px-3 py-2 text-xs" disabled={busy} onClick={() => startRelogin(activeEmail)}>
                 Войти снова
@@ -1528,21 +1560,22 @@ export default function Account() {
           {otherAccounts.length > 0 && (
             <div className="px-6 py-4">
               <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-slate-600">
-                Другие аккаунты
+                {hasAccountProfile ? "Другие аккаунты" : "Сохранённые аккаунты"}
               </div>
               <div className="space-y-2">
                 {otherAccounts.map(account => (
                   <div
                     key={account.email}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-black/15 px-3.5 py-3"
+                    className="flex flex-wrap items-center gap-3 rounded-xl border border-subtle px-4 py-3"
                   >
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-slate-200">{account.email}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-600">
+                    <AppleAvatar email={account.email} />
+                    <div className="min-w-0 flex-[1_1_15rem] text-sm font-medium">
+                      <AppleName email={account.email} disabled={busy} />
+                      <div className="mt-0.5 text-xs font-normal text-muted">
                         {accountStateLabel(account.session_state)}
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="ml-auto flex flex-wrap items-center gap-1.5">
                       {(account.session_state === "saved" || account.session_state === "active") ? (
                         <>
                           <button

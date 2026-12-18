@@ -125,17 +125,18 @@ export function applyAppearance(settings: AppearanceSettings) {
 
   root.classList.toggle("dark", resolved === "dark");
   root.classList.toggle("light", resolved === "light");
-  root.classList.toggle("lite", settings.lite_design);
+  const lite = settings.lite_design === true;
+  root.classList.toggle("lite", lite);
   root.classList.toggle("static-logo", settings.logo_animation === false);
   root.classList.toggle("static-panels", settings.panel_animation === false);
-  root.classList.toggle("lite-static-loaders", settings.lite_design && settings.lite_static_loaders !== false);
-  root.classList.toggle("lite-reduce-motion", settings.lite_design && settings.lite_reduce_motion !== false);
-  root.classList.toggle("lite-simple-scrolling", settings.lite_design && settings.lite_simple_scrolling !== false);
-  root.classList.toggle("lite-disable-blur", settings.lite_design && settings.lite_disable_blur !== false);
-  root.classList.toggle("lite-disable-shadows", settings.lite_design && settings.lite_disable_shadows !== false);
+  root.classList.toggle("lite-static-loaders", lite && settings.lite_static_loaders !== false);
+  root.classList.toggle("lite-reduce-motion", lite && settings.lite_reduce_motion !== false);
+  root.classList.toggle("lite-simple-scrolling", lite && settings.lite_simple_scrolling !== false);
+  root.classList.toggle("lite-disable-blur", lite && settings.lite_disable_blur !== false);
+  root.classList.toggle("lite-disable-shadows", lite && settings.lite_disable_shadows !== false);
   // Плоские фоны перекрашивают поверхности в цвета основного дизайна; у
   // Windows 11 фоны и так сплошные (Mica отключает «Без размытия»).
-  root.classList.toggle("lite-flat-backgrounds", settings.lite_design && settings.lite_flat_backgrounds !== false && design === "default");
+  root.classList.toggle("lite-flat-backgrounds", lite && settings.lite_flat_backgrounds !== false && design === "default");
   root.dataset.design = design;
   root.style.colorScheme = resolved;
   updateThemeColor(resolved, design);

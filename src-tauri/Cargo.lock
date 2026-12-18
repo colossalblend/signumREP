@@ -5167,7 +5167,7 @@ dependencies = [
 
 [[package]]
 name = "signum"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -5207,6 +5207,8 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
  "x509-cert 0.2.5",
  "zeroize",

@@ -9,6 +9,7 @@ import SettingsTransfer from "../components/SettingsTransfer";
 import ToggleSwitch from "../components/ToggleSwitch";
 import { AccentChoice, DesignChoice } from "../components/Personalization";
 import { applyAppearance, resolveDesign } from "../lib/appearance";
+import { clearArtwork } from "../lib/catalogImages";
 import { command, errorMessage, setDetailedErrors } from "../lib/tauri";
 import { requestTourStart, savedTourStep, useTourDemo } from "../lib/tourStore";
 import { STEPS as TOUR_STEPS } from "../components/tour/steps";
@@ -24,6 +25,7 @@ function isWindowsClient(): boolean {
 
 const empty: AppSettings = {
   downloads_dir: "",
+  download_limit_kib: 0,
   exports_dir: "",
   theme: "dark",
   design: "default",
@@ -97,6 +99,7 @@ const liteOptimizations: Array<{ key: LiteOptimizationKey; label: string; hint: 
 function settingsSnapshot(s: AppSettings): string {
   return JSON.stringify({
     downloads_dir: s.downloads_dir,
+    download_limit_kib: s.download_limit_kib ?? 0,
     exports_dir: s.exports_dir,
     theme: s.theme,
     design: resolveDesign(s.design),
@@ -152,7 +155,7 @@ export default function Settings() {
   const [cache, setCache] = useState("—");
   const [ota, setOta] = useState<OtaUpdateInfo | null>(null);
   const [otaPercent, setOtaPercent] = useState(0);
-  const [appVersion, setAppVersion] = useState<AppVersionInfo>({ version: "1.2.3", build: "41", beta: false });
+  const [appVersion, setAppVersion] = useState<AppVersionInfo | null>(null);
   const [randomPassphrase, setRandomPassphrase] = useState("");
   const [cachedIpas, setCachedIpas] = useState<CachedIpa[]>([]);
   const [devMenuUnlocked, setDevMenuUnlocked] = useState(() => sessionStorage.getItem("signum-dev-menu") === "1");
@@ -393,10 +396,11 @@ export default function Settings() {
     setBusy(true);
     try {
       await command<void>("clear_cache");
+      const artworkCleared = await clearArtwork().then(() => true, () => false);
       const bytes = await command<number>("get_cache_size");
       setCache(formatBytes(bytes));
       setCachedIpas([]);
-      setMessage("Кэш очищен");
+      setMessage(artworkCleared ? "Кэш очищен" : "Загрузки очищены. Не удалось очистить кэш изображений.");
     } catch (e) {
       setMessage(errorMessage(e));
     } finally {
@@ -524,6 +528,29 @@ export default function Settings() {
             <button type="button" className="btn-secondary px-3" onClick={() => void pickExports()} title="Выбрать папку"><FolderOpen size={16} /></button>
           </div>
         </label>
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-subtle pt-5">
+          <div>
+            <label htmlFor="download-limit" className="text-sm font-semibold">Лимит скорости загрузки</label>
+            <p id="download-limit-hint" className="mt-1 text-xs text-muted">
+              {settings.download_limit_kib > 0
+                ? `${(settings.download_limit_kib / 1024).toLocaleString("ru-RU", { maximumFractionDigits: 3 })} МиБ/с · Для новых загрузок`
+                : "Без ограничений"}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-sm">
+            <input id="download-limit" inputMode="numeric" className="field max-w-36 text-right tabular-nums"
+              aria-describedby="download-unit download-limit-hint" placeholder="0" value={settings.download_limit_kib || ""}
+              onChange={e => {
+                const raw = e.target.value.trim();
+                if (/^\d*$/.test(raw) && Number(raw) <= 0xffffffff) {
+                  setSettings(s => ({ ...s, download_limit_kib: Number(raw) }));
+                }
+              }} />
+            <span id="download-unit" className="shrink-0">КиБ/с</span>
+            {settings.download_limit_kib > 0 && <button type="button" className="text-xs font-medium text-accent-text hover:underline"
+              onClick={() => setSettings(s => ({ ...s, download_limit_kib: 0 }))}>Снять</button>}
+          </div>
+        </div>
       </section>
 
       <section className="panel mt-5 p-6">
@@ -1072,7 +1099,7 @@ export default function Settings() {
             className="cursor-default text-[10px] text-slate-600"
             tabIndex={-1}
           >
-            Signum {appVersion.version} · build {appVersion.build}
+            Signum{appVersion && ` ${appVersion.version} · build ${appVersion.build}`}
           </button>
         </div>
       </section>

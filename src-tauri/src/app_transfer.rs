@@ -159,7 +159,7 @@ pub async fn enqueue_app_transfer(app: AppHandle, input: EnqueueTransferInput) -
         let attempt = async {
             if item.bundle_id.as_deref().is_some_and(|bundle| installed.contains_key(bundle)) { return Err("Уже установлено на выбранном iPhone.".into()); }
             let payload = if let Some(id) = item.catalog_id.clone() {
-                let offer = resolve_catalog_install(app.clone(), app.state::<AppState>(), ResolveCatalogInput { app_id: id, restore_only: false }).await?;
+                let offer = resolve_catalog_offer(app.clone(), app.state::<AppState>(), ResolveCatalogInput { app_id: id, restore_only: false }, device.product_version.clone()).await?;
                 if installed.contains_key(&offer.bundle_id) { return Err("Уже установлено на выбранном iPhone.".into()); }
                 if offer.source != "restore" { return Err("Нет подтверждённой версии в покупках Apple ID.".into()); }
                 if offer.device_compatible == Some(false) { return Err("Версия не подходит для iOS выбранного iPhone.".into()); }
@@ -185,7 +185,8 @@ pub async fn enqueue_app_transfer(app: AppHandle, input: EnqueueTransferInput) -
                 payload
             };
             if selected_device_udid(&app).as_deref() != Some(input.target_udid.as_str()) { return Err("Выбран другой iPhone. Проверьте перенос заново.".into()); }
-            enqueue_catalog_install(app.clone(), app.state::<AppState>(), payload).await
+            let target = install_ready::Target::new(&app, Some(device.udid.clone()));
+            enqueue_catalog_install_inner(app.clone(), app.state::<AppState>().inner(), payload, None, target).await
         }.await;
         match attempt { Ok(id) => result.job_ids.push(id), Err(reason) => result.skipped.push(CatalogInstallSkipped { app_id: identity, reason: format!("{}: {reason}", item.name) }) }
     }

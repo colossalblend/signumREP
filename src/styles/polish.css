@@ -44,6 +44,23 @@ html.light .catalog-card .text-emerald-300 { color: #056247; }
 html.light .catalog-card .text-amber-300 { color: #854600; }
 html.light .catalog-card .text-violet-300 { color: #6d28d9; }
 
+/* Dialogs inside a space-y stack must not inherit its sibling margins. */
+html dialog.fixed[open] { margin: auto !important; }
+
+html:not([data-design="win11"], .lite-disable-blur) .app-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 22% 20%, var(--icon-light, var(--card-accent, rgb(var(--brand-500)))), transparent 72%);
+  opacity: 0;
+}
+html:not([data-design="win11"], .lite-disable-blur) .app-card:is(:hover, :focus-within)::before { opacity: .16; }
+html:not([data-design="win11"], .lite-disable-blur) .app-card:is(:hover, :focus-within) {
+  border-color: color-mix(in srgb, var(--icon-light, var(--card-accent, rgb(var(--brand-400)))) 48%, var(--app-border));
+}
+
 /* Не трансформируем страницу и секции: внутри них могут быть fixed-диалоги. */
 @keyframes panel-fade {
   from { opacity: 0; }
@@ -52,12 +69,20 @@ html.light .catalog-card .text-violet-300 { color: #6d28d9; }
   from { opacity: 0; translate: 0 6px; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  html:not(.lite-reduce-motion) .app-card::before { transition: opacity 320ms ease; }
+  html:not(.lite-reduce-motion, .static-panels, [data-design="win11"]) .app-content > :not(.fixed) {
+    animation: panel-fade 200ms ease-out backwards;
+  }
+  html:not(.lite-reduce-motion, .static-panels) .filter-tabs > button {
+    transition: color 180ms, background-color 200ms, box-shadow 200ms, transform 180ms;
+  }
+  html:not(.lite-reduce-motion, .static-panels) .filter-tabs > button:active { transform: scale(.96); }
   html:not(.lite-reduce-motion, .static-panels) .app-content :is(section.panel, form.panel),
   html:not(.lite-reduce-motion, .static-panels) .app-content > :not(.fixed) > .page-header {
     animation: panel-fade 210ms ease-out backwards;
   }
   html:not(.lite-reduce-motion, .static-panels) :is(.panel-reveal, dialog[open]),
-  html:not(.lite-reduce-motion, .static-panels) .fixed.inset-0[class*="bg-black/"] > :is(.panel, .rounded-2xl, .rounded-3xl, [role="dialog"]) {
+  html:not(.lite-reduce-motion, .static-panels) .fixed.inset-0[class*="bg-black/"] > :is(.panel, .rounded-2xl, .rounded-3xl, [role="dialog"]):not(.offer-sheet) {
     animation: panel-open 220ms cubic-bezier(.2,.8,.2,1) backwards;
   }
   html:not(.lite-reduce-motion, .static-panels) details[open]:not(.catalog-sort-picker)::details-content {

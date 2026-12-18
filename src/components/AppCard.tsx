@@ -1,7 +1,9 @@
 import { ArrowUpRight, Check, QrCode, RotateCcw, Star, Store } from "lucide-react";
 import { memo, useState } from "react";
 import { resolveAppActivation } from "../lib/activation";
+import CachedImage from "./CachedImage";
 import { formatCatalogCardVersion } from "../lib/format";
+import { lightCard } from "../lib/cardMotion";
 import type { CatalogApp } from "../types";
 import "../styles/polish.css";
 
@@ -17,7 +19,7 @@ const badgeLabels: Record<string, string> = { store: "App Store", restore: "Из
 function AppCard(
   { app, onClick, dataTour, favorite, onToggleFavorite, selectable, selected }: {
     app: CatalogApp;
-    onClick: (app: CatalogApp) => void;
+    onClick: (app: CatalogApp, card: HTMLElement) => void;
     dataTour?: string;
     favorite?: boolean;
     onToggleFavorite?: (app: CatalogApp) => void;
@@ -36,14 +38,15 @@ function AppCard(
   const showIcon = !!iconUrl && brokenIcon !== iconUrl;
 
   return (
-    <div className={`panel app-card cv-card catalog-card group ${selected ? "ring-2 ring-brand-400" : ""}`}>
+    <div className={`panel app-card cv-card catalog-card group ${selected ? "ring-2 ring-brand-400" : ""}`}
+      onPointerEnter={lightCard} onFocus={lightCard} style={{ "--card-accent": accent } as React.CSSProperties}>
       <div className="card-light pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full opacity-20 blur-3xl transition-opacity duration-300 group-hover:opacity-35" style={{ background: accent }} />
       <div className="flex items-start justify-between gap-1">
         <div className="relative h-[86px] w-[86px] shrink-0">
           <div className="card-light absolute inset-2 translate-y-3 rounded-[24px] opacity-30 blur-xl" style={{ background: accent }} />
           <div className="card-light absolute inset-1 translate-x-2 translate-y-2 rounded-[22px] bg-black/35" />
           {showIcon ? (
-            <img
+            <CachedImage
               key={iconUrl}
               src={iconUrl}
               alt=""
@@ -79,7 +82,7 @@ function AppCard(
         data-tour={dataTour}
         aria-label={`${app.title}, ${version}, ${badgeLabels[badge]}${hasActivation ? ", Активация" : ""}`}
         aria-pressed={selectable ? !!selected : undefined}
-        onClick={() => onClick(app)}
+        onClick={event => onClick(app, event.currentTarget)}
       />
       {onToggleFavorite && (
         <button

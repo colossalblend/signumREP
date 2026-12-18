@@ -527,7 +527,7 @@ fn cdn_client() -> Result<&'static reqwest::Client, String> {
         reqwest::Client::builder()
             .use_native_tls()
             .user_agent(CONFIGURATOR_UA)
-            .timeout(Duration::from_secs(300))
+            .read_timeout(Duration::from_secs(300))
             .connect_timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::limited(12))
             .build()
@@ -2052,6 +2052,7 @@ pub async fn download_ipa(
     external_version_id: Option<&str>,
     already_owned: bool,
     dest: &Path,
+    flow: &crate::download_flow::Flow,
 ) -> Result<PathBuf, String> {
     let adam_id = adam_id.trim();
     if adam_id.is_empty() || !adam_id.chars().all(|c| c.is_ascii_digit()) {
@@ -2086,7 +2087,7 @@ pub async fn download_ipa(
         )
         .await?;
         persist_session(&session);
-        return save_song_ipa(&dict, dest).await;
+        return save_song_ipa(&dict, dest, flow).await;
     }
     if !fail.is_empty() && fail != "0" {
         if is_terms_text(&format!("{fail} {msg}")) {
@@ -2100,37 +2101,53 @@ pub async fn download_ipa(
             msg
         });
     }
-    save_song_ipa(&dict, dest).await
+    save_song_ipa(&dict, dest, flow).await
 }
 
 /// Сколько обрывов подряд без продвижения терпим при загрузке IPA.
 const IPA_RESUME_ATTEMPTS: u32 = 4;
 
-/// Скачать IPA из CDN Apple; при обрыве потока — докачка Range-запросом с
-/// уже записанного байта, а не загрузка заново. Если CDN не отдаёт 206
-/// (диапазоны не поддержаны), файл начинается с нуля.
-async fn stream_ipa_with_resume(
+/// Между запросами сохраняем префикс только с сильным ETag для If-Range.
+pub(crate) async fn stream_ipa_with_resume(
     client: &reqwest::Client,
     url: &str,
     dest: &Path,
+    flow: &crate::download_flow::Flow,
+    mut progress: impl FnMut(f64),
 ) -> Result<(), String> {
     use futures_util::StreamExt;
-    let mut file = tokio::fs::File::create(dest)
+    let dir = crate::catalog_download_temp_dir(&flow.id)?;
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+    let partial = dir.join("download.ipa.tmp");
+    let marker = dir.join("download.ipa.tmp.resume");
+    let mut resource = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
+    resource.set_query(None);
+    resource.set_fragment(None);
+    let identity = format!("http-etag:{:x}:", <sha2::Sha256 as sha2::Digest>::digest(resource.as_str().as_bytes()));
+    let mut validator = tokio::fs::read_to_string(&marker).await.ok()
+        .and_then(|s| s.strip_prefix(identity.as_str()).map(str::to_owned))
+        .filter(|s| s.starts_with('"') && s.ends_with('"') && !s.contains(['\n', '\r']));
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true).write(true).truncate(validator.is_none()).open(&partial)
         .await
         .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
-    let mut written: u64 = 0;
+    let mut written = file.seek(std::io::SeekFrom::End(0)).await.map_err(|e| e.to_string())?;
     let mut resumes = 0u32;
+    let mut last_update = None;
     loop {
+        flow.check()?;
         let mut request = client
             .get(url)
             .header("Accept", "*/*")
             .header("Accept-Encoding", "identity");
         if written > 0 {
             request = request.header("Range", format!("bytes={written}-"));
+            if let Some(tag) = &validator { request = request.header("If-Range", tag.as_str()); }
         }
-        let resp = crate::apple_http::get_with_retry(request)
-            .await
-            .map_err(|error| format!("Не удалось скачать IPA. {error}"))?;
+        let resp = tokio::select! {
+            e = flow.interrupt() => return Err(e),
+            r = crate::apple_http::get_with_retry(request) => r.map_err(|error| format!("Не удалось скачать IPA. {error}"))?,
+        };
         if written > 0 && resp.status().as_u16() != 206 {
             // Сервер прислал файл целиком — начинаем запись заново.
             crate::diag_log::note("ipa", "CDN не поддержал докачку, загрузка IPA с начала");
@@ -2142,29 +2159,64 @@ async fn stream_ipa_with_resume(
                 .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
             written = 0;
         }
+        let total = if resp.status().as_u16() == 206 {
+            if let (Some(expected), Some(actual)) = (&validator, resp.headers().get("etag")) {
+                if actual.as_bytes() != expected.as_bytes() { return Err("Файл IPA изменился при докачке.".into()); }
+            }
+            let range = resp.headers().get("content-range").and_then(|v| v.to_str().ok());
+            Some(crate::download_flow::range_total(range, written, resp.content_length())
+                .ok_or("Сервер прислал неверный диапазон IPA.")?)
+        } else {
+            validator = resp.headers().get("etag").and_then(|v| v.to_str().ok())
+                .filter(|s| s.starts_with('"') && s.ends_with('"')).map(str::to_owned);
+            let tag = validator.as_deref().unwrap_or_default();
+            tokio::fs::write(&marker, format!("{identity}{tag}")).await.map_err(|e| e.to_string())?;
+            resp.content_length()
+        };
+        crate::download_flow::record(&flow.id, written, total);
         let before = written;
+        let started = tokio::time::Instant::now();
         let mut stream = resp.bytes_stream();
-        let mut broken = false;
-        while let Some(chunk) = stream.next().await {
-            match chunk {
-                Ok(chunk) => {
-                    file.write_all(&chunk)
-                        .await
-                        .map_err(|e| format!("Не удалось записать IPA: {e}"))?;
-                    written += chunk.len() as u64;
-                }
-                Err(_) => {
-                    broken = true;
-                    break;
+        let transfer = async {
+            loop {
+                let chunk = tokio::select! {
+                    e = flow.interrupt() => return Err(e),
+                    chunk = stream.next() => match chunk {
+                        Some(Ok(c)) => c,
+                        Some(Err(_)) => return Ok(false),
+                        None => return Ok(true),
+                    },
+                };
+                let block = if flow.limit_bps == 0 { chunk.len().max(1) } else { (flow.limit_bps / 8).min(65536) as usize };
+                for part in chunk.chunks(block) {
+                    flow.check()?;
+                    let received = written - before + part.len() as u64;
+                    if let Some(delay) = crate::download_flow::delay(received, flow.limit_bps, started.elapsed()) {
+                        tokio::select! {
+                            e = flow.interrupt() => return Err(e),
+                            _ = tokio::time::sleep(delay) => (),
+                        }
+                    }
+                    file.write_all(part).await.map_err(|e| format!("Не удалось записать IPA: {e}"))?;
+                    written += part.len() as u64;
+                    crate::download_flow::record(&flow.id, written, total);
+                    let Some(n) = total.filter(|n| *n > 0) else { continue };
+                    let pct = (written as f64 * 100.0 / n as f64).min(99.0) as u8;
+                    if last_update == Some(pct) { continue; }
+                    last_update = Some(pct);
+                    let raw = f64::from(pct);
+                    progress(raw);
+                    if let Some(sink) = &flow.progress {
+                        sink.publish_download_progress(raw, &crate::format_download_progress_label(raw)).await;
+                    }
                 }
             }
-        }
-        if !broken {
+        }.await;
+        file.flush().await.map_err(|e| format!("Не удалось сохранить IPA: {e}"))?;
+        if transfer? && total.is_none_or(|n| n == written) {
             break;
         }
-        // Обрыв после продвижения — не провал: у клиента общий таймаут
-        // 300 с, и большой IPA на медленном канале упирается в него. Считаем
-        // только обрывы подряд без единого нового байта.
+        // Считаем только обрывы подряд без единого нового байта.
         if written > before {
             resumes = 0;
         }
@@ -2173,14 +2225,24 @@ async fn stream_ipa_with_resume(
             return Err("Скачивание IPA несколько раз оборвалось. Проверьте интернет или VPN и повторите установку.".into());
         }
         crate::diag_log::note("ipa", &format!("обрыв загрузки IPA на {written} байт, докачка {resumes}/{IPA_RESUME_ATTEMPTS}"));
-        tokio::time::sleep(Duration::from_millis(500 * u64::from(resumes))).await;
+        tokio::select! {
+            e = flow.interrupt() => return Err(e),
+            _ = tokio::time::sleep(Duration::from_millis(500 * u64::from(resumes))) => (),
+        }
     }
-    file.flush()
-        .await
-        .map_err(|e| format!("Не удалось сохранить IPA: {e}"))
+    drop(file);
+    if tokio::fs::rename(&partial, dest).await.is_err() {
+        let target = dest.to_owned();
+        let source = partial.clone();
+        tokio::task::spawn_blocking(move || crate::copy_file_if_exists(&source, &target)).await.map_err(|e| e.to_string())??;
+        tokio::fs::remove_file(partial).await.map_err(|e| e.to_string())?;
+    }
+    let _ = tokio::fs::remove_file(marker).await;
+    let _ = tokio::fs::remove_dir(dir).await;
+    Ok(())
 }
 
-async fn save_song_ipa(dict: &Dictionary, dest: &Path) -> Result<PathBuf, String> {
+async fn save_song_ipa(dict: &Dictionary, dest: &Path, flow: &crate::download_flow::Flow) -> Result<PathBuf, String> {
     let song = first_song(dict).ok_or_else(|| "App Store не вернул ссылку на приложение.".to_string())?;
     let url = dict_str(song, "URL").ok_or_else(|| "App Store не вернул ссылку на приложение.".to_string())?;
     let url = if url.starts_with("http://") {
@@ -2194,7 +2256,7 @@ async fn save_song_ipa(dict: &Dictionary, dest: &Path) -> Result<PathBuf, String
     let client = cdn_client()?;
     // Недокачанный файл не оставляем на диске: раньше обрыв посреди 2 ГБ
     // оставлял огрызок IPA в папке загрузок.
-    let result = stream_ipa_with_resume(client, &url, dest).await;
+    let result = stream_ipa_with_resume(client, &url, dest, flow, |_| {}).await;
     if let Err(error) = result {
         let _ = tokio::fs::remove_file(dest).await;
         return Err(error);

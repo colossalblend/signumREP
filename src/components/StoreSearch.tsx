@@ -1,14 +1,19 @@
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Download, History, LoaderCircle, RotateCcw, Search, ShoppingBag, Smartphone, Store, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Download, History, LoaderCircle, RotateCcw, Search, Smartphone, Store, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppCard from "./AppCard";
+import CachedImage from "./CachedImage";
+import { lightCard, useCardOpening } from "../lib/cardMotion";
 import StoreRegions from "./StoreRegions";
+import { catalogRequest } from "../lib/catalogRequest";
 import AccountPurchase from "./AccountPurchase";
 import { useDownloadAccount } from "./DownloadAccount";
 import { directExportInput, matchesStoreTarget, parseStoreTarget, type StoreTarget } from "../lib/storeSearch";
 import RollbackDialog from "./RollbackDialog";
 import { isTwoFactorError } from "../lib/auth";
 import { formatMinIos, formatVersionWithIos } from "../lib/format";
+import VersionComparison from "./VersionComparison";
+import { availableRelease } from "../lib/deviceInsights";
 import {
   command, developerApps, errorMessage, fetchAppStoreVersions, logUi,
   searchStoreApps, searchStoreDevelopers, resolveAppStoreVersionsIos, namedAppStoreVersions, prefetchAppLicense,
@@ -94,7 +99,7 @@ function ResultIcon({ url, name, large = false, small = false }: {
     );
   }
   return (
-    <img
+    <CachedImage
       src={url}
       alt=""
       className={`${size} shrink-0 object-cover`}
@@ -109,7 +114,7 @@ function ResultIcon({ url, name, large = false, small = false }: {
 
 function StoreHitCard({ hit, onClick, dataTour }: {
   hit: StoreSearchApp;
-  onClick: () => void;
+  onClick: (card: HTMLElement) => void;
   dataTour?: string;
 }) {
   const [broken, setBroken] = useState(false);
@@ -123,7 +128,8 @@ function StoreHitCard({ hit, onClick, dataTour }: {
     <button
       type="button"
       data-tour={dataTour}
-      onClick={onClick}
+      onPointerEnter={lightCard} onFocus={lightCard}
+      onClick={event => onClick(event.currentTarget)}
       className="panel app-card cv-card group"
     >
       <div className="card-light pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-brand-500 opacity-20 blur-3xl transition-opacity duration-300 group-hover:opacity-35" />
@@ -132,7 +138,7 @@ function StoreHitCard({ hit, onClick, dataTour }: {
           <div className="card-light absolute inset-2 translate-y-3 rounded-[24px] bg-brand-500 opacity-30 blur-xl" />
           <div className="card-light absolute inset-1 translate-x-2 translate-y-2 rounded-[22px] bg-black/35" />
           {hit.iconUrl.trim() && !broken ? (
-            <img
+            <CachedImage
               src={hit.iconUrl}
               alt=""
               draggable={false}
@@ -185,6 +191,7 @@ function formatAppStoreVersionLabel(version: string, externalVersionId: string):
 }
 
 type StoreSearchProps = {
+  deviceUdid?: string;
   /** Текст из общей строки поиска Каталога. Владеет им страница, а не этот блок. */
   query: string;
   /** Обучение показывает демо-результаты вместо запроса к Apple. */
@@ -193,7 +200,7 @@ type StoreSearchProps = {
   catalogApps: CatalogApp[];
   /** Карточки каталога, уже показанные выше по этому запросу, — их дубли из App Store скрываем. */
   shownCatalogIds: ReadonlySet<string>;
-  onOpenCatalogApp: (app: CatalogApp) => void;
+  onOpenCatalogApp: (app: CatalogApp, card: HTMLElement) => void;
   /** Избранное каталога: объединённая карточка ведёт себя так же, как выше. */
   favoriteIds?: readonly string[];
   onToggleFavorite?: (app: CatalogApp) => void;
@@ -209,6 +216,7 @@ type StoreSearchProps = {
  * вкладка «App Store» и введено от двух символов.
  */
 export default function StoreSearch({
+  deviceUdid,
   query, tourShowHits, catalogApps, shownCatalogIds, onOpenCatalogApp, favoriteIds, onToggleFavorite, onSearchingChange,
 }: StoreSearchProps) {
   const navigate = useNavigate();
@@ -217,6 +225,7 @@ export default function StoreSearch({
   const [storeError, setStoreError] = useState("");
 
   const [offer, setOffer] = useState<CatalogInstallOffer | null>(null);
+  const { capture, reveal } = useCardOpening();
   const [rollbackOpen, setRollbackOpen] = useState(false);
   useEffect(() => { setRollbackOpen(false); }, [offer]);
   const [appStoreVersions, setAppStoreVersions] = useState<AppStoreVersion[]>([]);
@@ -232,9 +241,6 @@ export default function StoreSearch({
   const [versionsVisibleCount, setVersionsVisibleCount] = useState(VERSIONS_PAGE);
   const [versionsSearch, setVersionsSearch] = useState("");
   const [busy, setBusy] = useState(false);
-  const [purchasing, setPurchasing] = useState(false);
-  const [purchaseNote, setPurchaseNote] = useState("");
-  const [purchaseOk, setPurchaseOk] = useState(false);
   // Ответ prefetch_app_license по открытому приложению: по нему «Купить на
   // Apple ID» знает, бесплатное ли оно, и спрашивает подтверждение у платных.
   const [licenseStatus, setLicenseStatus] = useState<LicensePrefetchStatus | null>(null);
@@ -242,10 +248,6 @@ export default function StoreSearch({
   const [regionPlan, setRegionPlan] = useState<StoreRegionPlan | null>(null);
   const [regionPlanBusy, setRegionPlanBusy] = useState(false);
 
-  // Итог покупки относится к одному окну приложения: закрыли окно — забыли.
-  useEffect(() => {
-    if (!offer) setPurchaseNote("");
-  }, [offer]);
 
   // Поиск по разработчику. Отдельный режим, а не примесь к обычному поиску:
   // искать студию и искать приложение — разные задачи, и смешанный список
@@ -270,7 +272,19 @@ export default function StoreSearch({
   const storeRequestRef = useRef(0);
   const devRequestRef = useRef(0);
   const devAppsRequestRef = useRef(0);
+  const devAppsController = useRef<AbortController | null>(null);
   const versionsRequestRef = useRef(0);
+  const versionsController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!offer) {
+      ++versionsRequestRef.current;
+      versionsController.current?.abort();
+    }
+  }, [offer]);
+  useEffect(() => () => {
+    ++versionsRequestRef.current;
+    versionsController.current?.abort();
+  }, []);
   const versionsOffsetRef = useRef(0);
   /** Сколько версий пришло в последнем списке; -1 — список ещё грузится. */
   const versionsCountRef = useRef(-1);
@@ -278,12 +292,10 @@ export default function StoreSearch({
   useEffect(() => {
     setDirectError("");
     setStoreError("");
-    if (target) {
-      ++devAppsRequestRef.current;
-      setOpenDev(null);
-      setDevAppsError("");
-      setStoreHits([]);
-    }
+    setOpenDev(null);
+    setDevAppsLoading(false);
+    setDevAppsError("");
+    if (target) setStoreHits([]);
     const text = target?.value ?? query.trim();
     if (text.length < 2) {
       storeRequestRef.current += 1;
@@ -293,9 +305,10 @@ export default function StoreSearch({
       return;
     }
     const request = ++storeRequestRef.current;
+    const controller = new AbortController();
     setStoreSearching(true);
     const timer = window.setTimeout(() => {
-      void searchStoreApps(text)
+      void searchStoreApps(text, controller.signal)
         .then(hits => {
           if (request !== storeRequestRef.current) return;
           setStoreHits(hits);
@@ -310,8 +323,17 @@ export default function StoreSearch({
           if (request === storeRequestRef.current) setStoreSearching(false);
         });
     }, 280);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      ++storeRequestRef.current;
+      controller.abort();
+    };
   }, [query, target]);
+
+  useEffect(() => () => {
+    ++devAppsRequestRef.current;
+    devAppsController.current?.abort();
+  }, [query]);
 
   useEffect(() => {
     if (!offer) setRegionPlan(null);
@@ -323,15 +345,15 @@ export default function StoreSearch({
   useEffect(() => {
     const appStoreId = offer?.app_store_id?.trim();
     if (!appStoreId || versionsLoading) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setRegionPlanBusy(true);
-    void command<StoreRegionPlan>("plan_store_region_for_app", {
-      input: { appStoreId, ownedVersions: appStoreVersions.length > 0 },
-    })
-      .then(plan => { if (!cancelled) setRegionPlan(plan); })
-      .catch(() => { if (!cancelled) setRegionPlan(null); })
-      .finally(() => { if (!cancelled) setRegionPlanBusy(false); });
-    return () => { cancelled = true; };
+    void catalogRequest<StoreRegionPlan>("plan_store_region_for_app", {
+      appStoreId, ownedVersions: appStoreVersions.length > 0,
+    }, controller.signal)
+      .then(plan => { if (!controller.signal.aborted) setRegionPlan(plan); })
+      .catch(() => { if (!controller.signal.aborted) setRegionPlan(null); })
+      .finally(() => { if (!controller.signal.aborted) setRegionPlanBusy(false); });
+    return () => controller.abort();
   }, [offer?.app_store_id, versionsLoading, appStoreVersions.length]);
 
   const filteredVersions = useMemo(
@@ -361,6 +383,8 @@ export default function StoreSearch({
 
   async function loadVersions(selected: CatalogInstallOffer, refresh = false) {
     const request = ++versionsRequestRef.current;
+    versionsController.current?.abort();
+    const { signal } = versionsController.current = new AbortController();
     if (!selected.app_store_id?.trim()) return;
     versionsCountRef.current = -1;
     setVersionsLoading(true);
@@ -377,13 +401,14 @@ export default function StoreSearch({
     setVersionsSearch("");
     // Сначала запрос списка версий, потом prefetch: оба ходят через ipatool,
     // и список не должен стоять в очереди за покупкой лицензии.
-    const pageRequest = fetchAppStoreVersions(selected.app_store_id, { refresh });
-    if (!refresh) prefetchLicense(selected, request);
+    const pageRequest = fetchAppStoreVersions(selected.app_store_id, {
+      refresh, signal, onStarted: refresh ? undefined : () => prefetchLicense(selected, request),
+    });
     try {
       const page = await pageRequest;
       if (request !== versionsRequestRef.current) return;
       setVersionsRegionBlocked(!!page.regionBlocked);
-      const versions = await namedAppStoreVersions(selected.app_store_id, page.versions || []);
+      const versions = await namedAppStoreVersions(selected.app_store_id, page.versions || [], signal);
       if (request !== versionsRequestRef.current) return;
       versionsOffsetRef.current = page.offset + (page.versions || []).length;
       setAppStoreVersions(versions);
@@ -416,7 +441,7 @@ export default function StoreSearch({
       setIosLoadingIds(previous => new Set([...previous].filter(id => !values[id])));
     };
     try {
-      apply(await resolveAppStoreVersionsIos(adamId, ids, apply));
+      apply(await resolveAppStoreVersionsIos(adamId, ids, apply, versionsController.current?.signal));
     } catch {
       // Compatibility is optional; a failed lookup must not block downloading.
     } finally {
@@ -432,10 +457,10 @@ export default function StoreSearch({
     setVersionsLoadingMore(true);
     try {
       const page = await fetchAppStoreVersions(selected.app_store_id, {
-        offset: versionsOffsetRef.current,
+        offset: versionsOffsetRef.current, signal: versionsController.current?.signal,
       });
       if (request !== versionsRequestRef.current) return;
-      const incoming = await namedAppStoreVersions(selected.app_store_id, page.versions || []);
+      const incoming = await namedAppStoreVersions(selected.app_store_id, page.versions || [], versionsController.current?.signal);
       if (request !== versionsRequestRef.current) return;
       versionsOffsetRef.current = page.offset + (page.versions || []).length;
       void loadVersionIos(selected.app_store_id, incoming, request);
@@ -456,7 +481,8 @@ export default function StoreSearch({
     }
   }
 
-  function openHit(hit: StoreSearchApp) {
+  function openHit(hit: StoreSearchApp, card?: HTMLElement) {
+    capture(card);
     ++versionsRequestRef.current;
     setActionError("");
     const gone = !!hit.removedFromStore;
@@ -477,7 +503,7 @@ export default function StoreSearch({
         : "Версия доступна в App Store и будет привязана к Apple ID перед установкой.",
       show_account_versions: false,
     };
-    setPurchaseNote("");
+    setLicenseStatus(null);
     setOffer(next);
     void loadVersions(next);
   }
@@ -515,39 +541,6 @@ export default function StoreSearch({
       setActionError(errorMessage(error));
     } finally {
       setBusy(false);
-    }
-  }
-
-  /** Закрепить приложение за Apple ID, ничего не скачивая.
-   *  iPhone для покупки не нужен, страну Apple ID команда не меняет,
-   *  поэтому и подтверждение смены региона здесь не спрашиваем. */
-  async function purchaseOnly(selected: CatalogInstallOffer) {
-    // Бесплатность подтверждают только ответы prefetch; «paid» — платное,
-    // остальное (страна, сбой) — цена не известна: тогда спрашиваем.
-    const knownFree = licenseStatus === "soft" || licenseStatus === "acquired" || licenseStatus === "cached";
-    if (!knownFree && !window.confirm(
-      licenseStatus === "paid"
-        ? `«${selected.title}» — платное приложение. Покупка спишет деньги с Apple ID. Продолжить?`
-        : `Не удалось проверить цену «${selected.title}». Если приложение платное, покупка спишет деньги с Apple ID. Продолжить?`,
-    )) return;
-    setPurchasing(true);
-    setPurchaseNote("");
-    setPurchaseOk(false);
-    try {
-      const message = await command<string>("purchase_app_only", {
-        appStoreId: selected.app_store_id ?? null,
-        bundleId: selected.bundle_id ?? null,
-        title: selected.title,
-      });
-      setPurchaseOk(true);
-      setPurchaseNote(message);
-      // Теперь приложение в покупках — перечитываем версии.
-      void loadVersions(selected, true);
-    } catch (e) {
-      setPurchaseOk(false);
-      setPurchaseNote(errorMessage(e));
-    } finally {
-      setPurchasing(false);
     }
   }
 
@@ -602,9 +595,10 @@ export default function StoreSearch({
       return;
     }
     const request = ++devRequestRef.current;
+    const controller = new AbortController();
     setDevSearching(true);
     const timer = window.setTimeout(() => {
-      void searchStoreDevelopers(text)
+      void searchStoreDevelopers(text, controller.signal)
         .then(hits => {
           if (request !== devRequestRef.current) return;
           setDevHits(hits);
@@ -619,7 +613,11 @@ export default function StoreSearch({
           if (request === devRequestRef.current) setDevSearching(false);
         });
     }, 320);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      ++devRequestRef.current;
+      controller.abort();
+    };
   }, [query, target]);
 
   function togglePicked(appStoreId: string) {
@@ -679,13 +677,15 @@ export default function StoreSearch({
     // Номер запроса: ответ по студии, которую уже закрыли или сменили на
     // другую, не должен подменить её список приложений.
     const request = ++devAppsRequestRef.current;
+    devAppsController.current?.abort();
+    devAppsController.current = new AbortController();
     setOpenDev(dev);
     setPicked(new Set());
     setDevApps([]);
     setDevAppsError("");
     setDevAppsLoading(true);
     try {
-      const apps = await developerApps(dev.artistId);
+      const apps = await developerApps(dev.artistId, devAppsController.current.signal);
       if (request === devAppsRequestRef.current) setDevApps(apps);
     } catch (e) {
       if (request === devAppsRequestRef.current) setDevAppsError(errorMessage(e));
@@ -799,7 +799,7 @@ export default function StoreSearch({
           <div className="panel flex items-center gap-4 p-4">
             <button
               type="button"
-              onClick={() => { ++devAppsRequestRef.current; setOpenDev(null); setDevAppsLoading(false); }}
+              onClick={() => { ++devAppsRequestRef.current; devAppsController.current?.abort(); setOpenDev(null); setDevAppsLoading(false); }}
               className="shrink-0 rounded-lg p-2 text-slate-400 transition hover:bg-white/[0.06] hover:text-white"
               aria-label="Назад к поиску"
             >
@@ -910,7 +910,7 @@ export default function StoreSearch({
                   <button
                     type="button"
                     className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                    onClick={() => openHit(hit)}
+                    onClick={event => openHit(hit, event.currentTarget)}
                   >
                     <ResultIcon url={hit.iconUrl} name={hit.name} />
                     <div className="min-w-0 flex-1">
@@ -947,7 +947,7 @@ export default function StoreSearch({
                   key={`store-${normalizeStoreId(hit.appStoreId) || hit.appStoreId}-${i}`}
                   hit={hit}
                   dataTour={tourShowHits && i === 0 ? "find-hit" : undefined}
-                  onClick={() => { if (!tourShowHits) openHit(hit); }}
+                  onClick={card => { if (!tourShowHits) openHit(hit, card); }}
                 />
               )
             ))}
@@ -1022,18 +1022,20 @@ export default function StoreSearch({
 
       {offer && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/70 p-6 backdrop-blur-md" onMouseDown={() => !busy && setOffer(null)}>
-          <div className="panel max-h-[calc(100vh-3rem)] w-full max-w-lg overflow-y-auto overscroll-contain p-6" onMouseDown={event => event.stopPropagation()}>
+          <div ref={reveal} role="dialog" aria-modal="true" aria-label={offer.app_title} className="panel offer-sheet max-h-[calc(100vh-3rem)] w-full max-w-lg overflow-y-auto overscroll-contain p-6" onMouseDown={event => event.stopPropagation()}>
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-4">
                 <ResultIcon url={offer.icon_url || ""} name={offer.title} large />
                 <div>
                   <h2 className="text-xl font-bold">{offer.app_title}</h2>
                   <p className="mt-1 text-xs text-slate-500">
-                    {formatVersionWithIos(chosenVersion?.version ?? offer.version, offer.min_ios)}
+                    {formatVersionWithIos(availableRelease(offer.version, chosenVersion) ?? undefined, offer.min_ios)}
                   </p>
+                  {!tourDemo && <VersionComparison udid={deviceUdid} offer={offer} chosen={chosenVersion} />}
                 </div>
               </div>
               <button
+                aria-label="Закрыть карточку"
                 className="rounded-lg p-2 text-slate-500 hover:bg-white/5 hover:text-white"
                 onClick={() => setOffer(null)}
                 disabled={busy}
@@ -1232,28 +1234,14 @@ export default function StoreSearch({
                 <Download size={15} />
                 Скачать файл
               </button>
-              {/* Уже купленное (source «restore») покупать незачем — кнопку прячем. */}
-              {offer.source === "app_store" && regionPlan?.action !== "owned" && (
-                <button className="btn-secondary w-full" disabled={busy || purchasing} onClick={() => void purchaseOnly(offer)}>
-                  {purchasing ? <LoaderCircle size={15} className="animate-spin" /> : <ShoppingBag size={15} />}
-                  Купить на Apple ID
-                </button>
-              )}
               {offer.source === "app_store" && offer.in_store && offer.app_store_id && (
-                <AccountPurchase disabled={busy || purchasing} onSuccess={() => void loadVersions(offer, true)}
+                <AccountPurchase disabled={busy} license={licenseStatus} owned={regionPlan?.action === "owned" || chosenVersion?.alreadyOwned}
+                  onSuccess={() => void loadVersions(offer, true)}
                   items={[{ appStoreId: offer.app_store_id, title: offer.title, bundleId: offer.bundle_id }]} />
               )}
               <button className="btn-secondary w-full" disabled={busy} onClick={() => setOffer(null)}>
                 Отмена
               </button>
-              {purchaseNote && (
-                <p
-                  role={purchaseOk ? "status" : "alert"}
-                  className={`px-1 text-xs leading-5 whitespace-pre-line ${purchaseOk ? "text-emerald-300" : "text-rose-300"}`}
-                >
-                  {purchaseNote}
-                </p>
-              )}
             </div>
           </div>
         </div>

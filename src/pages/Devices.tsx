@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { deviceModel, deviceDisplayName, deviceSubtitle } from "../lib/deviceNames";
 import AppDataBackups, { type BackupActions } from "../components/AppDataBackups";
 import DevicePreview from '../components/DevicePreview';
+import DeviceStorage from "../components/DeviceStorage";
 import AppTransfer from "../components/AppTransfer";
 import DeviceWifiPanel, { connectionLabel } from "../components/DeviceWifiPanel";
 import PageHeader from "../components/PageHeader";
@@ -65,12 +66,14 @@ export default function Devices() {
     setMessage("");
     try {
       const [list, settings] = await Promise.all([
-        command<DeviceInfo[]>("list_connected_devices"),
+        command<DeviceInfo[]>("list_connected_devices", { idleOnly: true }),
         command<{ selected_device_udid?: string }>("get_settings"),
       ]);
       if (request !== devicesRequest.current) return;
       const savedUdid = settings.selected_device_udid?.trim();
-      const selected = (savedUdid ? list.find(item => item.udid === savedUdid) : undefined) ?? list[0] ?? null;
+      // Несколько iPhone без явного выбора: нельзя привязать ожидающие установки
+      // к первому ответившему устройству только из-за открытия страницы.
+      const selected = list.find(item => item.udid === savedUdid) ?? (list.length === 1 ? list[0] : null);
       if (selected && selected.udid !== savedUdid) {
         await command("select_device", { input: { udid: selected.udid } });
       }
@@ -158,7 +161,10 @@ export default function Devices() {
     }
   }
 
-  useEffect(() => { void refreshDevices(); }, [refreshDevices]);
+  useEffect(() => {
+    void refreshDevices();
+    return () => { ++devicesRequest.current; ++appsRequest.current; };
+  }, [refreshDevices]);
 
   async function trust() {
     setChanging(true);
@@ -251,6 +257,7 @@ export default function Devices() {
                     <Metric icon={<HardDrive />} label="Система" value={device.product_version ? `iOS ${device.product_version}` : "—"} />
                     <DeviceBattery key={device.udid} device={device} />
                   </div>
+                  {udid && <DeviceStorage key={udid} udid={udid} connection={device.connection ?? "usb"} />}
                   <DeviceWifiPanel key={device.udid} device={device} locked={locked} onTrust={trust} onConnection={updateConnection} />
                 </div>
               </div>

@@ -377,7 +377,16 @@ export interface SigningStatus {
   message?: string | null;
 }
 
-export interface InstallJob {
+interface DownloadProgress {
+  downloaded_bytes: number | null;
+  total_bytes: number | null;
+  speed_bps: number | null;
+  eta_seconds: number | null;
+  can_pause: boolean;
+  paused: boolean;
+}
+
+export interface InstallJob extends Partial<DownloadProgress> {
   id: string;
   title: string;
   subtitle: string;
@@ -393,7 +402,7 @@ export interface InstallJob {
   retryable?: boolean;
 }
 
-export interface ProgressEvent {
+export interface ProgressEvent extends Partial<DownloadProgress> {
   job_id: string;
   phase: string;
   percent: number;
@@ -605,6 +614,7 @@ export interface WifiStatus {
 }
 
 export interface AppSettings {
+  download_limit_kib: number;
   /** Автозапуск в трей и поддержание кеша FairPlay горячим. */
   background_enabled: boolean;
   /** Прокси для обращений к Apple: и наших, и движка загрузки. */

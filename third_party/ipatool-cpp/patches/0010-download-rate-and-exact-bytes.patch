@@ -1,0 +1,64 @@
+diff --git a/http_client.cpp b/http_client.cpp
+--- a/http_client.cpp
++++ b/http_client.cpp
+@@ -432,4 +432,16 @@
++static curl_off_t download_limit() {
++    static const curl_off_t limit = []() -> curl_off_t {
++        const char* text = std::getenv("IPATOOL_DOWNLOAD_KIB");
++        if (!text || !*text || std::strspn(text, "0123456789") != std::strlen(text))
++            return 0;
++        const auto kib = std::strtoull(text, nullptr, 10);
++        if (kib > 0xffffffffULL) return 0;
++        return static_cast<curl_off_t>(kib * 1024ULL);
++    }();
++    return limit;
++}
++
+ void HttpClient::download(const std::string& url,
+               const std::string& destPath,
+               int64_t            rangeStart,
+               std::function<void(int64_t, int64_t)> progress) const
+@@ -504,6 +516,8 @@
+         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT,  15L);
+         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 512L);  // abort if < 512 B/s
+         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME,  30L);   // for more than 30 s
++        if (download_limit())
++            curl_easy_setopt(curl, CURLOPT_MAX_RECV_SPEED_LARGE, download_limit());
+         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,   file_write_cb);
+         curl_easy_setopt(curl, CURLOPT_WRITEDATA,       &ds);
+         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION,xferinfo_cb);
+@@ -697,3 +711,6 @@
++    // A libcurl speed limit is per handle; use one resumable stream for a capped job.
++    if (download_limit()) return decline("host bandwidth limit");
++
+     // A resumable partial already on disk: let single-connection download() resume
+     // it rather than restarting from scratch here.
+     if (fs::exists(ipt::fs_path(destPath), ec) &&
+@@ -1222,6 +1239,8 @@
+         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT,  15L);
+         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 512L);
+         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME,  30L);
++        if (download_limit())
++            curl_easy_setopt(curl, CURLOPT_MAX_RECV_SPEED_LARGE, download_limit());
+         curl_easy_setopt(curl, CURLOPT_RANGE,           rangeSpec.c_str());
+         curl_easy_setopt(curl, CURLOPT_HTTPHEADER,      hdrs);
+         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,   body_write_cb);
+diff --git a/main.cpp b/main.cpp
+--- a/main.cpp
++++ b/main.cpp
+@@ -1411,5 +1411,15 @@
++    const bool reportBytes = std::getenv("IPATOOL_DOWNLOAD_KIB") != nullptr;
++    auto nextReport = std::chrono::steady_clock::time_point::min();
+     ProgressCb progress = [&](int64_t received, int64_t total) {
+         if (!isTTY) {
++            if (reportBytes) {
++                const auto now = std::chrono::steady_clock::now();
++                if (now < nextReport && (total <= 0 || received < total)) return;
++                nextReport = now + std::chrono::milliseconds(200);
++                fprintf(stderr, "IPA_BYTES:%lld:%lld\n", static_cast<long long>(received),
++                        static_cast<long long>(total > 0 ? total : 0));
++                fflush(stderr);
++            }
+             // Machine-readable progress for GUI / piped output
+             if (total > 0) {
+                 int pct = (int)(received * 100 / total);

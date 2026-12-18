@@ -1,57 +1,54 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Cable, Check, LoaderCircle, QrCode, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
-import { resolveInstallMethod, setInstallMethodListener } from "../lib/installMethod";
+import { connectionLabel } from "./DeviceWifiPanel";
+import { useEffect, useRef, useState } from "react";
+import { resolveInstallMethod, setInstallMethodListener, type InstallSource } from "../lib/installMethod";
 import type { DeviceInfo } from "../types";
 
-function connectionLabel(connection?: string): string {
-  switch ((connection || "usb").toLowerCase()) {
-    case "wifi":
-      return "Wi-Fi";
-    case "both":
-      return "USB + Wi-Fi";
-    default:
-      return "USB";
-  }
-}
-
-/**
- * Диалог выбора способа установки на iPhone. Открывается перед постановкой
- * установки в очередь: сразу же ищет устройство по USB и Wi-Fi (как в Xcode)
- * и подсвечивает подходящий способ — телефон найден → USB/Wi-Fi, не найден →
- * Wi-Fi сервер. Способ всегда можно переключить вручную.
- */
 export default function InstallMethodDialog() {
-  const [open, setOpen] = useState(false);
+  const [source, setSource] = useState<InstallSource | null>(null);
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
+  const [selected, setSelected] = useState("");
+  const request = useRef(0);
 
   function detectDevices() {
     setDevices(null);
-    void invoke<DeviceInfo[]>("list_connected_devices")
-      .then(d => setDevices(d))
-      .catch(() => setDevices([]));
+    const id = ++request.current;
+    void Promise.all([
+      invoke<DeviceInfo[]>("list_connected_devices").catch(() => []),
+      invoke<{ selected_device_udid?: string }>("get_settings").then(s => s.selected_device_udid).catch(() => undefined),
+    ]).then(([list, preferred]) => {
+      if (request.current !== id) return;
+      setDevices(list);
+      setSelected(preferred ?? "");
+    });
   }
 
   useEffect(() => {
-    setInstallMethodListener(o => setOpen(o));
+    setInstallMethodListener(setSource);
     return () => setInstallMethodListener(null);
   }, []);
 
   useEffect(() => {
-    if (!open) {
+    if (!source) {
       setDevices(null);
       return;
     }
     detectDevices();
-  }, [open]);
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") resolveInstallMethod(null);
+    };
+    window.addEventListener("keydown", dismiss);
+    return () => { ++request.current; window.removeEventListener("keydown", dismiss); };
+  }, [source]);
 
-  if (!open) return null;
+  if (!source) return null;
 
   const detecting = devices === null;
-  const device = devices?.[0];
-  const found = (devices?.length ?? 0) > 0;
-  // Телефон найден → сразу предлагаем кабель/сеть, нет — Wi-Fi сервер.
-  const recommended: "usb" | "server" = found ? "usb" : "server";
+  const device = devices?.find(d => d.udid === selected) ?? (!selected && devices?.length === 1 ? devices[0] : null);
+  const found = !!device;
+  const canWait = source !== "signing";
+  const recommended = found || canWait ? "usb" : "server";
 
   function pick(method: "usb" | "server") {
     resolveInstallMethod(method);
@@ -59,23 +56,24 @@ export default function InstallMethodDialog() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#141d30] p-6 shadow-2xl">
-        <div className="text-base font-semibold text-slate-100">Установка на iPhone</div>
-        <div className="mt-1 text-xs leading-4 text-slate-400">
+      <div role="dialog" aria-modal="true" aria-label="Установка на iPhone" className="w-full max-w-md rounded-2xl border border-subtle bg-[var(--surface-dialog)] p-6 text-theme shadow-dialog">
+        <div className="text-base font-semibold">Установка на iPhone</div>
+        <div className="mt-1 text-xs leading-5 text-muted" role="status">
           {detecting
             ? "Ищем iPhone по USB и Wi-Fi…"
             : found
               ? "iPhone найден — выберите, как установить приложение."
-              : "iPhone не найден — доступен Wi-Fi сервер (QR-код)."}
+              : source === "catalog" ? "Скачать можно сейчас. Для установки подключите iPhone."
+              : canWait ? "Установка начнётся после подключения iPhone." : "Для подписи подключите iPhone."}
         </div>
 
         <div className="mt-4 grid gap-2">
           <button
             type="button"
             onClick={() => pick("usb")}
-            disabled={detecting || !found}
+            disabled={!canWait && !found}
             className={`w-full rounded-xl border p-4 text-left transition ${
-              detecting || !found
+              !canWait && !found
                 ? "cursor-not-allowed border-white/[0.06] bg-black/5 opacity-45"
                 : recommended === "usb"
                 ? "border-brand-400/40 bg-brand-500/10"
@@ -84,10 +82,10 @@ export default function InstallMethodDialog() {
           >
             <div className="flex items-center gap-2">
               <Cable size={16} className="text-brand-300" />
-              <span className="text-sm font-semibold text-slate-100">USB / Wi-Fi</span>
+              <span className="text-sm font-semibold text-theme">USB / Wi-Fi</span>
               {recommended === "usb" && !detecting && found && (
                 <span className="ml-auto flex items-center gap-1 rounded-full bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                  <Check size={11} /> {found ? "iPhone найден" : "Рекомендуется"}
+                  <Check size={11} /> iPhone найден
                 </span>
               )}
             </div>
@@ -100,7 +98,7 @@ export default function InstallMethodDialog() {
                   {device?.connection ? ` · ${connectionLabel(device.connection)}` : ""}
                 </>
               ) : (
-                "iPhone не найден — подключите по кабелю"
+                canWait ? selected ? "Дождаться выбранного iPhone" : "Установить после подключения" : "Подключите iPhone"
               )}
             </div>
           </button>
@@ -116,7 +114,7 @@ export default function InstallMethodDialog() {
           >
             <div className="flex items-center gap-2">
               <QrCode size={16} className="text-brand-300" />
-              <span className="text-sm font-semibold text-slate-100">Wi-Fi сервер</span>
+              <span className="text-sm font-semibold text-theme">Wi-Fi сервер</span>
               {recommended === "server" && !detecting && (
                 <span className="ml-auto flex items-center gap-1 rounded-full bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                   <Check size={11} /> Кабель не нужен
@@ -133,7 +131,7 @@ export default function InstallMethodDialog() {
           type="button"
           disabled={detecting}
           onClick={detectDevices}
-          className="mx-auto mt-3 flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-slate-400 transition hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+          className="mx-auto mt-3 flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-muted transition hover:text-theme disabled:cursor-not-allowed disabled:opacity-50"
         >
           <RefreshCw size={13} className={detecting ? "animate-spin" : ""} />
           {detecting ? "Ищем iPhone…" : "Повторить поиск"}

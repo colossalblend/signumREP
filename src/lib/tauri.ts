@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { catalogCommand, catalogRequest } from "./catalogRequest";
 import { pickInstallMethod } from "./installMethod";
 import type { StoreDeveloper, StoreSearchApp } from "../types";
 
@@ -454,8 +455,10 @@ const INSTALL_METHOD_COMMANDS = new Set([
 ]);
 
 export async function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
-  if (INSTALL_METHOD_COMMANDS.has(name)) {
-    const method = await pickInstallMethod();
+  const signOnly = name === "enqueue_sign_and_install" && (args?.input as { install?: boolean } | undefined)?.install === false;
+  if (INSTALL_METHOD_COMMANDS.has(name) && !signOnly) {
+    const method = await pickInstallMethod(name === "enqueue_sign_and_install" ? "signing"
+      : name === "enqueue_local_install" ? "local" : "catalog");
     if (!method) {
       throw new Error("Установка отменена");
     }
@@ -489,16 +492,16 @@ export interface AppStoreVersionsPageResult {
 
 export function fetchAppStoreVersions(
   adamId: string,
-  opts?: { offset?: number; refresh?: boolean },
+  opts?: { offset?: number; refresh?: boolean; signal?: AbortSignal; onStarted?: () => void },
 ): Promise<AppStoreVersionsPageResult> {
-  return command<AppStoreVersionsPageResult>("fetch_app_store_versions", {
+  return catalogCommand<AppStoreVersionsPageResult>("fetch_app_store_versions", {
     input: {
       adamId,
       offset: opts?.offset ?? 0,
       limit: 12,
       refresh: opts?.refresh ?? false,
     },
-  });
+  }, opts?.signal, opts?.onStarted);
 }
 
 export type LicensePrefetchStatus = "acquired" | "cached" | "paid" | "region" | "unknown" | "soft";
@@ -514,32 +517,35 @@ export function resolveAppStoreVersionsIos(
   adamId: string,
   externalVersionIds: string[],
   onReady: (values: Record<string, string>) => void,
+  signal?: AbortSignal,
 ): Promise<Record<string, string>> {
   const onUpdate = new Channel<Record<string, string>>();
-  onUpdate.onmessage = onReady;
-  return command("resolve_app_store_versions_ios", {
+  onUpdate.onmessage = values => { if (!signal?.aborted) onReady(values); };
+  return catalogCommand("resolve_app_store_versions_ios", {
     input: { adamId, externalVersionIds }, onUpdate,
-  });
+  }, signal);
 }
 
 export function resolveAppStoreVersionsLabels(
   adamId: string,
   externalVersionIds: string[],
   onReady: (values: Record<string, string>) => void,
+  signal?: AbortSignal,
 ): Promise<Record<string, string>> {
   const onUpdate = new Channel<Record<string, string>>();
-  onUpdate.onmessage = onReady;
-  return command("resolve_app_store_versions_labels", {
+  onUpdate.onmessage = values => { if (!signal?.aborted) onReady(values); };
+  return catalogCommand("resolve_app_store_versions_labels", {
     input: { adamId, externalVersionIds }, onUpdate,
-  });
+  }, signal);
 }
 
-export async function namedAppStoreVersions(adamId: string, versions: AppStoreVersionResult[]) {
+export async function namedAppStoreVersions(adamId: string, versions: AppStoreVersionResult[], signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const named = (version: AppStoreVersionResult) => !!version.version.trim()
     && version.version !== version.externalVersionId && !/^\d{8,}$/.test(version.version);
   const missing = versions.filter(version => !named(version)).map(version => version.externalVersionId);
   const labels = missing.length
-    ? await resolveAppStoreVersionsLabels(adamId, missing, () => {}) : {};
+    ? await resolveAppStoreVersionsLabels(adamId, missing, () => {}, signal) : {};
   return versions.map(version => labels[version.externalVersionId]
     ? { ...version, version: labels[version.externalVersionId] } : version).filter(named);
 }
@@ -551,49 +557,72 @@ export async function namedAppStoreVersions(adamId: string, versions: AppStoreVe
  */
 const STORE_CACHE_TTL_MS = 10 * 60 * 1000;
 const STORE_CACHE_MAX = 200;
-const storeCache = new Map<string, { at: number; value: Promise<unknown> }>();
+type StoreEntry = { at: number; value: Promise<unknown>; readers: number; controller: AbortController | null };
+const storeCache = new Map<string, StoreEntry>();
+
+function readStoreEntry<T>(key: string, entry: StoreEntry, signal?: AbortSignal): Promise<T> {
+  if (!entry.controller) return entry.value as Promise<T>;
+  entry.readers++;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      if (--entry.readers === 0 && entry.controller) {
+        if (storeCache.get(key) === entry) storeCache.delete(key);
+        entry.controller.abort();
+      }
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    (entry.value as Promise<T>).then(resolve, reject).finally(() => signal?.removeEventListener("abort", abort));
+  });
+}
 
 function cachedStoreCall<T>(
-  key: string, load: () => Promise<T>, cacheable: (value: T) => boolean = () => true,
+  key: string, load: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal,
+  cacheable: (value: T) => boolean = () => true,
 ): Promise<T> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   const now = Date.now();
   const hit = storeCache.get(key);
-  if (hit && now - hit.at < STORE_CACHE_TTL_MS) return hit.value as Promise<T>;
-  const value = load().then(result => {
-    if (!cacheable(result) || (Array.isArray(result) && result.length === 0)) storeCache.delete(key);
+  if (hit && now - hit.at < STORE_CACHE_TTL_MS) return readStoreEntry<T>(key, hit, signal);
+  const controller = new AbortController();
+  const value = load(controller.signal).then(result => {
+    entry.controller = null;
+    if (storeCache.get(key) === entry && (!cacheable(result) || (Array.isArray(result) && result.length === 0))) storeCache.delete(key);
     return result;
   }, error => {
-    storeCache.delete(key);
+    entry.controller = null;
+    if (storeCache.get(key) === entry) storeCache.delete(key);
     throw error;
   });
-  storeCache.set(key, { at: now, value });
+  const entry: StoreEntry = { at: now, value, readers: 0, controller };
+  storeCache.set(key, entry);
   if (storeCache.size > STORE_CACHE_MAX) {
     const oldest = storeCache.keys().next().value;
     if (oldest !== undefined) storeCache.delete(oldest);
   }
-  return value;
+  return readStoreEntry<T>(key, entry, signal);
 }
 
 const storeQueryKey = (query: string) => query.trim().toLowerCase().replace(/\s+/g, " ");
 
-export function searchStoreApps(query: string): Promise<StoreSearchApp[]> {
+export function searchStoreApps(query: string, signal?: AbortSignal): Promise<StoreSearchApp[]> {
   // Числовой App Store ID проверяется по текущему аккаунту — такой ответ не кэшируем.
-  const load = () => command<StoreSearchApp[]>("search_store_apps", { input: { query } });
-  if (/^\s*\d+\s*$/.test(query)) return load();
-  return cachedStoreCall(`apps:${storeQueryKey(query)}`, load,
+  const load = (shared?: AbortSignal) => catalogCommand<StoreSearchApp[]>("search_store_apps", { input: { query } }, shared);
+  if (/^\s*\d+\s*$/.test(query)) return load(signal);
+  return cachedStoreCall(`apps:${storeQueryKey(query)}`, load, signal,
     apps => !apps.some(app => app.foundOnAccount));
 }
 
 /** Разработчики, чьё имя похоже на запрос. */
-export function searchStoreDevelopers(query: string): Promise<StoreDeveloper[]> {
+export function searchStoreDevelopers(query: string, signal?: AbortSignal): Promise<StoreDeveloper[]> {
   return cachedStoreCall(`devs:${storeQueryKey(query)}`,
-    () => command<StoreDeveloper[]>("search_store_developers", { input: { query } }));
+    shared => catalogRequest<StoreDeveloper[]>("search_store_developers", { query }, shared), signal);
 }
 
 /** Все приложения одного разработчика. */
-export function developerApps(artistId: string): Promise<StoreSearchApp[]> {
+export function developerApps(artistId: string, signal?: AbortSignal): Promise<StoreSearchApp[]> {
   return cachedStoreCall(`artist:${artistId}`,
-    () => command<StoreSearchApp[]>("developer_apps", { input: { artistId } }));
+    shared => catalogRequest<StoreSearchApp[]>("developer_apps", { artistId }, shared), signal);
 }
 
 export function errorMessage(error: unknown): string {

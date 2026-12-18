@@ -1199,47 +1199,20 @@ fn parse_install_plist(bytes: &[u8], plist_url: &str) -> Result<BankManifestIpa,
 pub async fn download_ipa_file(
     url: &str,
     dest: &std::path::Path,
+    flow: &crate::download_flow::Flow,
     mut progress: impl FnMut(f64),
 ) -> Result<(), String> {
-    use futures_util::StreamExt;
-    use std::io::Write;
-
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(900))
+        .read_timeout(Duration::from_secs(900))
         .connect_timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::limited(12))
         .user_agent(UA_SOVCOM)
         .build()
         .map_err(|e| format!("HTTP: {e}"))?;
-    let resp = client
-        .get(url)
-        .header("Accept", "*/*")
-        .send()
-        .await
-        .map_err(|e| format!("Скачивание IPA: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Скачивание IPA: HTTP {}", resp.status().as_u16()));
-    }
-    let total = resp.content_length().unwrap_or(0);
-    let mut stream = resp.bytes_stream();
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let mut file = std::fs::File::create(dest).map_err(|e| format!("Создание IPA: {e}"))?;
-    let mut done: u64 = 0;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("Сеть при скачивании IPA: {e}"))?;
-        file.write_all(&chunk)
-            .map_err(|e| format!("Запись IPA: {e}"))?;
-        done += chunk.len() as u64;
-        if total > 0 {
-            progress(((done as f64 / total as f64) * 100.0).min(99.0));
-        } else {
-                                                      
-            progress(((done as f64 / (50.0 * 1024.0 * 1024.0)) * 100.0).min(95.0));
-        }
-    }
-    file.flush().ok();
+    crate::apple_store::stream_ipa_with_resume(&client, url, dest, flow, &mut progress).await?;
     let meta = std::fs::metadata(dest).map_err(|e| e.to_string())?;
     if meta.len() < 1024 {
         let _ = std::fs::remove_file(dest);

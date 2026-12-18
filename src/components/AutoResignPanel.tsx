@@ -101,11 +101,18 @@ export default function AutoResignPanel({ busy = false }: { busy?: boolean }) {
   }, []);
 
   useEffect(() => {
-    void load();
-    const tick = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    const poll = window.setInterval(() => void load(), 60_000);
-    const unlisten = listen("auto-resign-changed", () => void load());
+    const refreshVisible = () => {
+      if (document.hidden) return;
+      setNowMs(Date.now());
+      void load();
+    };
+    refreshVisible();
+    const tick = window.setInterval(() => { if (!document.hidden) setNowMs(Date.now()); }, 30_000);
+    const poll = window.setInterval(refreshVisible, 60_000);
+    const unlisten = listen("auto-resign-changed", refreshVisible);
+    document.addEventListener("visibilitychange", refreshVisible);
     return () => {
+      document.removeEventListener("visibilitychange", refreshVisible);
       window.clearInterval(tick);
       window.clearInterval(poll);
       void unlisten.then(off => off());

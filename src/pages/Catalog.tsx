@@ -1,15 +1,21 @@
-import { AlertTriangle, Check, ChevronDown, Download, FolderOpen, GraduationCap, History, ListChecks, LoaderCircle, QrCode, RefreshCw, RotateCcw, Search, ShoppingBag, Smartphone, Star, Store, Wand2, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Download, FolderOpen, GraduationCap, History, ListChecks, LoaderCircle, QrCode, RefreshCw, RotateCcw, Search, Smartphone, Star, Store, Wand2, X } from "lucide-react";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import ActivationModal from "../components/ActivationModal";
 import AppCard from "../components/AppCard";
+import { useCardOpening, useTabTransition } from "../lib/cardMotion";
 import BankAltInstallModal from "../components/BankAltInstallModal";
 import LoadingSteps from "../components/LoadingSteps";
 import PageHeader from "../components/PageHeader";
 import RollbackDialog from "../components/RollbackDialog";
 import StatusMessage from "../components/StatusMessage";
 import StoreSearch from "../components/StoreSearch";
+import VersionComparison from "../components/VersionComparison";
+import { availableRelease } from "../lib/deviceInsights";
 import StoreRegions from "../components/StoreRegions";
+import { catalogCommand, catalogRequest } from "../lib/catalogRequest";
+import CachedImage from "../components/CachedImage";
+import { refreshFeed } from "../lib/catalogFeed";
 import AccountPurchase from "../components/AccountPurchase";
 import { useDownloadAccount } from "../components/DownloadAccount";
 import { matchesStoreTarget, parseStoreTarget } from "../lib/storeSearch";
@@ -107,24 +113,6 @@ const RESTORE_REFRESH_STEPS = [
   "Ждём Apple — иногда это пара минут…",
 ];
 
-async function catalogRequest<T>(name: string, input: object, signal: AbortSignal) {
-  const requestId = await command<string>("begin_catalog_request");
-  const cancel = () => {
-    void command("cancel_catalog_request", { requestId })
-      .catch(error => logUi("не удалось отменить запрос каталога", errorMessage(error)));
-  };
-  if (signal.aborted) {
-    cancel();
-    signal.throwIfAborted();
-  }
-  signal.addEventListener("abort", cancel, { once: true });
-  try {
-    return await command<T>(name, { requestId, input });
-  } finally {
-    signal.removeEventListener("abort", cancel);
-  }
-}
-
 export default function Catalog() {
   const [accountRevision, setAccountRevision] = useState(0);
   useEffect(() => {
@@ -144,6 +132,7 @@ function AccountCatalog() {
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [catalogSort, setCatalogSort] = useState<"default" | "name" | "ios">("default");
   const [compatibilityFilter, setCompatibilityFilter] = useState<"all" | "compatible" | "incompatible">("all");
+  const resultsRef = useTabTransition(`${groupFilter}:${compatibilityFilter}:${catalogSort}`);
   const [searchParams] = useSearchParams();
   // Источник выбирается автоматически: каталог фильтруется локально, а
   // AppMagic/iTunes получают тот же запрос ниже отдельной полкой результатов.
@@ -159,13 +148,15 @@ function AccountCatalog() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [offer, setOffer] = useState<CatalogInstallOffer | null>(null);
+  const { capture, reveal } = useCardOpening();
   const [rollbackOpen, setRollbackOpen] = useState(false);
   useEffect(() => { setRollbackOpen(false); }, [offer]);
   const [testFlightApp, setTestFlightApp] = useState<CatalogApp | null>(null);
   const [resolveError, setResolveError] = useState("");
   const [detailLoading, setDetailLoading] = useState(false);
   const [loadingSteps, setLoadingSteps] = useState<string[]>(OPEN_STEPS);
-  const [deviceIos, setDeviceIos] = useState<string | null>(null);
+  const [catalogDevice, setCatalogDevice] = useState<{ udid: string; product_version?: string } | null>(null);
+  const deviceIos = catalogDevice?.product_version ?? null;
   const [appRestoreScan, setAppRestoreScan] = useState<AccountRestoreScan | null>(null);
   const [appRestoreOpen, setAppRestoreOpen] = useState(false);
   const [appStoreVersions, setAppStoreVersions] = useState<AppStoreVersion[]>([]);
@@ -193,6 +184,17 @@ function AccountCatalog() {
                                                                       
   const offerRequestRef = useRef<AbortController | null>(null);
   const versionsRequestRef = useRef(0);
+  const versionsController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!offer) {
+      ++versionsRequestRef.current;
+      versionsController.current?.abort();
+    }
+  }, [offer]);
+  useEffect(() => () => {
+    ++versionsRequestRef.current;
+    versionsController.current?.abort();
+  }, []);
   // Число версий в последнем ответе (-1 — ещё грузится): по нему prefetch
   // решает, надо ли перечитать список после получения лицензии.
   const versionsCountRef = useRef(-1);
@@ -200,13 +202,6 @@ function AccountCatalog() {
   // «Обновить» и повторные открытия не запускали второй purchase.
   const prefetchedAdamRef = useRef<string | null>(null);
   const [licenseStatus, setLicenseStatus] = useState<LicensePrefetchStatus | null>(null);
-  const [purchasing, setPurchasing] = useState(false);
-  const [purchaseNote, setPurchaseNote] = useState("");
-  const [purchaseOk, setPurchaseOk] = useState(false);
-  // Итог покупки относится к одному окну приложения: закрыли окно — забыли.
-  useEffect(() => {
-    if (!offer) setPurchaseNote("");
-  }, [offer]);
   const versionsOffsetRef = useRef(0);
   const [activation, setActivation] = useState<{ appTitle: string; data: AppActivation } | null>(null);
   const [exportQueued, setExportQueued] = useState(() => sessionStorage.getItem("signum-export-queued") === "1");
@@ -311,17 +306,34 @@ function AccountCatalog() {
     setAppStoreVersions(current => (current === tourVersions ? [] : current));
   }, [tourDemo]);
 
-  const loadDeviceIos = useCallback(async () => {
+  const loadDeviceIos = useCallback(async (signal: AbortSignal) => {
     try {
-      const device = await command<{ product_version?: string }>("get_device_info");
-      setDeviceIos(device.product_version ?? null);
+      const device = await catalogCommand<typeof catalogDevice>("catalog_device", {}, signal);
+      if (!signal.aborted) setCatalogDevice(device);
     } catch {
-      setDeviceIos(null);
+      if (!signal.aborted) setCatalogDevice(null);
     }
   }, []);
 
+  const feedRequest = useRef<AbortController | null>(null);
+  const hasFeed = useRef(false);
   const load = useCallback(async () => {
-    setLoading(true); setError("");
+    feedRequest.current?.abort();
+    const request = new AbortController();
+    feedRequest.current = request;
+    const { signal } = request;
+    setLoading(!hasFeed.current);
+    setError("");
+    function show(feed: CatalogFeed, initial: boolean) {
+      if (signal.aborted) return;
+      setApps(feed.apps);
+      setGroups(feed.groups);
+      setBanners(feed.banners);
+      setOfflineSince(!initial && feed.from_cache ? (feed.cached_at ?? 0) : null);
+      setLoading(false);
+      hasFeed.current = true;
+      startupReady("catalog");
+    }
     try {
                                                                         
       if (offerRequestRef.current) closeDetail();
@@ -330,21 +342,24 @@ function AccountCatalog() {
       // оно открывается раньше, чем отработает первая загрузка каталога.
       setOffer(current => (current?.app_id === TOUR_APP_ID ? current : null));
       setAppRestoreOpen(false);
-      const feed = await command<CatalogFeed>("fetch_catalog_feed");
-      setApps(feed.apps ?? []);
-      setGroups(feed.groups ?? []);
-      setBanners(feed.banners ?? []);
-      setOfflineSince(feed.from_cache ? (feed.cached_at ?? 0) : null);
-      // Not awaited: probing the iPhone runs ideviceinfo up to three times
-      // (saved UDID, USB, Wi-Fi) and held the catalogue spinner for seconds.
-      // Only the subtitle and the iOS-compatibility hints read it, and both
-      // render fine until it lands.
-      void loadDeviceIos();
+      void loadDeviceIos(signal);
+      await refreshFeed(signal,
+        hasFeed.current ? null : () => command<CatalogFeed | null>("cached_catalog_feed"),
+        () => catalogCommand<CatalogFeed>("fetch_catalog_feed", {}, signal), show);
     }
-    catch (e) { setError(errorMessage(e)); }
-    finally { setLoading(false); startupReady("catalog"); }
+    catch (e) {
+      if (signal.aborted) return;
+      hasFeed.current = false;
+      setOfflineSince(null);
+      setError(errorMessage(e));
+      setLoading(false);
+      startupReady("catalog");
+    }
   }, [loadDeviceIos, closeDetail]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => feedRequest.current?.abort();
+  }, [load]);
 
   const offerActivation = useMemo(() => {
     if (!offer) return null;
@@ -431,9 +446,9 @@ function AccountCatalog() {
   const latestRef = useRef({ selectMode, openInstallOffer, toggleFavorite });
   latestRef.current = { selectMode, openInstallOffer, toggleFavorite };
 
-  const onCardClick = useCallback((app: CatalogApp) => {
+  const onCardClick = useCallback((app: CatalogApp, card: HTMLElement) => {
     if (!latestRef.current.selectMode) {
-      void latestRef.current.openInstallOffer(app);
+      void latestRef.current.openInstallOffer(app, card);
       return;
     }
     setSelectedIds(prev => {
@@ -445,8 +460,8 @@ function AccountCatalog() {
 
   // В разделе App Store карточка каталога всегда открывает установку: режим
   // выбора относится к сетке каталога выше.
-  const onStoreCatalogCardClick = useCallback((app: CatalogApp) => {
-    void latestRef.current.openInstallOffer(app);
+  const onStoreCatalogCardClick = useCallback((app: CatalogApp, card: HTMLElement) => {
+    void latestRef.current.openInstallOffer(app, card);
   }, []);
 
   const onCardFavorite = useCallback((app: CatalogApp) => {
@@ -475,8 +490,9 @@ function AccountCatalog() {
     }
   }
 
-  async function openInstallOffer(app: CatalogApp) {
+  async function openInstallOffer(app: CatalogApp, card?: HTMLElement) {
     if (offerRequestRef.current) return;
+    capture(card);
     logUi("открыл приложение", `${app.title} · ${app.id}`);
     // Nothing to resolve, download or sign for a TestFlight title: the invite
     // is the whole delivery. Branch before the offer machinery runs.
@@ -508,7 +524,7 @@ function AccountCatalog() {
         appId: app.id, restoreOnly: false,
       }, request.signal);
       if (request !== offerRequestRef.current) return;
-      setOffer(nextOffer);
+      setOffer(nextOffer.icon_url || !app.icon_url ? nextOffer : { ...nextOffer, icon_url: app.icon_url });
                                                                       
       void loadAppStoreVersions(nextOffer);
     } catch (e) {
@@ -589,11 +605,12 @@ function AccountCatalog() {
   async function loadAppStoreVersions(selected: CatalogInstallOffer, refresh = false) {
     logUi("запросил версии", `${selected.title} · ${selected.app_store_id ?? "без id"}`);
     const request = ++versionsRequestRef.current;
+    versionsController.current?.abort();
+    const { signal } = versionsController.current = new AbortController();
     if (!selected.app_store_id?.trim()) return;
     versionsCountRef.current = -1;
     if (!refresh && prefetchedAdamRef.current !== selected.app_store_id.trim()) {
       setLicenseStatus(null);
-      setPurchaseNote("");
     }
     setVersionsLoading(true);
     setVersionsLoadingMore(false);
@@ -608,12 +625,13 @@ function AccountCatalog() {
     setVersionsSearch("");
     // Сначала отправляем запрос списка версий, потом prefetch: оба ходят
     // через ipatool, и список не должен ждать за покупкой лицензии.
-    const pageRequest = fetchAppStoreVersions(selected.app_store_id, { refresh });
-    if (!refresh) prefetchLicense(selected);
+    const pageRequest = fetchAppStoreVersions(selected.app_store_id, {
+      refresh, signal, onStarted: refresh ? undefined : () => prefetchLicense(selected),
+    });
     try {
       const page = await pageRequest;
       if (request !== versionsRequestRef.current) return;
-      const versions = await namedAppStoreVersions(selected.app_store_id, page.versions || []);
+      const versions = await namedAppStoreVersions(selected.app_store_id, page.versions || [], signal);
       if (request !== versionsRequestRef.current) return;
       versionsOffsetRef.current = page.offset + (page.versions || []).length;
       setAppStoreVersions(versions);
@@ -642,7 +660,7 @@ function AccountCatalog() {
       setIosLoadingIds(previous => new Set([...previous].filter(id => !values[id])));
     };
     try {
-      apply(await resolveAppStoreVersionsIos(adamId, ids, apply));
+      apply(await resolveAppStoreVersionsIos(adamId, ids, apply, versionsController.current?.signal));
     } catch {
       // Compatibility is optional; a failed lookup must not block downloading.
     } finally {
@@ -659,10 +677,10 @@ function AccountCatalog() {
     setVersionsError("");
     try {
       const page = await fetchAppStoreVersions(selected.app_store_id, {
-        offset: versionsOffsetRef.current,
+        offset: versionsOffsetRef.current, signal: versionsController.current?.signal,
       });
       if (request !== versionsRequestRef.current) return;
-      const incoming = await namedAppStoreVersions(selected.app_store_id, page.versions || []);
+      const incoming = await namedAppStoreVersions(selected.app_store_id, page.versions || [], versionsController.current?.signal);
       if (request !== versionsRequestRef.current) return;
       versionsOffsetRef.current = page.offset + (page.versions || []).length;
       void loadVersionIos(selected.app_store_id, incoming, request);
@@ -795,43 +813,6 @@ function AccountCatalog() {
     navigate("/installs");
   }
 
-  /** Купить приложение на активном Apple ID, ничего не скачивая и не
-   *  трогая iPhone. После покупки перечитываем версии — становятся доступны
-   *  «Установить» и «Скачать файл». */
-  async function purchaseOnly(selected: CatalogInstallOffer) {
-    if (purchasing) return;
-    const adamId = selected.app_store_id?.trim();
-    if (!adamId) return;
-    // Бесплатность подтверждена только ответами prefetch: «paid» — точно
-    // платное, остальное (страна, сбой) — цена не известна. В обоих случаях
-    // спрашиваем, как и массовая покупка в поиске App Store.
-    const knownFree = licenseStatus === "soft" || licenseStatus === "acquired" || licenseStatus === "cached";
-    if (!knownFree && !window.confirm(
-      licenseStatus === "paid"
-        ? `«${selected.title}» — платное приложение. Покупка спишет деньги с Apple ID. Продолжить?`
-        : `Не удалось проверить цену «${selected.title}». Если приложение платное, покупка спишет деньги с Apple ID. Продолжить?`,
-    )) return;
-    logUi("нажал «Купить на Apple ID»", `${selected.title} · ${adamId}`);
-    setPurchasing(true);
-    setPurchaseNote("");
-    setPurchaseOk(false);
-    try {
-      const message = await command<string>("purchase_app_only", {
-        appStoreId: adamId,
-        bundleId: selected.bundle_id || null,
-        title: selected.title,
-      });
-      setPurchaseOk(true);
-      setPurchaseNote(message);
-      void loadAppStoreVersions(selected, true);
-    } catch (e) {
-      setPurchaseOk(false);
-      setPurchaseNote(errorMessage(e));
-    } finally {
-      setPurchasing(false);
-    }
-  }
-
   async function queueOpenExportsFolder() {
     try {
       await command<string>("enqueue_open_exports_folder");
@@ -853,10 +834,6 @@ function AccountCatalog() {
     && offer.source === "app_store"
     && offer.in_store
     && !!offer.app_store_id?.trim();
-  const canPurchaseOffer = canPurchaseOnAccounts
-    && !versionsLoading
-    && !versionsError
-    && appStoreVersions.length === 0;
 
   const catalogSubtitle = deviceIos
     ? `Банки и важные приложения · iPhone iOS ${deviceIos}`
@@ -1118,9 +1095,10 @@ function AccountCatalog() {
         </div>
         <>
         {groups.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="filter-tabs mt-3 flex flex-wrap gap-2">
             <button
               type="button"
+              aria-pressed={groupFilter === "all"}
               onClick={() => setGroupFilter("all")}
               className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                 groupFilter === "all"
@@ -1134,6 +1112,7 @@ function AccountCatalog() {
               <button
                 key={group.id}
                 type="button"
+                aria-pressed={groupFilter === group.id}
                 onClick={() => setGroupFilter(group.id)}
                 className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                   groupFilter === group.id
@@ -1146,7 +1125,7 @@ function AccountCatalog() {
             ))}
           </div>
         )}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div className="filter-tabs mt-3 flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold text-slate-600">Сортировка</span>
           <details className="catalog-sort-picker">
             <summary aria-label={`Сортировка: ${{ default: "По каталогу", name: "По названию", ios: "По минимальной iOS" }[catalogSort]}`}>
@@ -1182,7 +1161,7 @@ function AccountCatalog() {
         </>
       </div>
 
-      <div className="mt-8">
+      <div ref={resultsRef} className="mt-8">
         {loading && !tourDemo ? <StatusMessage loading>Загрузка каталога…</StatusMessage> : error && !tourDemo ? <StatusMessage error={error} /> : apps.length === 0 && !tourDemo ? <StatusMessage error="Каталог пока пуст" /> :
           visibleApps.length === 0 && parseStoreTarget(effectiveSearchQuery) ? null : visibleApps.length === 0 ? (
             <div className="panel px-6 py-10 text-center">
@@ -1198,7 +1177,7 @@ function AccountCatalog() {
               {searchBankAlt && (
                 <div className="mx-auto mt-6 max-w-sm rounded-2xl border border-brand-400/25 bg-brand-500/10 p-4 text-left">
                   <div className="flex items-center gap-2.5 text-sm font-semibold text-brand-100">
-                    <img
+                    <CachedImage
                       src={bankIconUrl(searchBankAlt)}
                       alt={bankDisplayName(searchBankAlt)}
                       className="h-8 w-8 rounded-xl object-cover ring-1 ring-white/10"
@@ -1300,6 +1279,7 @@ function AccountCatalog() {
           <StoreSearch
             query={effectiveSearchQuery}
             tourShowHits={tourShowHits}
+            deviceUdid={catalogDevice?.udid}
             catalogApps={apps}
             shownCatalogIds={shownCatalogIds}
             onOpenCatalogApp={onStoreCatalogCardClick}
@@ -1441,7 +1421,7 @@ function AccountCatalog() {
                           }}
                         >
                           {item.icon_url ? (
-                            <img key={item.icon_url} className="h-12 w-12 rounded-xl object-cover" src={item.icon_url} alt="" loading="lazy" decoding="async" />
+                            <CachedImage key={item.icon_url} className="h-12 w-12 rounded-xl object-cover" src={item.icon_url} alt="" loading="lazy" decoding="async" />
                           ) : (
                             <div className="grid h-12 w-12 place-items-center rounded-xl bg-brand-gradient text-lg font-black">{(item.app_title || item.title || "?").slice(0, 1)}</div>
                           )}
@@ -1512,17 +1492,17 @@ function AccountCatalog() {
 
       {offer && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/70 p-6 backdrop-blur-md" onMouseDown={() => { setOffer(null); setResolveError(""); }}>
-          <div data-tour="install-sheet" className="panel max-h-[calc(100vh-3rem)] w-full max-w-lg overflow-y-auto overscroll-contain p-6" onMouseDown={e => e.stopPropagation()}>
+          <div ref={reveal} role="dialog" aria-modal="true" aria-label={offer.app_title} data-tour="install-sheet" className="panel offer-sheet max-h-[calc(100vh-3rem)] w-full max-w-lg overflow-y-auto overscroll-contain p-6" onMouseDown={e => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-4">
                 {offer.icon_url ? (
-                  <img key={offer.icon_url} className="h-16 w-16 rounded-2xl object-cover drop-shadow-icon-lg" src={offer.icon_url} alt="" />
+                  <CachedImage key={offer.icon_url} className="h-16 w-16 rounded-2xl object-cover drop-shadow-icon-lg" src={offer.icon_url} alt="" />
                 ) : (
                   <div className="grid h-16 w-16 place-items-center rounded-2xl bg-brand-gradient text-2xl font-black">{offer.title.slice(0, 1)}</div>
                 )}
                 <div>
                   <h2 className="text-xl font-bold">{offer.app_title}</h2>
-                  <p className="mt-1 text-xs text-slate-500">{offer.title} · {formatVersionWithIos(chosenVersion?.version ?? offer.version, offer.min_ios)}</p>
+                  <p className="mt-1 text-xs text-muted">{offer.title !== offer.app_title && `${offer.title} · `}{formatVersionWithIos(availableRelease(offer.version, chosenVersion) ?? undefined, offer.min_ios)}</p>
                   {(offer.device_ios || deviceIos) && offer.min_ios && (
                     <p className={`mt-1 flex items-center gap-1 text-[11px] ${
                       offer.device_compatible === false || !compareIos(offer.device_ios || deviceIos || "", offer.min_ios)
@@ -1538,24 +1518,13 @@ function AccountCatalog() {
                   )}
                 </div>
               </div>
-              <button className="rounded-lg p-2 text-slate-500 hover:bg-white/5 hover:text-white" onClick={() => { setOffer(null); setResolveError(""); }}><X size={18} /></button>
+              <button aria-label="Закрыть карточку" className="rounded-lg p-2 text-slate-500 hover:bg-white/5 hover:text-white" onClick={() => { setOffer(null); setResolveError(""); }}><X size={18} /></button>
             </div>
 
             {offer.in_store && offer.app_store_id && offer.app_id !== TOUR_APP_ID && (
               <StoreRegions appStoreId={offer.app_store_id} />
             )}
-            {offer.installed_on_device && (
-              <div className="mt-4 flex items-start gap-3 rounded-xl border border-sky-400/20 bg-sky-400/10 p-4">
-                <Smartphone size={18} className="mt-0.5 shrink-0 text-sky-300" />
-                <div>
-                  <div className="text-sm font-semibold text-sky-100">Уже установлено на iPhone</div>
-                  <p className="mt-1 text-xs leading-5 text-sky-200/80">
-                    На устройстве{offer.installed_version ? ` версия ${offer.installed_version}` : " уже есть это приложение"}.
-                    Установить можно снова — будет переустановка.
-                  </p>
-                </div>
-              </div>
-            )}
+            {!tourDemo && <VersionComparison udid={catalogDevice?.udid} offer={offer} chosen={chosenVersion} />}
 
             {(offer.installed_on_device || frozenIds.includes(offer.app_id)) && (
               <div className="mt-3 flex items-center justify-between gap-4 rounded-xl border border-white/[0.06] bg-black/10 px-4 py-3">
@@ -1806,27 +1775,10 @@ function AccountCatalog() {
                 <Download size={15} />
                 {versionsLoading ? "Загружаем версии…" : "Скачать файл"}
               </button>
-              {canPurchaseOffer && (
-                <button
-                  className="btn-secondary w-full"
-                  disabled={purchasing || queueBusy}
-                  onClick={() => void purchaseOnly(offer)}
-                >
-                  {purchasing ? <LoaderCircle size={15} className="animate-spin" /> : <ShoppingBag size={15} />}
-                  Купить на Apple ID
-                </button>
-              )}
               {canPurchaseOnAccounts && offer.app_store_id && (
-                <AccountPurchase disabled={purchasing || queueBusy} onSuccess={() => void loadAppStoreVersions(offer, true)}
+                <AccountPurchase disabled={queueBusy} license={licenseStatus} owned={offerVersionConfirmedOnAccount}
+                  onSuccess={() => void loadAppStoreVersions(offer, true)}
                   items={[{ appStoreId: offer.app_store_id.trim(), bundleId: offer.bundle_id, title: offer.title }]} />
-              )}
-              {purchaseNote && (
-                <p
-                  role={purchaseOk ? "status" : "alert"}
-                  className={`px-1 text-xs leading-5 whitespace-pre-line ${purchaseOk ? "text-emerald-300" : "text-rose-300"}`}
-                >
-                  {purchaseNote}
-                </p>
               )}
               {actionError && (
                 <p role="alert" className="text-xs leading-5 text-rose-300 whitespace-pre-line">{actionError}</p>

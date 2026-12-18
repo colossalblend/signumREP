@@ -36,7 +36,14 @@ pub struct StoreSearchApp {
 }
 
 #[tauri::command]
-pub async fn search_store_apps(app: tauri::AppHandle, input: SearchStoreAppsInput) -> Result<Vec<StoreSearchApp>, String> {
+pub async fn search_store_apps(
+    app: tauri::AppHandle, input: SearchStoreAppsInput,
+    requests: tauri::State<'_, super::CatalogRequests>, request_id: String,
+) -> Result<Vec<StoreSearchApp>, String> {
+    requests.run(request_id, search_store_apps_inner(app, input)).await
+}
+
+async fn search_store_apps_inner(app: tauri::AppHandle, input: SearchStoreAppsInput) -> Result<Vec<StoreSearchApp>, String> {
     let Some(query) = normalize_store_search_query(&input.query) else {
         return Ok(Vec::new());
     };
@@ -452,6 +459,13 @@ pub struct StoreDeveloper {
 #[tauri::command]
 pub async fn search_store_developers(
     input: SearchStoreAppsInput,
+    requests: tauri::State<'_, super::CatalogRequests>, request_id: String,
+) -> Result<Vec<StoreDeveloper>, String> {
+    requests.run(request_id, search_store_developers_inner(input)).await
+}
+
+async fn search_store_developers_inner(
+    input: SearchStoreAppsInput,
 ) -> Result<Vec<StoreDeveloper>, String> {
     let Some(query) = normalize_store_search_query(&input.query) else {
         return Ok(Vec::new());
@@ -480,7 +494,14 @@ pub async fn search_store_developers(
 }
 
 #[tauri::command]
-pub async fn developer_apps(input: DeveloperAppsInput) -> Result<Vec<StoreSearchApp>, String> {
+pub async fn developer_apps(
+    input: DeveloperAppsInput,
+    requests: tauri::State<'_, super::CatalogRequests>, request_id: String,
+) -> Result<Vec<StoreSearchApp>, String> {
+    requests.run(request_id, developer_apps_inner(input)).await
+}
+
+async fn developer_apps_inner(input: DeveloperAppsInput) -> Result<Vec<StoreSearchApp>, String> {
     let artist = input.artist_id.trim();
     if artist.is_empty() || !artist.chars().all(|ch| ch.is_ascii_digit()) {
         return Err("Не указан разработчик.".into());

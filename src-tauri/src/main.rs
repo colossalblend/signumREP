@@ -8,18 +8,22 @@ mod apple_signing;
 mod auto_resign;
 mod apple_store;
 mod app_transfer;
+mod device_insights;
 mod app_data_backup;
 mod file_open;
 mod auth_cache;
 mod child_guard;
+mod catalog_media;
 mod bank_creds_page;
 mod bank_otp;
 mod diag_log;
+mod download_flow;
 #[cfg(windows)]
 mod downloads_migration;
 mod engine_home;
 mod history_secrets;
 mod install_server;
+mod install_ready;
 #[cfg(windows)]
 mod launch_window;
 mod ipa_inspect;
@@ -32,6 +36,8 @@ mod store_regions;
 mod system_proxy;
 mod uninstall;
 mod wifi_sync;
+#[cfg(windows)]
+mod windows_shell;
 
 use futures_util::{stream, StreamExt};
 use regex::Regex;
@@ -66,8 +72,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
-pub(crate) const APP_VERSION: &str = "1.2.4";
-const APP_BUILD: &str = "44";
+pub(crate) const APP_VERSION: &str = "1.2.5";
+const APP_BUILD: &str = "45";
 const DEFAULT_API: &str = "https://api.appbank.pw/signum";
 const FALLBACK_API: Option<&str> = Some("https://apiz.appbank.pw/signum");
 const HAPP_APP_STORE_ID: &str = "6504287215";
@@ -305,6 +311,8 @@ fn default_true() -> bool {
 // влияет: недостающие поля файла настроек и так закрывает serde.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct AppSettings {
+    #[serde(default)]
+    download_limit_kib: u32,
     /// Работа в фоне: автозапуск при входе в систему и поддержание кеша
     /// FairPlay горячим.
     ///
@@ -534,6 +542,8 @@ fn default_device_connection_usb() -> String {
 struct InstalledApp {
     bundle_id: String,
     name: Option<String>,
+    #[serde(default)]
+    marketing_version: Option<String>,
     version: Option<String>,
     #[serde(default)]
     app_store_id: Option<String>,
@@ -611,6 +621,8 @@ struct InstallJob {
     retryable: bool,
     #[serde(skip)]
     retry_payload: Option<RetryPayload>,
+    #[serde(skip)]
+    target: install_ready::Target,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -677,6 +689,8 @@ struct AppUpdateFoundEvent {
 #[derive(Debug, Clone, Serialize)]
 struct ProgressEvent {
     job_id: String,
+    #[serde(flatten)]
+    download: Option<download_flow::Stats>,
     phase: String,
     percent: f64,
     message: String,
@@ -798,6 +812,8 @@ impl QueuedInstall {
 #[derive(Default)]
 struct InstallQueue {
     pending: Mutex<VecDeque<QueuedInstall>>,
+    waiting: StdMutex<HashSet<String>>,
+    links: Mutex<Option<(Instant, Vec<wifi_sync::DeviceLinks>)>>,
     paused: AtomicBool,
     current: Mutex<Option<String>>,
     changed: Notify,
@@ -815,8 +831,10 @@ impl InstallQueue {
             let changed = self.changed.notified();
             let mut pending = self.pending.lock().await;
             if !self.paused.load(Ordering::Relaxed) {
-                if let Some(item) = pending.pop_front() {
-                    *self.current.lock().await = Some(item.id().to_string());
+                let mut current = self.current.lock().await;
+                if let Some(index) = pending.iter().position(|item| current.is_none() && download_flow::claim(item.id())) {
+                    let item = pending.remove(index).expect("index from locked queue");
+                    *current = Some(item.id().to_string());
                     return item;
                 }
             }
@@ -1045,6 +1063,7 @@ fn persist_account_catalog_cache(app: &AppHandle) {
 struct ProcessProgress {
     app: AppHandle,
     job_id: String,
+    download_limit_kib: u32,
     phase: String,
     from: f64,
     to: f64,
@@ -1062,6 +1081,7 @@ impl ProcessProgress {
         Self {
             app,
             job_id,
+            download_limit_kib: 0,
             phase,
             from,
             to,
@@ -2117,7 +2137,10 @@ fn cache_remember_app_ids(app: &AppHandle, ids: HashSet<String>) {
     let _ = save_cache(app, &cache);
 }
 
+static JOB_CACHE_WRITE: StdMutex<()> = StdMutex::new(());
+
 fn persist_pending_job(app: &AppHandle, record: PendingJobRecord) {
+    let _guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(app);
     cache.pending_jobs.retain(|job| job.id != record.id);
     cache.pending_jobs.push(record);
@@ -2125,12 +2148,14 @@ fn persist_pending_job(app: &AppHandle, record: PendingJobRecord) {
 }
 
 fn remove_pending_job(app: &AppHandle, job_id: &str) {
+    let _guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(app);
     cache.pending_jobs.retain(|job| job.id != job_id);
     let _ = save_cache(app, &cache);
 }
 
 fn append_action_history(app: &AppHandle, entry: ActionHistoryEntry) {
+    let _guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(app);
     cache.action_history.retain(|item| item.id != entry.id);
     cache.action_history.push(entry);
@@ -2142,6 +2167,7 @@ fn append_action_history(app: &AppHandle, entry: ActionHistoryEntry) {
 }
 
 fn remove_action_history(app: &AppHandle, job_id: &str) {
+    let _guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(app);
     cache.action_history.retain(|item| item.id != job_id);
     let _ = save_cache(app, &cache);
@@ -2179,29 +2205,12 @@ fn selected_device_connection(app: &AppHandle) -> String {
         .unwrap_or_else(|| "usb".into())
 }
 
-/// Build args for idevice* tools: optional `-n` (Wi‑Fi) + `-u UDID` + command.
-fn idevice_args_with_udid(app: &AppHandle, base: Vec<String>) -> Vec<String> {
+fn installer_args(udid: &str, use_wifi: bool, base: Vec<String>) -> Vec<String> {
     let mut args = Vec::new();
-    let conn = selected_device_connection(app);
-    let use_wifi = conn == "wifi";
     if use_wifi {
         args.push("-n".into());
     }
-    if let Some(udid) = selected_device_udid(app) {
-        args.push("-u".into());
-        args.push(udid);
-    }
-    args.extend(base);
-    args
-}
-
-/// Like `idevice_args_with_udid` but force network (`-n`).
-fn idevice_args_network(app: &AppHandle, base: Vec<String>) -> Vec<String> {
-    let mut args = vec!["-n".into()];
-    if let Some(udid) = selected_device_udid(app) {
-        args.push("-u".into());
-        args.push(udid);
-    }
+    args.extend(["-u".into(), udid.to_owned()]);
     args.extend(base);
     args
 }
@@ -2239,6 +2248,8 @@ fn show_window(app: &AppHandle) {
     app.state::<AppState>()
         .background_mode
         .store(false, Ordering::Relaxed);
+    #[cfg(windows)]
+    windows_shell::set_in_tray(&window, false);
 }
 
 fn take_tray_notice(path: &Path) -> bool {
@@ -2257,6 +2268,8 @@ fn hide_window_to_tray(app: &AppHandle) {
     app.state::<AppState>()
         .background_mode
         .store(true, Ordering::Relaxed);
+    #[cfg(windows)]
+    windows_shell::set_in_tray(&window, true);
     if !load_settings(app).map(|settings| settings.stays_in_tray()).unwrap_or(false) {
         return;
     }
@@ -5242,6 +5255,7 @@ fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
     let exports = default_signum_exports_dir()?;
     fs::create_dir_all(&exports).map_err(|e| e.to_string())?;
     Ok(AppSettings {
+        download_limit_kib: 0,
         background_enabled: false,
         proxy_enabled: false,
         proxy_kind: default_proxy_kind(),
@@ -5822,7 +5836,8 @@ async fn api_get(
             }
         }
     }
-    let cache_file = if matches!(endpoint, "main.php" | "info.php") {
+    // main.php is committed only after enrichment, never as a raw response.
+    let cache_file = if endpoint == "info.php" || (endpoint == "main.php" && reply.is_err()) {
         catalog_response_path(_app, endpoint, extra).ok()
     } else { None };
     let (status, value) = catalog_reply_with_cache(cache_file.as_deref(), endpoint, reply)?;
@@ -5901,7 +5916,10 @@ struct CatalogResponseCache {
 fn catalog_response_path(app: &AppHandle, endpoint: &str, extra: &[(&str, &str)]) -> Result<PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?.join("catalog-cache");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let key = serde_json::to_vec(&(APP_VERSION, update_platform(), endpoint, extra)).map_err(|e| e.to_string())?;
+    // Keep the compatible public snapshot across upgrades, including 1.2.4 → 1.2.5.
+    // Detail replies still depend on the exact client version.
+    let schema = if endpoint == "main.php" { "1.2.4" } else { APP_VERSION };
+    let key = serde_json::to_vec(&(schema, update_platform(), endpoint, extra)).map_err(|e| e.to_string())?;
     Ok(dir.join(format!("{:x}.json", Sha256::digest(&key))))
 }
 
@@ -5909,7 +5927,9 @@ fn valid_catalog_response(endpoint: &str, value: &JsonValue) -> bool {
     if value.get("ok").and_then(JsonValue::as_bool) == Some(false) { return false; }
     if endpoint == "main.php" {
         value.get("apps").or_else(|| value.get("data")).and_then(JsonValue::as_array)
-            .is_some_and(|apps| apps.iter().all(|app| app.get("id").and_then(JsonValue::as_str).is_some()))
+            .is_some_and(|apps| apps.iter().all(|app| ["id", "title"].iter().all(|key| {
+                app.get(*key).and_then(JsonValue::as_str).is_some_and(|s| !s.trim().is_empty())
+            })))
     } else { value.get("data").unwrap_or(value).is_object() }
 }
 
@@ -5925,6 +5945,16 @@ fn save_catalog_response(path: &Path, value: &JsonValue) -> Result<(), String> {
     result
 }
 
+fn read_catalog_response(path: &Path, endpoint: &str) -> Option<JsonValue> {
+    if endpoint == "main.php" && path.metadata().ok()?.len() > catalog_media::MAX_FEED { return None; }
+    let raw = fs::read(path).ok()?;
+    let mut cached = serde_json::from_slice::<CatalogResponseCache>(&raw).ok()?;
+    if !valid_catalog_response(endpoint, &cached.value) { return None; }
+    cached.value["_signum_from_cache"] = JsonValue::Bool(true);
+    cached.value["_signum_cached_at"] = cached.saved_at.into();
+    Some(cached.value)
+}
+
 fn catalog_reply_with_cache(
     path: Option<&Path>, endpoint: &str,
     reply: Result<(reqwest::StatusCode, JsonValue), String>,
@@ -5938,15 +5968,8 @@ fn catalog_reply_with_cache(
             }
             Ok((status, value))
         }
-        Err(error) => {
-            let cached = path.and_then(|path| fs::read(path).ok())
-                .and_then(|raw| serde_json::from_slice::<CatalogResponseCache>(&raw).ok())
-                .filter(|cached| valid_catalog_response(endpoint, &cached.value));
-            let Some(mut cached) = cached else { return Err(error) };
-            cached.value["_signum_from_cache"] = JsonValue::Bool(true);
-            cached.value["_signum_cached_at"] = cached.saved_at.into();
-            Ok((reqwest::StatusCode::OK, cached.value))
-        }
+        Err(error) => path.and_then(|path| read_catalog_response(path, endpoint))
+            .map(|value| (reqwest::StatusCode::OK, value)).ok_or(error),
     }
 }
 
@@ -7215,6 +7238,15 @@ async fn resolve_app_store_versions_labels(
     app: AppHandle,
     input: AppStoreVersionsIosInput,
     on_update: tauri::ipc::Channel<HashMap<String, String>>,
+    requests: State<'_, CatalogRequests>, request_id: String,
+) -> Result<HashMap<String, String>, String> {
+    requests.run(request_id, resolve_app_store_versions_labels_inner(app, input, on_update)).await
+}
+
+async fn resolve_app_store_versions_labels_inner(
+    app: AppHandle,
+    input: AppStoreVersionsIosInput,
+    on_update: tauri::ipc::Channel<HashMap<String, String>>,
 ) -> Result<HashMap<String, String>, String> {
     require_auth(&app)?;
     let adam_id = input.adam_id.trim().to_string();
@@ -7291,6 +7323,15 @@ async fn resolve_app_store_versions_labels(
 /// them apart means the list and the install button never wait for this.
 #[tauri::command]
 async fn resolve_app_store_versions_ios(
+    app: AppHandle,
+    input: AppStoreVersionsIosInput,
+    on_update: tauri::ipc::Channel<HashMap<String, String>>,
+    requests: State<'_, CatalogRequests>, request_id: String,
+) -> Result<HashMap<String, String>, String> {
+    requests.run(request_id, resolve_app_store_versions_ios_inner(app, input, on_update)).await
+}
+
+async fn resolve_app_store_versions_ios_inner(
     app: AppHandle,
     input: AppStoreVersionsIosInput,
     on_update: tauri::ipc::Channel<HashMap<String, String>>,
@@ -7457,6 +7498,15 @@ async fn find_app_store_version_for_device(
 
 #[tauri::command]
 async fn fetch_app_store_versions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: FetchAppStoreVersionsInput,
+    requests: State<'_, CatalogRequests>, request_id: String,
+) -> Result<AppStoreVersionsPage, String> {
+    requests.run(request_id, fetch_app_store_versions_inner(app, state, input)).await
+}
+
+async fn fetch_app_store_versions_inner(
     app: AppHandle,
     state: State<'_, AppState>,
     input: FetchAppStoreVersionsInput,
@@ -8416,7 +8466,7 @@ fn installed_lookup(
         return (false, None);
     }
     match installed.get(bundle_id) {
-        Some(app) => (true, app.version.clone()),
+        Some(app) => (true, app.marketing_version.clone()),
         None => (false, None),
     }
 }
@@ -8465,6 +8515,8 @@ struct AccountRestoreScan {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingJobRecord {
+    #[serde(default)]
+    target: install_ready::Target,
     id: String,
     kind: String,
     title: String,
@@ -9019,6 +9071,7 @@ async fn fetch_purchase_history(
 
     let settings = load_settings(&app).unwrap_or_else(|_| {
         default_settings(&app).unwrap_or(AppSettings {
+            download_limit_kib: 0,
             background_enabled: false,
         proxy_enabled: false,
             proxy_kind: default_proxy_kind(),
@@ -9618,7 +9671,9 @@ async fn account_storefront(app: &AppHandle, email: &str) -> Option<String> {
     if code.is_empty() {
         return None;
     }
-    let _ = cache_store_region(app, email, &code, &address.country_name);
+    if cache_store_region(app, email, &code, &address.country_name).is_ok() {
+        let _ = app.emit("apple-region-cached", ());
+    }
     Some(code)
 }
 
@@ -9682,6 +9737,14 @@ struct StoreRegionPlanInput {
 /// another storefront, or nothing at all.
 #[tauri::command]
 async fn plan_store_region_for_app(
+    app: AppHandle,
+    input: StoreRegionPlanInput,
+    requests: State<'_, CatalogRequests>, request_id: String,
+) -> Result<StoreRegionPlan, String> {
+    requests.run(request_id, plan_store_region_for_app_inner(app, input)).await
+}
+
+async fn plan_store_region_for_app_inner(
     app: AppHandle,
     input: StoreRegionPlanInput,
 ) -> Result<StoreRegionPlan, String> {
@@ -10374,10 +10437,7 @@ async fn probe_account_restore_for_app_inner(
     let _guard = lock_ipatool_background(&state.ipatool_lock, "проверки восстановления").await?;
     ensure_active_ipatool_session(&app).await?;
 
-    let device_ios = get_device_info_inner(&app)
-        .await
-        .ok()
-        .and_then(|device| device.product_version);
+    let device_ios = device_insights::catalog_ios(&app);
     let (info, versions) = fetch_catalog_versions(&app, &app_id).await?;
     let app_title = info
         .get("title")
@@ -10385,7 +10445,7 @@ async fn probe_account_restore_for_app_inner(
         .unwrap_or("Приложение")
         .to_string();
 
-    // Reuse the probe from card open (resolve_catalog_install). Only re-scan when force.
+    // Reuse the probe from card open (resolve_catalog_offer). Only re-scan when force.
     // IMPORTANT: list only versions confirmed on this Apple ID (list-versions).
     // Never inject unowned REMOVED/catalog rows — that led to useless purchase attempts.
     let (owned, unchecked) =
@@ -10548,13 +10608,15 @@ async fn resolve_catalog_detail(
     request_id: String,
     input: ResolveCatalogInput,
 ) -> Result<CatalogInstallOffer, String> {
-    requests.run(request_id, resolve_catalog_install(app, state, input)).await
+    let ios = device_insights::catalog_ios(&app);
+    requests.run(request_id, resolve_catalog_offer(app, state, input, ios)).await
 }
 
-async fn resolve_catalog_install(
+async fn resolve_catalog_offer(
     app: AppHandle,
     state: State<'_, AppState>,
     input: ResolveCatalogInput,
+    device_ios: Option<String>,
 ) -> Result<CatalogInstallOffer, String> {
     require_auth(&app)?;
     let app_id = input.app_id.trim().to_string();
@@ -10564,10 +10626,6 @@ async fn resolve_catalog_install(
     let _guard = lock_ipatool(&state.ipatool_lock, "подготовки установки").await;
     ensure_active_ipatool_session(&app).await?;
     let (info, versions) = fetch_catalog_versions(&app, &app_id).await?;
-    let device_ios = get_device_info_inner(&app)
-        .await
-        .ok()
-        .and_then(|device| device.product_version);
     // Catalog must not hold USB (installed apps) — that raced the install job.
     let installed = HashMap::new();
 
@@ -10960,33 +11018,55 @@ async fn enrich_catalog_apps(app: &AppHandle, list: &[JsonValue]) -> Vec<JsonVal
 /// Apps only — used by background tasks and legacy callers.
 #[tauri::command]
 async fn fetch_catalog(app: AppHandle) -> Result<Vec<JsonValue>, String> {
-    Ok(fetch_catalog_feed(app).await?.apps)
+    Ok(refresh_catalog_feed(app).await?.apps)
 }
 
-/// Full catalog home: apps + groups + text banners from API.
 #[tauri::command]
-async fn fetch_catalog_feed(app: AppHandle) -> Result<CatalogFeed, String> {
+async fn cached_catalog_feed(app: AppHandle) -> Option<CatalogFeed> {
+    let path = catalog_response_path(&app, "main.php", &[]).ok()?;
+    let value = read_catalog_response(&path, "main.php")?;
+    catalog_media::snapshot(&value)
+}
+
+#[tauri::command]
+async fn fetch_catalog_feed(app: AppHandle, requests: State<'_, CatalogRequests>, request_id: Option<String>) -> Result<CatalogFeed, String> {
+    match request_id {
+        Some(id) => requests.run(id, refresh_catalog_feed(app)).await,
+        None => refresh_catalog_feed(app).await,
+    }
+}
+
+async fn refresh_catalog_feed(app: AppHandle) -> Result<CatalogFeed, String> {
+    static GENERATION: StdMutex<u64> = StdMutex::new(0);
+    let generation = {
+        let mut current = GENERATION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *current += 1;
+        *current
+    };
     let value = api_get(&app, "main.php", &[]).await?;
+    if json_bool(value.get("_signum_from_cache"), false) {
+        return catalog_media::snapshot(&value).ok_or_else(|| "Сохранённый каталог повреждён".to_string());
+    }
     let list = value
         .get("apps")
         .or_else(|| value.get("data"))
         .unwrap_or(&value)
         .as_array()
         .ok_or_else(|| "main.php не вернул список приложений".to_string())?;
-    let from_cache = json_bool(value.get("_signum_from_cache"), false);
-    let apps = if from_cache { list.clone() } else { enrich_catalog_apps(&app, list).await };
-    if !from_cache {
-        let mut enriched = value.clone();
-        enriched["apps"] = serde_json::json!(apps);
-        if let Ok(path) = catalog_response_path(&app, "main.php", &[]) { let _ = save_catalog_response(&path, &enriched); }
-    }
-    Ok(CatalogFeed {
-        apps,
+    let feed = CatalogFeed {
+        apps: enrich_catalog_apps(&app, list).await,
         groups: parse_catalog_groups(&value),
         banners: parse_catalog_banners(&value),
-        from_cache,
-        cached_at: value.get("_signum_cached_at").and_then(JsonValue::as_u64),
-    })
+        from_cache: false,
+        cached_at: None,
+    };
+    let current = GENERATION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *current == generation {
+        if let Ok(path) = catalog_response_path(&app, "main.php", &[]) {
+            if let Err(error) = catalog_media::save_snapshot(&path, &feed) { diag_log::note("catalog-cache", &error); }
+        }
+    }
+    Ok(feed)
 }
 
 fn cache_bust_url(url: &str, bust: &str) -> String {
@@ -14449,6 +14529,7 @@ struct SidebarAccount {
     email: String,
     active: bool,
     available: bool,
+    iso2: Option<&'static str>,
 }
 
 // Открытие меню и возврат фокуса не должны запускать проверку входа.
@@ -14456,12 +14537,19 @@ struct SidebarAccount {
 #[tauri::command]
 async fn sidebar_accounts(app: AppHandle) -> Vec<SidebarAccount> {
     if demo_active() {
-        return vec![SidebarAccount { email: demo_email(), active: true, available: true }];
+        return vec![SidebarAccount {
+            email: demo_email(), active: true, available: true,
+            iso2: store_regions::flag_code(&demo_region().0),
+        }];
     }
     let active = displayed_account(&app);
-    load_cache(&app).apple_accounts.into_iter().map(|account| {
+    let cache = load_cache(&app);
+    cache.apple_accounts.into_iter().map(|account| {
         let current = active.as_ref() == Some(&account.email);
         SidebarAccount {
+            iso2: cache.store_region_cache.iter()
+                .find(|region| region.email == account.email)
+                .and_then(|region| store_regions::flag_code(&region.country_code)),
             available: current || saved_account_session_exists(&app, &account.email),
             active: current,
             email: account.email,
@@ -14671,12 +14759,15 @@ async fn remove_apple_account(
 #[tauri::command]
 async fn logout_apple(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if DEMO_MODE {
+        let email = demo_email();
         demo_sign_out();
         clear_account_version_cache(&state);
+        let _ = app.emit("apple-logout", email);
         return Ok(());
     }
     let Some(email) = active_account_email(&app) else {
         clear_active_auth_state(&app);
+        let _ = app.emit("apple-logout", "");
         return Ok(());
     };
     let _guard = lock_ipatool(&state.ipatool_lock, "выхода из аккаунта").await;
@@ -14684,7 +14775,9 @@ async fn logout_apple(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
     if let Ok(mut slot) = state.region_2fa_pending.lock() {
         *slot = None;
     }
-    remove_apple_account_inner(&app, &email).await
+    let result = remove_apple_account_inner(&app, &email).await;
+    let _ = app.emit("apple-logout", if result.is_ok() { email } else { String::new() });
+    result
 }
 
 const APPLE_UNAVAILABLE_MARKER: &str = "SIGNUM_APPLE_UNAVAILABLE:";
@@ -14807,7 +14900,8 @@ async fn device_battery(app: AppHandle, udid: String, connection: String) -> Res
         if network {
             args.push("-n".into());
         }
-        if let Ok(output) = run_process_raw_error(&tools.ideviceinfo, &args, Duration::from_secs(4), None).await {
+        let probe = run_process_raw_error(&tools.ideviceinfo, &args, Duration::from_secs(4), None);
+        if let Some(Ok(output)) = device_insights::idle(&app, probe).await {
             if let Some(percent) = battery_percent(&output) {
                 return Ok(Some(percent));
             }
@@ -14964,6 +15058,7 @@ fn ideviceinstaller_install_completed(lines: &[String]) -> bool {
 
 fn install_failure_allows_upgrade_retry(error: &str, cancelled: bool) -> bool {
     !cancelled
+        && !install_ready::transport_error(error)
         && !is_process_timeout_error(error)
         && !is_device_missing_error(error)
         && !error.starts_with("Не удалось запустить")
@@ -15408,8 +15503,11 @@ async fn discover_devices_once(tools: &ToolPaths) -> (Vec<DeviceInfo>, Option<St
 }
 
 #[tauri::command]
-async fn list_connected_devices(app: AppHandle) -> Result<Vec<DeviceInfo>, String> {
-    list_connected_devices_inner(&app).await
+async fn list_connected_devices(app: AppHandle, idle_only: Option<bool>) -> Result<Vec<DeviceInfo>, String> {
+    let probe = list_connected_devices_inner(&app);
+    if idle_only != Some(true) { return probe.await; }
+    device_insights::idle(&app, probe).await
+        .ok_or_else(|| "Идёт установка. Обновите устройства после её завершения.".to_string())?
 }
 
 /// UI reply while IPA signing waits for GSA 2FA.
@@ -15535,14 +15633,6 @@ async fn enqueue_sign_and_install(
         return Err("Выберите установку на устройство и/или сохранение подписанного IPA.".into());
     }
 
-    // При Wi-Fi-сервере iPhone не подключается к Signum через usbmux: он
-    // открывает QR-ссылку и скачивает IPA сам. Не блокируем постановку такой
-    // задачи старой проверкой «устройство должно быть подключено сейчас».
-    let server_mode = input.install
-        && load_settings(&app)
-            .map(|s| s.install_method.trim().eq_ignore_ascii_case("server"))
-            .unwrap_or(false);
-
     let requested_udid = input
         .udid
         .as_deref()
@@ -15550,27 +15640,6 @@ async fn enqueue_sign_and_install(
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
         .or_else(|| selected_device_udid(&app));
-    let devices = if input.install && !server_mode {
-        list_connected_devices_inner(&app).await?
-    } else {
-        list_connected_devices_inner(&app).await.unwrap_or_default()
-    };
-    let connected_udid = requested_udid.as_ref().and_then(|udid| {
-        devices
-            .iter()
-            .find(|device| device.udid == *udid)
-            .map(|device| device.udid.clone())
-    });
-
-    if input.install && !server_mode {
-        let udid = requested_udid
-            .clone()
-            .ok_or_else(|| "SIGN_IPA_DEVICE_REQUIRED".to_string())?;
-        if connected_udid.is_none() {
-            return Err("SIGN_IPA_DEVICE_DISCONNECTED".into());
-        }
-        let _ = select_device(app.clone(), SelectDeviceInput { udid }).await;
-    }
     if input.save_signed {
         if let Some(dir) = input
             .output_dir
@@ -15585,11 +15654,7 @@ async fn enqueue_sign_and_install(
     }
 
     let mut input = input;
-    input.udid = if input.install {
-        requested_udid
-    } else {
-        connected_udid.or(requested_udid)
-    };
+    input.udid = requested_udid;
     input.ipa_path = ipa_path.to_string_lossy().into_owned();
     // Задача из окна — человек рядом и может ввести код 2FA.
     input.unattended = false;
@@ -15647,12 +15712,14 @@ async fn push_sign_job(
         kind: "install".into(),
         retryable: true,
         retry_payload: Some(RetryPayload::SignAndInstall(input.clone())),
+        target: install_ready::Target::new(app, input.udid.clone()),
     };
     state.jobs.lock().await.insert(id.clone(), job.clone());
     register_cancel_flag(&state, &id);
     persist_pending_job(
         app,
         PendingJobRecord {
+            target: job.target.clone(),
             id: id.clone(),
             kind: "sign_install".into(),
             title: job.title.clone(),
@@ -15705,7 +15772,10 @@ struct SelectDeviceInput {
 async fn select_device(app: AppHandle, input: SelectDeviceInput) -> Result<DeviceInfo, String> {
     let current_busy = app.state::<AppState>().queue.current.lock().await.is_some();
     let pending_busy = !app.state::<AppState>().queue.pending.lock().await.is_empty();
-    if current_busy || pending_busy {
+    let choosing = app.state::<AppState>().jobs.lock().await.values().any(|job| {
+        job.phase == "waiting_device" && matches!(job.status, JobStatus::Running) && job.target.udid.is_none()
+    });
+    if (current_busy || pending_busy) && !choosing {
         return Err("Завершите или отмените очередь перед сменой iPhone.".into());
     }
     let udid = input.udid.trim().to_string();
@@ -15744,7 +15814,8 @@ async fn select_device(app: AppHandle, input: SelectDeviceInput) -> Result<Devic
         device.connection.clone()
     };
     settings.selected_device_connection = Some(conn);
-    save_settings(app, settings)?;
+    save_settings(app.clone(), settings)?;
+    if choosing { install_ready::select_waiting(&app, &device.udid).await?; }
     Ok(device)
 }
 
@@ -15948,6 +16019,7 @@ fn apps_from_plist(output: &str) -> Vec<InstalledApp> {
             let bundle_id = plist_string(dict, &["CFBundleIdentifier", "bundleIdentifier"])?;
             Some(InstalledApp {
                 bundle_id,
+                marketing_version: plist_string(dict, &["CFBundleShortVersionString"]),
                 name: plist_string(dict, &["CFBundleDisplayName", "CFBundleName", "Path"]),
                 version: plist_string(
                     dict,
@@ -15985,6 +16057,7 @@ fn apps_from_lines(output: &str) -> Vec<InstalledApp> {
             }
             Some(InstalledApp {
                 bundle_id: id,
+                marketing_version: None,
                 name: Some(
                     name.trim_matches(|c: char| c.is_whitespace() || "-,".contains(c))
                         .to_string(),
@@ -16058,6 +16131,9 @@ async fn list_apps_for_device(app: &AppHandle, udid: Option<&str>) -> Result<Vec
                     apps_from_lines(&output)
                 };
                 if !apps.is_empty() || !is_device_missing_error(&output) {
+                    if let Some(id) = udid {
+                        device_insights::remember_apps(id, &apps);
+                    }
                     return Ok(apps);
                 }
                 unavailable = Some(network);
@@ -16104,6 +16180,7 @@ async fn enqueue_placeholder_restore_locked(
     state: &AppState,
     item: PlaceholderRestoreItem,
     device_ios: &str,
+    udid: &str,
 ) -> Result<String, String> {
     let bundle_id = item.bundle_id.trim();
     if bundle_id.is_empty() || bundle_id.len() > 255 {
@@ -16146,7 +16223,7 @@ async fn enqueue_placeholder_restore_locked(
         temporary_us_region: false,
         temporary_region: None,
     };
-    enqueue_catalog_install_inner(app.clone(), state, input, None).await
+    enqueue_catalog_install_inner(app.clone(), state, input, None, install_ready::Target::new(app, Some(udid.into()))).await
 }
 
 /// Restore one or more apps that iOS has offloaded. Their app records are
@@ -16162,12 +16239,20 @@ async fn enqueue_placeholder_restore(
         return Err("Выберите от 1 до 500 сгруженных приложений.".into());
     }
     require_auth(&app)?;
-    let installed = list_installed_apps_inner(&app).await?;
+    let device = if demo_active() {
+        demo_device()
+    } else {
+        let udid = selected_device_udid(&app).ok_or("Выберите iPhone для восстановления приложений.")?;
+        let tools = resolve_tool_paths(&app)?;
+        let device = probe_device_on_links(&tools.ideviceinfo, Some(&udid), selected_device_connection(&app) == "wifi").await?;
+        if !device.udid.eq_ignore_ascii_case(&udid) { return Err(device_not_found_message()); }
+        device
+    };
+    let installed = list_apps_for_device(&app, Some(&device.udid)).await?;
     let placeholders: HashSet<String> = installed.into_iter()
         .filter(|item| item.is_placeholder)
         .map(|item| item.bundle_id)
         .collect();
-    let device = get_device_info_inner(&app).await?;
     let device_ios = device.product_version.as_deref()
         .ok_or_else(|| "Не удалось определить версию iOS устройства.".to_string())?;
     let _guard = lock_ipatool(&state.ipatool_lock, "восстановления приложений").await;
@@ -16183,7 +16268,7 @@ async fn enqueue_placeholder_restore(
             continue;
         }
         let title = item.title.trim().to_string();
-        match enqueue_placeholder_restore_locked(&app, state.inner(), item, device_ios).await {
+        match enqueue_placeholder_restore_locked(&app, state.inner(), item, device_ios, &device.udid).await {
             Ok(id) => result.job_ids.push(id),
             Err(reason) => result.skipped.push(CatalogInstallSkipped {
                 app_id: bundle_id,
@@ -16198,7 +16283,10 @@ async fn enqueue_placeholder_restore(
 async fn list_installed_apps(app: AppHandle, udid: Option<String>) -> Result<Vec<InstalledApp>, String> {
     match udid.as_deref() {
         None => list_installed_apps_inner(&app).await,
-        Some(id) if is_usable_device_udid(id) || demo_active() => list_apps_for_device(&app, Some(id.trim())).await,
+        Some(id) if is_usable_device_udid(id) || demo_active() => {
+            device_insights::idle(&app, list_apps_for_device(&app, Some(id.trim()))).await
+                .ok_or_else(|| "Идёт установка. Обновите приложения после её завершения.".to_string())?
+        }
         _ => Err("Выберите подключённый iPhone.".into()),
     }
 }
@@ -16216,6 +16304,12 @@ async fn update_job(
     let error_hint = error.as_deref().and_then(apple_errors::action_hint);
     let mut jobs = state.jobs.lock().await;
     if let Some(job) = jobs.get_mut(id) {
+        if matches!(job.status, JobStatus::Cancelled) && !matches!(status, JobStatus::Cancelled) {
+            return;
+        }
+        if job.kind != "export" && matches!(status, JobStatus::Done) {
+            device_insights::forget_apps();
+        }
         job.phase = phase.into();
         job.percent = percent.clamp(0.0, 100.0);
         job.message = message.into();
@@ -16235,6 +16329,7 @@ async fn update_job(
         "install-progress",
         ProgressEvent {
             job_id: id.into(),
+            download: (phase == "download").then(|| download_flow::stats(id)).flatten(),
             phase: phase.into(),
             percent: percent.clamp(0.0, 100.0),
             message: message.into(),
@@ -16468,6 +16563,7 @@ async fn watch_ipa_download(
     let mut restarted = false;
     while !stop.load(Ordering::Relaxed) {
         tokio::time::sleep(Duration::from_millis(350)).await;
+        if stop.load(Ordering::Relaxed) { break; }
         let scanned =
             largest_matching_download_size(&watch_dirs, &bundle_id, app_store_id.as_deref())
                 .unwrap_or(0);
@@ -16481,6 +16577,9 @@ async fn watch_ipa_download(
             }
         }
         let known_total = *progress.known_total_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scanned > 0 {
+            download_flow::file_sample(&progress.job_id, scanned);
+        }
         if let Some(total_bytes) = known_total.filter(|value| *value > 0) {
             let current_bytes = if restarted {
                 peak
@@ -16532,6 +16631,12 @@ async fn consume_stream<R: AsyncRead + Unpin>(
             let bytes: Vec<u8> = pending.drain(..=index).collect();
             let line = String::from_utf8_lossy(&bytes).trim().to_string();
             if line.is_empty() {
+                continue;
+            }
+            if let Some((done, total)) = download_flow::parse_bytes(&line) {
+                if let Some(sink) = &progress {
+                    download_flow::record(&sink.job_id, done, Some(total));
+                }
                 continue;
             }
             if !is_progress_only_line(&line) {
@@ -17020,6 +17125,9 @@ async fn run_process_inner(
     let stop_signal = DownloadStopSignal::prepare(download_stop_file(program, args));
     if let Some(path) = stop_signal.path() {
         command.env("IPATOOL_STOP_FILE", path);
+        if let Some(sink) = &progress {
+            command.env("IPATOOL_DOWNLOAD_KIB", sink.download_limit_kib.to_string());
+        }
     }
     // If the Tauri task is cancelled or the application closes, do not
     // leave ipatool/anisette running and locking bundled executables.
@@ -17079,6 +17187,9 @@ async fn run_process_inner(
     let mut err_task = tokio::spawn(consume_stream(stderr, output.clone(), progress.clone()));
     let started = Instant::now();
     let watch_install_complete = is_ideviceinstaller_install_command(program, args);
+    let install_target = args.windows(2).find(|pair| pair[0] == "-u").map(|pair| pair[1].as_str());
+    let mut link_check = Instant::now();
+    let mut missing_link = false;
     let mut install_complete_since: Option<Instant> = None;
     let login_command = is_login_command(args);
     let status = loop {
@@ -17104,7 +17215,8 @@ async fn run_process_inner(
         }
         if let Some(progress) = progress.as_ref() {
             let state = progress.app.state::<AppState>();
-            if is_job_cancelled(&state, &progress.job_id) {
+            let pause = stop_signal.path().is_some() && download_flow::stop_requested(&progress.job_id);
+            if pause || is_job_cancelled(&state, &progress.job_id) {
                 // Сначала просим движок остановиться сам: тогда скачанный
                 // проверенный кусок остаётся как download.ipa.tmp и «Повторить»
                 // докачивает его. Убитый сразу движок оставлял только
@@ -17121,6 +17233,7 @@ async fn run_process_inner(
                 child_guard::terminate(&job);
                 let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
+                if pause { return Err(download_flow::PARK.into()); }
                 return Err("Загрузка отменена".into());
             }
         }
@@ -17134,6 +17247,18 @@ async fn run_process_inner(
                 && ideviceinstaller_install_completed(&output.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
             {
                 install_complete_since = Some(Instant::now());
+            }
+            if let Some(udid) = install_target.filter(|_| install_complete_since.is_none() && link_check.elapsed() >= Duration::from_secs(2)) {
+                link_check = Instant::now();
+                let lost = tokio::time::timeout(Duration::from_secs(1), wifi_sync::links_for(udid)).await
+                    .is_ok_and(|links| links.is_ok_and(|d| if args.iter().any(|arg| arg == "-n") { !d.wifi } else { !d.usb }));
+                if lost && missing_link && !ideviceinstaller_install_completed(&output.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+                    child_guard::terminate(&job);
+                    let _ = child.kill().await;
+                    drain_killed_child_output(&mut out_task, &mut err_task).await;
+                    return Err(install_ready::LINK_LOST.into());
+                }
+                missing_link = lost;
             }
             if install_complete_since
                 .is_some_and(|since| since.elapsed() >= IDEVICEINSTALLER_EXIT_GRACE)
@@ -17530,16 +17655,50 @@ async fn install_ipa(
     // Метод установки из настроек: usb | wifi | server. Wi-Fi-сервер не
     // нуждается в idevice-инструментах — он поднимает свой HTTP-сервер, а
     // iPhone сам скачивает приложение через itms-services.
+    let target = install_ready::target(app, job_id).await?;
     let install_method = match delivery {
         Some(IpaDelivery::Usb) => "usb".to_owned(),
         Some(IpaDelivery::Server) => "server".to_owned(),
-        None => load_settings(app).map(|s| s.install_method.trim().to_ascii_lowercase()).unwrap_or_default(),
+        None => target.method,
     };
+    let mut verified = install_ready::verify(app, job_id, path, progress_from).await?;
     if install_method == "server" {
         return install_server::install_via_server(app, job_id, path, progress_from, progress_to).await;
     }
     let tools = resolve_tool_paths(app)?;
     require_idevice_tools(&tools)?;
+    let mut retried = false;
+    let mut previous = None;
+    loop {
+        let device = install_ready::device(app, job_id, progress_from, install_method == "wifi").await?;
+        if !verified.unchanged(path) {
+            let replacement = install_ready::verify(app, job_id, path, progress_from).await?;
+            if replacement.digest != verified.digest { return Err("IPA изменился во время ожидания. Выберите файл заново.".into()); }
+            verified = replacement;
+        }
+        let udid = &device.udid;
+        let before = installed_snapshot_before_install(app, udid).await;
+        ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
+        if !verified.unchanged(path) { return Err("IPA изменился перед установкой.".into()); }
+        if before.as_ref().is_some_and(|apps| timed_out_install_landed(previous.as_ref(), apps, &verified.bundle, verified.version.as_deref())) {
+            return Ok(());
+        }
+        update_job(app, job_id, "install", progress_from, "Установка на iPhone", JobStatus::Running, None).await;
+        let network = device.connection == "wifi";
+        let result = install_attempt(app, job_id, path, progress_from, progress_to, &tools, udid, network, before.as_ref()).await;
+        let Err(error) = result else { return Ok(()); };
+        ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
+        if !install_ready::reconnect(udid, network, &error, retried).await { return Err(error); }
+        if previous.is_none() { previous = before; }
+        retried = true;
+        install_ready::park(app, job_id, progress_from, "Связь прервалась. Подключите тот же iPhone для продолжения.").await;
+    }
+}
+
+async fn install_attempt(
+    app: &AppHandle, job_id: &str, path: &Path, progress_from: f64, progress_to: f64,
+    tools: &ToolPaths, udid: &str, network: bool, installed_before: Option<&HashMap<String, InstalledApp>>,
+) -> Result<(), String> {
     let progress = ProcessProgress::new(
         app.clone(),
         job_id.into(),
@@ -17547,21 +17706,9 @@ async fn install_ipa(
         progress_from,
         progress_to,
     );
-    // Что стоит на телефоне до установки. Понадобится, только если
-    // ideviceinstaller замолчит до таймаута: тогда по этому снимку видно,
-    // появилось приложение сейчас или стояло и раньше.
-    let installed_before = installed_snapshot_before_install(app).await;
     let base = vec!["install".into(), path.to_string_lossy().into_owned()];
-    // «wifi» — всегда сеть: берём -n напрямую, а не падаем в Wi-Fi-ретрай
-    // только после ошибки USB.
-    let device_args = |base: Vec<String>| {
-        if install_method == "wifi" {
-            idevice_args_network(app, base)
-        } else {
-            idevice_args_with_udid(app, base)
-        }
-    };
-    let args = device_args(base.clone());
+    let device_args = |base: Vec<String>| installer_args(udid, network, base);
+    let args = device_args(base);
     let install_error = match run_process(
         &tools.ideviceinstaller,
         &args,
@@ -17588,7 +17735,8 @@ async fn install_ipa(
             job_id,
             path,
             progress_to,
-            installed_before.as_ref(),
+            installed_before,
+            udid,
         )
         .await
         {
@@ -17596,38 +17744,13 @@ async fn install_ipa(
         }
         return Err(install_error);
     }
-    if is_device_missing_error(&install_error) {
-        if !args.iter().any(|a| a == "-n") && selected_device_connection(app) != "wifi" {
-            // USB gone mid-job — retry over Wi‑Fi if the phone is on the network.
-            let progress_retry = ProcessProgress::new(
-                app.clone(),
-                job_id.into(),
-                "install".into(),
-                progress_from,
-                progress_to,
-            );
-            let net_args = idevice_args_network(app, base);
-            return match run_process(
-                &tools.ideviceinstaller,
-                &net_args,
-                Duration::from_secs(360),
-                Some(progress_retry),
-            )
-            .await
-            {
-                Ok(_) => Ok(()),
-                Err(net_err) if is_sinf_warning_only_install_output(&net_err) => Ok(()),
-                Err(net_err) if is_device_missing_error(&net_err) => {
-                    Err(device_not_found_message())
-                }
-                Err(net_err) => Err(net_err),
-            };
-        }
-        return Err(device_not_found_message());
-    }
     if !install_failure_allows_upgrade_retry(&install_error, cancelled) {
         return Err(install_error);
     }
+    if wifi_sync::links_for(udid).await.is_ok_and(|links| if network { !links.wifi } else { !links.usb }) {
+        return Err(install_ready::LINK_LOST.into());
+    }
+    ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
     // Match IPA_Downloader: an existing bundle is upgraded after a normal
     // install refusal. This also handles the common «already installed»
     // path without making the user remove the app manually.
@@ -17662,7 +17785,8 @@ async fn install_ipa(
                     job_id,
                     path,
                     progress_to,
-                    installed_before.as_ref(),
+                    installed_before,
+                    udid,
                 )
                 .await
             {
@@ -17672,6 +17796,7 @@ async fn install_ipa(
                 "upgrade after refused install failed too: {}",
                 technical_excerpt(&upgrade_error, 400)
             ));
+            if install_ready::transport_error(&upgrade_error) { return Err(upgrade_error); }
             Err(pick_install_error(install_error, upgrade_error))
         }
     }
@@ -17684,8 +17809,9 @@ async fn install_ipa(
 /// после таймаута установка останется ошибкой, как и раньше.
 async fn installed_snapshot_before_install(
     app: &AppHandle,
+    udid: &str,
 ) -> Option<HashMap<String, InstalledApp>> {
-    match tokio::time::timeout(Duration::from_secs(8), list_installed_apps_inner(app)).await {
+    match tokio::time::timeout(Duration::from_secs(8), list_apps_for_device(app, Some(udid))).await {
         Ok(Ok(apps)) => Some(
             apps.into_iter()
                 .filter(|item| !item.is_placeholder)
@@ -17708,6 +17834,7 @@ async fn ipa_landed_on_device_after_timeout(
     path: &Path,
     progress: f64,
     installed_before: Option<&HashMap<String, InstalledApp>>,
+    udid: &str,
 ) -> bool {
     // Без снимка «до» ответ телефона ничего не доказывает — не тратим время.
     if installed_before.is_none() {
@@ -17736,8 +17863,7 @@ async fn ipa_landed_on_device_after_timeout(
         }
         // Сам опрос тоже ограничен: зависший телефон иначе добавил бы к
         // шести минутам ожидания ещё несколько.
-        let Ok(installed) =
-            tokio::time::timeout(Duration::from_secs(20), installed_apps_map(app)).await
+        let Some(installed) = installed_snapshot_before_install(app, udid).await
         else {
             continue;
         };
@@ -17754,78 +17880,6 @@ async fn ipa_landed_on_device_after_timeout(
         version.as_deref().unwrap_or("?")
     ));
     false
-}
-
-/// Добавить приложение в покупки Apple ID, не скачивая его.
-///
-/// Иногда человеку нужно именно это: закрепить бесплатное приложение за
-/// аккаунтом, чтобы потом скачать его с другого устройства или когда оно
-/// пропадёт из магазина. Качать при этом сотню мегабайт незачем.
-#[tauri::command]
-async fn purchase_app_only(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    app_store_id: Option<String>,
-    bundle_id: Option<String>,
-    title: Option<String>,
-) -> Result<String, String> {
-    let store_id = app_store_id.as_deref().map(str::trim).filter(|v| !v.is_empty());
-    let bundle = bundle_id.as_deref().map(str::trim).filter(|v| !v.is_empty());
-    if store_id.is_none() && bundle.is_none() {
-        return Err("Не указано, какое приложение покупать.".into());
-    }
-    let name = title
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or("Приложение")
-        .to_string();
-
-    let input = CatalogInstallInput {
-        export_account: None,
-        direct_identifier: false,
-        title: name.clone(),
-        bundle_id: bundle.unwrap_or_default().to_string(),
-        app_store_id: store_id.map(str::to_string),
-        in_store: true,
-        min_ios: None,
-        version: None,
-        external_version_id: None,
-        already_owned: false,
-        temporary_us_region: false,
-        temporary_region: None,
-    };
-
-    // Тот же замок, что у загрузок: два ipatool разом ломают файл сессии.
-    let _guard = lock_ipatool(&state.ipatool_lock, "покупки").await;
-    let tools = resolve_tool_paths(&app)?;
-    let keychain = resolve_ipatool_keychain(&app)?;
-    diag_log::note("ui", &format!("покупка без скачивания: {name}"));
-    match purchase_store_app(&app, &tools, &keychain, &input).await {
-        Ok(Some(_)) => Err("App Store не подтвердил добавление приложения в покупки.".into()),
-        Ok(None) => {
-            // The cached «not purchased» verdict (version list, catalog probe)
-            // is now wrong; without this the picker kept saying «нет в
-            // покупках» until the cache expired or «Обновить» was pressed.
-            if let Some(id) = store_id {
-                // Задача установки/скачивания с этого Apple ID не повторит purchase.
-                if let Some(email) = active_account_email(&app) {
-                    remember_prefetched_license(&email, id);
-                }
-                forget_version_list_checks(Some(id));
-                state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
-                state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
-                state
-                    .version_page_cache
-                    .lock()
-                    .unwrap()
-                    .retain(|key, _| !key.starts_with(&format!("{id}:")));
-                persist_account_catalog_cache(&app);
-            }
-            Ok(format!("{name} добавлено в покупки Apple ID."))
-        }
-        Err(error) => Err(error),
-    }
 }
 
 /// Лицензии, уже полученные заранее (при открытии окна приложения), по паре
@@ -18823,13 +18877,18 @@ async fn run_ipatool_download_attempt(
     progress_from: f64,
     progress_to: f64,
 ) -> Result<String, String> {
-    let progress = ProcessProgress::new(
+    let state = app.state::<AppState>();
+    ensure_not_cancelled(&state, job_id)?;
+    let kib = load_settings(app)?.download_limit_kib;
+    let _flow = download_flow::Flow::new(job_id, kib, job_cancel_flag(&state, job_id));
+    let mut progress = ProcessProgress::new(
         app.clone(),
         job_id.to_string(),
         "download".into(),
         progress_from,
         progress_to,
     );
+    progress.download_limit_kib = kib;
     // seed_raw ждёт сырые 0..100, а не процент задачи в шкале from..to.
     progress.seed_raw(2.0);
     let stop = Arc::new(AtomicBool::new(false));
@@ -18870,7 +18929,9 @@ async fn download_catalog_ipa_inner(
     ensure_not_cancelled(&state, job_id)?;
     let tools = resolve_tool_paths(app)?;
     let keychain = resolve_ipatool_keychain(app)?;
-    let staging_dir = catalog_download_temp_dir(job_id)?;
+    let staging_dir = catalog_download_fallback_dir(job_id)
+        .filter(|dir| dir.join("download.ipa.tmp").is_file())
+        .unwrap_or(catalog_download_temp_dir(job_id)?);
     fs::create_dir_all(&staging_dir).map_err(|error| format!("Не удалось создать папку загрузки: {error}"))?;
     let output_path = staging_dir.join("download.ipa");
     // «Повторить» после отмены или сбоя: недокачанный download.ipa.tmp движок
@@ -18989,16 +19050,22 @@ async fn download_catalog_ipa_inner(
             )
             .await;
             let dest = output_path.clone();
-            match apple_store::download_ipa(
+            let mut flow = download_flow::Flow::new(job_id, load_settings(app)?.download_limit_kib, job_cancel_flag(&state, job_id));
+            flow.progress = Some(ProcessProgress::new(app.clone(), job_id.into(), "download".into(), progress_from, progress_to));
+            let result = apple_store::download_ipa(
                 anisette.as_deref(),
                 &email,
                 &adam,
                 input.external_version_id.as_deref(),
                 input.already_owned || !input.in_store,
                 &dest,
+                &flow,
             )
-            .await
-            {
+            .await;
+            drop(flow);
+            ensure_not_cancelled(&state, job_id)?;
+            match result {
+                Err(e) if e == download_flow::PARK => return Err(e),
                 Ok(path) => {
                     if validate_requested_ipa_version(&path, input).is_err() {
                         let _ = fs::remove_file(&path);
@@ -19132,6 +19199,7 @@ async fn download_catalog_ipa_inner(
     if let Err(error) = &download_result {
         if is_ipa_write_error(error) {
             if let Some(fallback) = catalog_download_fallback_dir(job_id)
+                .filter(|dir| dir != &staging_dir)
                 .filter(|dir| fs::create_dir_all(dir).is_ok())
             {
                 update_job(
@@ -19210,6 +19278,7 @@ async fn download_catalog_ipa_inner(
         }
     }
     download_result.map_err(|error| {
+        if error == download_flow::PARK { return error; }
         // Отметка для discard_catalog_download: недокачанный файл оставить
         // «Повторить», если задачу не отменили.
         if is_resumable_download_error(&error) {
@@ -19569,6 +19638,9 @@ fn combine_region_outcome(
     match (operation, restore) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(operation_error), Ok(())) => Err(operation_error),
+        (Err(operation_error), Err(restore_error)) if operation_error == download_flow::PARK => Err(format!(
+            "Загрузка остановлена. {restore_error}\nОткройте «Аккаунт» и верните исходную страну вручную."
+        )),
         (Ok(()), Err(restore_error)) => Err(format!(
             "{done_noun}, но {restore_error}\n\nОткройте «Аккаунт» и верните исходную страну вручную."
         )),
@@ -19588,37 +19660,19 @@ async fn process_catalog(
     }
     let state = app.state::<AppState>();
     ensure_not_cancelled(&state, job_id)?;
-    let server_mode = load_settings(app)
-        .map(|s| s.install_method.trim().eq_ignore_ascii_case("server"))
-        .unwrap_or(false);
-    update_job(
-        app,
-        job_id,
-        "device",
-        0.0,
-        "Проверка подключённого iPhone",
-        JobStatus::Running,
-        None,
-    )
-    .await;
-    ensure_not_cancelled(&state, job_id)?;
-    let device = if server_mode {
+    let target = install_ready::target(app, job_id).await?;
+    let rollback = app_data_backup::rollback_plan(app, job_id);
+    if target.preserve_data && rollback.is_none() {
+        return Err(app_data_backup::plan::backup_failed_message("Не удалось прочитать параметры отката."));
+    }
+    let device = if rollback.is_none() || target.method == "server" {
         None
     } else {
-        Some(get_device_info_inner(app).await?)
+        Some(install_ready::device(app, job_id, 0.0, target.method == "wifi").await?)
     };
-    if let (Some(required), Some(current)) = (&input.min_ios, device.as_ref().and_then(|d| d.product_version.as_ref())) {
-        if compare_versions(current, required) < 0 {
-            return Err(format!(
-                "Нужна iOS {required} или выше; на устройстве iOS {current}"
-            ));
-        }
-    }
-    require_auth(app)?;
     ensure_not_cancelled(&state, job_id)?;
     // Откат с сохранением данных: копия данных — до загрузки и установки.
     // Не удалась — старую версию не ставим вовсе.
-    let rollback = app_data_backup::rollback_plan(app, job_id);
     let rollback_udid = match (&rollback, device.as_ref()) {
         (Some(_), None) => {
             return Err(app_data_backup::plan::backup_failed_message(
@@ -19626,8 +19680,15 @@ async fn process_catalog(
                  (кабель или Wi‑Fi), а сейчас выбрана установка через сервер.",
             ))
         }
-        (Some(_), Some(dev)) => {
+        (Some(plan), Some(dev)) => {
             let udid = dev.udid.clone();
+            if let Some(id) = plan.backup_id.as_deref() {
+                let root = app_data_backup::root_dir(app)?;
+                let (_, manifest) = app_data_backup::store::load(&root, id)?;
+                if !manifest.source_udid.as_deref().is_some_and(|source| source.eq_ignore_ascii_case(&udid)) {
+                    return Err(app_data_backup::plan::backup_failed_message("Копия создана для другого iPhone."));
+                }
+            }
             update_job(app, job_id, "backup_data", 1.0, "Сохраняем данные приложения", JobStatus::Running, None)
                 .await;
             let (progress, progress_task) = rollback_job_progress(app, job_id, 1.0, 30.0);
@@ -19659,61 +19720,68 @@ async fn process_catalog(
         (85.0, 85.0, 96.0)
     };
     let download_from = if rollback_udid.is_some() { 31.0 } else { 3.0 };
+    let ipa = match target.download.filter(|path| path.is_file()) {
+        Some(path) => path,
+        None => prepare_catalog_file(app, job_id, input, download_from, download_to).await?,
+    };
+    install_ipa(app, job_id, &ipa, install_from, install_to, None)
+        .await
+        .map_err(|e| match rollback_udid {
+            Some(_) => app_data_backup::plan::install_error_message(&e, true),
+            None => e,
+        })?;
+    if let Some(udid) = rollback_udid {
+        install_ready::device(app, job_id, 87.0, target.method == "wifi").await?;
+        restore_rollback_data(app, job_id, &udid).await?;
+    }
+    cleanup_catalog_download(job_id, &ipa);
+    Ok(())
+}
+
+async fn prepare_catalog_file(
+    app: &AppHandle, job_id: &str, input: &CatalogInstallInput, download_from: f64, download_to: f64,
+) -> Result<PathBuf, String> {
+    let state = app.state::<AppState>();
+    require_auth(app)?;
     let _guard = lock_ipatool(&state.ipatool_lock, "загрузки приложения").await;
+    ensure_not_cancelled(&state, job_id)?;
     ensure_active_ipatool_session(app).await?;
     let guard = begin_temporary_region(app, job_id, input, 1.0).await?;
-    let operation = async {
-        let ipa = download_catalog_ipa_inner(
-            app,
-            job_id,
-            &guard.operation_input,
-            download_from,
-            download_to,
-        )
-        .await?;
-        update_job(
-            app,
-            job_id,
-            "install",
-            install_from,
-            "Установка на iPhone",
-            JobStatus::Running,
-            None,
-        )
-        .await;
-        install_ipa(app, job_id, &ipa, install_from, install_to, None)
-            .await
-            .map_err(|e| match rollback_udid {
-                Some(_) => app_data_backup::plan::install_error_message(&e, true),
-                None => e,
-            })?;
-        cleanup_catalog_download(job_id, &ipa);
-        Ok(())
-    }
+    let operation = download_catalog_ipa_inner(
+        app,
+        job_id,
+        &guard.operation_input,
+        download_from,
+        download_to,
+    )
     .await;
     if operation.is_err() {
-        let resumable = take_resumable_download(job_id);
+        let resumable = take_resumable_download(job_id) || operation.as_ref().is_err_and(|e| e == download_flow::PARK);
         // Отменённую загрузку тоже оставляем для «Повторить»: движок с патчем
         // 0009 останавливается сам и кладёт проверенный кусок в download.ipa.tmp.
         // Не понадобится — уберут «Очистить» или фоновая уборка.
         discard_catalog_download(job_id, resumable || is_job_cancelled(&state, job_id));
     }
-    let restore = finish_temporary_region(app, job_id, &guard, 97.0).await;
+    let restore = finish_temporary_region(app, job_id, &guard, download_to).await;
     clear_account_version_cache(&state);
     drop(_guard);
-    let Some(udid) = rollback_udid else {
-        return combine_region_outcome(operation, restore, "Приложение установлено на iPhone");
+    let saved = match &operation {
+        Ok(path) => install_ready::save_download(app, job_id, path, guard.email).await,
+        Err(error) => Err(error.clone()),
     };
-    if operation.is_err() {
-        return combine_region_outcome(operation, restore, "Приложение установлено на iPhone");
-    }
+    combine_region_outcome(saved, restore, "IPA скачан")?;
+    operation
+}
+
+async fn restore_rollback_data(app: &AppHandle, job_id: &str, udid: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
     // Старая версия стоит — возвращаем данные из копии.
     update_job(app, job_id, "restore_data", 87.0, "Возвращаем данные приложения", JobStatus::Running, None).await;
     let (progress, progress_task) = rollback_job_progress(app, job_id, 87.0, 99.0);
     let step = app_data_backup::rollback_restore_step(
         app,
         job_id,
-        &udid,
+        udid,
         progress,
         job_cancel_flag(&state, job_id),
     )
@@ -19727,11 +19795,7 @@ async fn process_catalog(
         }
     })?;
     app_data_backup::finish_rollback(app, job_id);
-    combine_region_outcome(
-        Ok(()),
-        restore,
-        "Старая версия установлена, данные приложения возвращены. iPhone перезагрузится.",
-    )
+    Ok(())
 }
 
 /// Флаг отмены задачи (тот же, что выставляет «Отменить»).
@@ -19905,7 +19969,7 @@ async fn export_for_current_account(
     }
     .await;
     if operation.is_err() {
-        let resumable = take_resumable_download(job_id);
+        let resumable = take_resumable_download(job_id) || operation.as_ref().is_err_and(|e| e == download_flow::PARK);
         // Отменённую загрузку тоже оставляем для «Повторить»: движок с патчем
         // 0009 останавливается сам и кладёт проверенный кусок в download.ipa.tmp.
         // Не понадобится — уберут «Очистить» или фоновая уборка.
@@ -19947,7 +20011,14 @@ async fn process_sign_and_install_inner(
             None,
         )
         .await;
-        Some(auto_resign::resolve_renewal_device(app, input).await?)
+        let resolved = match auto_resign::resolve_renewal_device(app, input).await {
+            Err(error) if !input.unattended && error.starts_with("SIGN_IPA_DEVICE_DISCONNECTED") => {
+                let info = install_ready::device(app, job_id, 1.0, false).await?;
+                (info.udid, info.connection)
+            }
+            result => result?,
+        };
+        Some(resolved)
     } else {
         None
     };
@@ -19961,14 +20032,12 @@ async fn process_sign_and_install_inner(
         .or_else(|| selected_device_udid(app));
     // Wi-Fi сервер ставит без кабеля: iPhone скачивает приложение сам,
     // поэтому найденное устройство здесь не обязательно.
-    let server_mode = input.install
-        && load_settings(app)
-            .map(|s| s.install_method.trim().eq_ignore_ascii_case("server"))
-            .unwrap_or(false);
+    let target = install_ready::target(app, job_id).await?;
+    let server_mode = input.install && target.method == "server";
     let devices = if renewal_target.is_some() {
         Vec::new()
     } else if input.install && !server_mode {
-        list_connected_devices_inner(app).await?
+        vec![install_ready::device(app, job_id, 1.0, target.method == "wifi").await?]
     } else {
         list_connected_devices_inner(app).await.unwrap_or_default()
     };
@@ -19989,7 +20058,7 @@ async fn process_sign_and_install_inner(
             None,
         )
         .await;
-        match connected.or_else(|| devices.first()) {
+        match connected.or_else(|| devices.first().filter(|_| requested_udid.is_none() && devices.len() == 1)) {
             Some(device) => (
                 Some(device.udid.clone()),
                 device.device_name.clone().unwrap_or_else(|| "iPhone".into()),
@@ -20007,17 +20076,7 @@ async fn process_sign_and_install_inner(
             None,
         )
         .await;
-        let device = connected
-            .cloned()
-            .or_else(|| {
-                devices
-                    .iter()
-                    .find(|item| item.connection != "wifi")
-                    .cloned()
-                    .or_else(|| devices.first().cloned())
-            })
-            .ok_or_else(|| device_not_found_message())?;
-        remember_connected_device(app, &device);
+        let device = devices.first().ok_or_else(device_not_found_message)?;
         let udid = device.udid.clone();
         let name = device
             .device_name
@@ -20146,6 +20205,9 @@ async fn process_sign_and_install_inner(
         .and_then(|v| v.to_str())
         .unwrap_or("signed");
     let output_ipa = signed_dir.join(format!("{stem}-signed.ipa"));
+    let output_ipa = if output_ipa.exists() {
+        signed_dir.join(format!("{stem}-{}-signed.ipa", Uuid::new_v4()))
+    } else { output_ipa };
 
     let app_for_progress = app.clone();
     let job_id_owned = job_id.to_string();
@@ -20283,7 +20345,7 @@ async fn process_sign_and_install_inner(
         .await;
         let installed = match renewal_target.as_ref() {
             Some((udid, link)) => {
-                auto_resign::install_signed(app, job_id, &result.signed_ipa, udid, link).await
+                install_ready::renew(app, job_id, &result.signed_ipa, udid, link).await
             }
             None => install_ipa(app, job_id, &result.signed_ipa, 90.0, 99.0, None).await,
         };
@@ -20359,22 +20421,6 @@ async fn process_bank_plist_install(
     update_job(
         app,
         job_id,
-        "device",
-        3.0,
-        "Проверка iPhone…",
-        JobStatus::Running,
-        None,
-    )
-    .await;
-    push_phone("device", 3.0, "Проверяем iPhone…", "running");
-    let _device = get_device_info_inner(app).await.map_err(|e| {
-        push_phone("device", 3.0, &e, "failed");
-        e
-    })?;
-
-    update_job(
-        app,
-        job_id,
         "resolve",
         10.0,
         "Читаем .plist установки от банка…",
@@ -20444,38 +20490,24 @@ async fn process_bank_plist_install(
         "running",
     );
 
-    let app_for_progress = app.clone();
-    let job_id_owned = job_id.to_string();
-    let title_for_progress = app_title.clone();
-    bank_otp::download_ipa_file(&manifest.ipa_url, &ipa_path, move |pct| {
+    let mut flow = download_flow::Flow::new(job_id, settings.download_limit_kib, job_cancel_flag(&state, job_id));
+    flow.progress = Some(ProcessProgress::new(app.clone(), job_id.into(), "download".into(), 18.0, 80.0));
+    bank_otp::download_ipa_file(&manifest.ipa_url, &ipa_path, &flow, |pct| {
         let percent = 18.0 + (pct / 100.0) * 62.0;
         bank_creds_page::update_job_status(
-            &job_id_owned,
+            job_id,
             "download",
             percent.min(80.0),
-            &format!("Скачиваем «{title_for_progress}»… {:.0}%", pct.min(100.0)),
+            &format!("Скачиваем «{app_title}»… {:.0}%", pct.min(100.0)),
             "running",
         );
-        let app2 = app_for_progress.clone();
-        let jid = job_id_owned.clone();
-        tauri::async_runtime::spawn(async move {
-            update_job(
-                &app2,
-                &jid,
-                "download",
-                percent.min(80.0),
-                &format_download_progress_label(pct.min(100.0)),
-                JobStatus::Running,
-                None,
-            )
-            .await;
-        });
     })
     .await
     .map_err(|e| {
-        push_phone("download", 50.0, &e, "failed");
+        if e != download_flow::PARK { push_phone("download", 50.0, &e, "failed"); }
         e
     })?;
+    drop(flow);
 
     ensure_not_cancelled(&state, job_id)?;
     update_job(
@@ -20511,16 +20543,27 @@ async fn process_bank_plist_install(
     }
 }
 
+fn saved_prefix(id: &str) -> Option<u64> {
+    catalog_download_temp_dir(id).ok().into_iter().chain(catalog_download_fallback_dir(id))
+        .filter_map(|dir| fs::metadata(dir.join("download.ipa.tmp")).ok().map(|m| m.len())).max()
+}
+
 async fn install_worker(app: AppHandle) {
     loop {
+        let item = app.state::<AppState>().queue.next().await;
+        tauri::async_runtime::spawn(run_install_item(app.clone(), item));
+    }
+}
+
+async fn run_install_item(app: AppHandle, item: QueuedInstall) {
         let state = app.state::<AppState>();
-        let item = state.queue.next().await;
         let should_run = state.jobs.lock().await.get(item.id())
             .is_some_and(|job| matches!(job.status, JobStatus::Queued));
         if !should_run {
+            download_flow::clear(item.id());
             clear_cancel_flag(&state, item.id());
-            *state.queue.current.lock().await = None;
-            continue;
+            state.queue.release(item.id()).await;
+            return;
         }
         let (id, result, is_export) = match &item {
             QueuedInstall::Catalog { job_id, input } => {
@@ -20611,13 +20654,28 @@ async fn install_worker(app: AppHandle) {
                 }
             }
         };
+        if result.as_ref().is_err_and(|e| e == download_flow::PARK) {
+            let prefix = saved_prefix(&id).unwrap_or(0);
+            let mut jobs = state.jobs.lock().await;
+            if let Some(job) = jobs.get_mut(&id).filter(|_| !is_job_cancelled(&state, &id)) {
+                if download_flow::park(&id, Some(prefix)) {
+                    job.phase = "download".into();
+                    set_parked_job(job, download_flow::paused(&id));
+                    state.queue.pending.lock().await.push_front(item);
+                    state.queue.release(&id).await;
+                    return;
+                }
+            }
+        }
+        download_flow::clear(&id);
         let result = if is_job_cancelled(&state, &id) { Err("Установка отменена".into()) } else { result };
         let account_email = match &item {
             QueuedInstall::Export { input, .. } => input.export_account.clone().or_else(|| active_account_email(&app)),
             _ => active_account_email(&app),
         };
-        let device_udid = selected_device_udid(&app);
         let job_snapshot = state.jobs.lock().await.get(&id).cloned();
+        let account_email = job_snapshot.as_ref().and_then(|job| job.target.account.clone()).or(account_email);
+        let device_udid = job_snapshot.as_ref().and_then(|job| job.target.udid.clone());
         let done_message = match job_snapshot.as_ref().map(|job| job.kind.as_str()) {
             Some("open_exports") => "Папка Signum открыта",
             Some("export") => "IPA сохранён в папку экспорта",
@@ -20700,8 +20758,7 @@ async fn install_worker(app: AppHandle) {
                 .await;
             }
         }
-        *state.queue.current.lock().await = None;
-    }
+        state.queue.release(&id).await;
 }
 
 fn require_confirmed_catalog_ownership(input: &CatalogInstallInput) -> Result<(), String> {
@@ -20877,6 +20934,7 @@ async fn bank_alt_confirm_and_install(
         kind: "install".into(),
         retryable: false,
         retry_payload: None,
+        target: install_ready::Target::capture(&app).await,
     };
     state.jobs.lock().await.insert(id.clone(), job);
     register_cancel_flag(&state, &id);
@@ -20970,6 +21028,7 @@ async fn bank_alt_resume_from_cache(
         kind: "install".into(),
         retryable: false,
         retry_payload: None,
+        target: install_ready::Target::capture(&app).await,
     };
     state.jobs.lock().await.insert(id.clone(), job);
     register_cancel_flag(&state, &id);
@@ -21047,6 +21106,7 @@ async fn enqueue_catalog_install_inner(
     state: &AppState,
     input: CatalogInstallInput,
     rollback: Option<app_data_backup::RollbackRequest>,
+    target: install_ready::Target,
 ) -> Result<String, String> {
     let mut input = normalize_catalog_install_input(input)?;
     require_confirmed_catalog_ownership(&input)?;
@@ -21067,10 +21127,12 @@ async fn enqueue_catalog_install_inner(
         kind: "install".into(),
         retryable: true,
         retry_payload: Some(RetryPayload::Catalog(input.clone())),
+        target,
     };
     let mut job = job;
     if let Some(request) = rollback {
         if request.preserve_data {
+            job.target.preserve_data = true;
             job.subtitle = format!("{} · откат с сохранением данных", job.subtitle);
         }
         // План — до постановки в очередь: исполнитель может взять задачу сразу.
@@ -21088,6 +21150,7 @@ async fn enqueue_catalog_install_inner(
     persist_pending_job(
         &app,
         PendingJobRecord {
+            target: job.target.clone(),
             id: id.clone(),
             kind: "install".into(),
             title: job.title.clone(),
@@ -21117,7 +21180,8 @@ async fn enqueue_catalog_install(
     state: State<'_, AppState>,
     input: CatalogInstallInput,
 ) -> Result<String, String> {
-    enqueue_catalog_install_inner(app, state.inner(), input, None).await
+    let target = install_ready::Target::capture(&app).await;
+    enqueue_catalog_install_inner(app, state.inner(), input, None, target).await
 }
 
 /// Откат на выбранную версию. С `preserve_data`: копия данных приложения →
@@ -21135,7 +21199,8 @@ async fn enqueue_catalog_rollback(
     {
         return Err("Выберите версию, на которую откатиться.".into());
     }
-    enqueue_catalog_install_inner(app, state.inner(), input, Some(rollback)).await
+    let target = install_ready::Target::capture(&app).await;
+    enqueue_catalog_install_inner(app, state.inner(), input, Some(rollback), target).await
 }
 
 #[tauri::command]
@@ -21174,12 +21239,14 @@ async fn enqueue_catalog_export(
         kind: "export".into(),
         retryable: true,
         retry_payload: Some(RetryPayload::Export(input.clone())),
+        target: Default::default(),
     };
     state.jobs.lock().await.insert(id.clone(), job.clone());
     register_cancel_flag(&state, &id);
     persist_pending_job(
         &app,
         PendingJobRecord {
+            target: Default::default(),
             id: id.clone(),
             kind: "export".into(),
             title: job.title.clone(),
@@ -21224,12 +21291,14 @@ async fn enqueue_open_exports_folder(
         kind: "open_exports".into(),
         retryable: false,
         retry_payload: Some(RetryPayload::OpenExportsFolder),
+        target: Default::default(),
     };
     state.jobs.lock().await.insert(id.clone(), job.clone());
     register_cancel_flag(&state, &id);
     persist_pending_job(
         &app,
         PendingJobRecord {
+            target: Default::default(),
             id: id.clone(),
             kind: "open_exports".into(),
             title: job.title.clone(),
@@ -21319,13 +21388,15 @@ async fn cancel_install_job(
     drop(jobs);
     remove_pending_job(&app, &job_id);
     state.queue.pending.lock().await.retain(|item| item.id() != job_id);
-    if state.queue.current.lock().await.as_deref() != Some(job_id.as_str()) {
+    if !state.queue.active(&job_id).await {
+        download_flow::clear(&job_id);
         clear_cancel_flag(&state, &job_id);
     }
     let _ = app.emit(
         "install-progress",
         ProgressEvent {
             job_id,
+            download: None,
             phase: "cancelled".into(),
             percent: 0.0,
             message: "Установка отменена".into(),
@@ -21343,7 +21414,7 @@ async fn retry_install_job(
     state: State<'_, AppState>,
     job_id: String,
 ) -> Result<String, String> {
-    if state.queue.current.lock().await.as_deref() == Some(job_id.as_str()) {
+    if state.queue.active(&job_id).await {
         return Err("Дождитесь завершения отмены текущей операции.".into());
     }
     let original = state
@@ -21380,6 +21451,7 @@ async fn retry_install_job(
         kind: original.kind.clone(),
         retryable: original.retryable,
         retry_payload: Some(payload.clone()),
+        target: install_ready::Target { paused: false, ..original.target.clone() },
     };
     let delivery = match &payload {
         RetryPayload::Local(_, method) => *method,
@@ -21449,6 +21521,7 @@ async fn retry_install_job(
     persist_pending_job(
         &app,
         PendingJobRecord {
+            target: job.target.clone(),
             id: job_id.clone(),
             kind: if sign_input.is_some() {
                 "sign_install".into()
@@ -21518,12 +21591,14 @@ async fn enqueue_local_with_delivery(
         kind: "install".into(),
         retryable: true,
         retry_payload: Some(RetryPayload::Local(path.clone(), delivery)),
+        target: install_ready::Target::capture(&app).await,
     };
     state.jobs.lock().await.insert(id.clone(), job.clone());
     register_cancel_flag(&state, &id);
     persist_pending_job(
         &app,
         PendingJobRecord {
+            target: job.target.clone(),
             id: id.clone(),
             kind: "install".into(),
             title: job.title.clone(),
@@ -21567,8 +21642,46 @@ fn list_action_history(app: AppHandle) -> Result<Vec<ActionHistoryEntry>, String
     Ok(items)
 }
 
+#[cfg(windows)]
+fn download_is_paused(id: &str) -> bool {
+    download_flow::try_paused(id)
+}
+
+fn set_parked_job(job: &mut InstallJob, paused: bool) {
+    job.status = if paused { JobStatus::Running } else { JobStatus::Queued };
+    job.message = if paused { "Загрузка приостановлена" } else { "Ожидает загрузки" }.into();
+}
+
 #[tauri::command]
-async fn list_install_jobs(state: State<'_, AppState>) -> Result<Vec<InstallJob>, String> {
+async fn set_download_paused(app: AppHandle, job_id: String, paused: bool) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut jobs = state.jobs.lock().await;
+    let job = jobs.get_mut(&job_id).filter(|job| job.phase == "download" && matches!(job.status, JobStatus::Running | JobStatus::Queued))
+        .ok_or("Загрузка не найдена.")?;
+    if download_flow::set_paused(&job_id, paused)? {
+        set_parked_job(job, paused);
+    }
+    job.target.paused = paused;
+    if let Err(error) = install_ready::persist(&app, &job_id, &job.target) {
+        ipatool_debug_log(&format!("download pause persistence: {error}"));
+    }
+    drop(jobs);
+    state.queue.changed.notify_one();
+    #[cfg(windows)]
+    crate::windows_shell::refresh(&app);
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ListedJob {
+    #[serde(flatten)]
+    job: InstallJob,
+    #[serde(flatten)]
+    download: Option<download_flow::Stats>,
+}
+
+#[tauri::command]
+async fn list_install_jobs(state: State<'_, AppState>) -> Result<Vec<ListedJob>, String> {
     let mut jobs: Vec<_> = state.jobs.lock().await.values().cloned().collect();
     let order = state.queue.pending.lock().await.iter().map(|item| item.id().to_string()).collect::<Vec<_>>();
     jobs.sort_by_key(|job| (
@@ -21576,7 +21689,9 @@ async fn list_install_jobs(state: State<'_, AppState>) -> Result<Vec<InstallJob>
         if matches!(job.status, JobStatus::Queued) { order.iter().position(|id| id == &job.id).unwrap_or(usize::MAX) } else { 0 },
         std::cmp::Reverse(job.created_at),
     ));
-    Ok(jobs)
+    Ok(jobs.into_iter().map(|job| ListedJob {
+        download: download_flow::stats(&job.id), job,
+    }).collect())
 }
 
 #[derive(Serialize)]
@@ -21584,7 +21699,8 @@ struct QueueStatus { paused: bool, pending: usize }
 
 #[tauri::command]
 async fn get_install_queue_status(state: State<'_, AppState>) -> Result<QueueStatus, String> {
-    Ok(QueueStatus { paused: state.queue.paused.load(Ordering::Relaxed), pending: state.queue.pending.lock().await.len() })
+    let pending = state.queue.pending.lock().await.iter().filter(|item| !download_flow::paused(item.id())).count();
+    Ok(QueueStatus { paused: state.queue.paused.load(Ordering::Relaxed), pending })
 }
 
 #[tauri::command]
@@ -21607,6 +21723,7 @@ fn move_queue_item(pending: &mut VecDeque<QueuedInstall>, job_id: &str, directio
 async fn move_install_job(app: AppHandle, state: State<'_, AppState>, job_id: String, direction: i32) -> Result<(), String> {
     let mut pending = state.queue.pending.lock().await;
     move_queue_item(&mut pending, &job_id, direction)?;
+    let _guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(&app);
     cache.pending_jobs.sort_by_key(|record| pending.iter().position(|item| item.id() == record.id).unwrap_or(0));
     save_cache(&app, &cache)
@@ -21615,7 +21732,12 @@ async fn move_install_job(app: AppHandle, state: State<'_, AppState>, job_id: St
 #[tauri::command]
 async fn cancel_pending_install_jobs(app: AppHandle) -> Result<usize, String> {
     let state = app.state::<AppState>();
-    let ids: Vec<_> = state.queue.pending.lock().await.drain(..).map(|item| item.id().to_string()).collect();
+    let mut ids = Vec::new();
+    state.queue.pending.lock().await.retain(|item| {
+        if download_flow::paused(item.id()) { return true; }
+        ids.push(item.id().to_string());
+        false
+    });
     let mut cancelled = 0;
     for id in ids {
         if cancel_install_job(app.clone(), app.state::<AppState>(), id.clone()).await.is_ok() { cancelled += 1; }
@@ -21676,10 +21798,10 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
     // не пойдёт по кругу.
     cache.pending_jobs = records
         .iter()
-        .filter(|record| record.resume_attempts < MAX_PENDING_JOB_RESUMES)
+        .filter(|record| record.target.paused || record.resume_attempts < MAX_PENDING_JOB_RESUMES)
         .cloned()
         .map(|mut record| {
-            record.resume_attempts += 1;
+            if !record.target.paused { record.resume_attempts += 1; }
             record
         })
         .chain(new_jobs)
@@ -21687,7 +21809,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
     let _ = save_cache(&app, &cache);
     let state = app.state::<AppState>();
     for record in records {
-        let exhausted = record.resume_attempts >= MAX_PENDING_JOB_RESUMES;
+        let exhausted = !record.target.paused && record.resume_attempts >= MAX_PENDING_JOB_RESUMES;
         let mut job = InstallJob {
             id: record.id.clone(),
             title: record.title.clone(),
@@ -21713,6 +21835,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
                 "sign_install" => record.sign_input.clone().map(RetryPayload::SignAndInstall),
                 _ => None,
             },
+            target: record.target.clone(),
         };
         if exhausted {
             job.status = JobStatus::Failed;
@@ -21727,6 +21850,11 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             diag_log::note("queue", &format!("{}: не возобновлена — {} перезапуска подряд", record.id, record.resume_attempts));
             state.jobs.lock().await.insert(record.id.clone(), job);
             continue;
+        }
+        if job.target.paused && matches!(job.retry_payload, Some(RetryPayload::Catalog(_) | RetryPayload::Export(_))) {
+            download_flow::restore_paused(&record.id, saved_prefix(&record.id));
+            job.phase = "download".into();
+            set_parked_job(&mut job, true);
         }
         let failed_copy = job.clone();
         state.jobs.lock().await.insert(record.id.clone(), job);
@@ -21763,6 +21891,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
         } else {
             // Запись без входных данных (старый формат или повреждённый кэш):
             // раньше задача навсегда висела «В очереди».
+            download_flow::clear(&record.id);
             clear_cancel_flag(&state, &record.id);
             remove_pending_job(&app, &record.id);
             let mut failed = failed_copy;
@@ -21893,6 +22022,8 @@ fn delete_cached_ipa(app: AppHandle, input: CachedIpaInput) -> Result<(), String
 
 #[tauri::command(async)]
 fn clear_cache(app: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    app_data_backup::preview_cache::clear(&app);
     // Сохранённые списки истории покупок — тоже кэш: после очистки страница
     // «Аккаунт» запросит историю у Apple заново.
     history_secrets::delete_all_history_apps_caches();
@@ -22401,9 +22532,11 @@ fn toggle_frozen_app(app: AppHandle, app_id: String) -> Result<Vec<String>, Stri
 
 /// Everything the catalog says is newer than what the iPhone has.
 #[tauri::command]
-async fn list_app_updates(app: AppHandle) -> Result<Vec<AppUpdateFoundEvent>, String> {
-    require_auth(&app)?;
-    collect_app_updates(&app).await
+async fn list_app_updates(app: AppHandle, requests: State<'_, CatalogRequests>, request_id: String) -> Result<Vec<AppUpdateFoundEvent>, String> {
+    requests.run(request_id, async {
+        require_auth(&app)?;
+        device_insights::idle(&app, collect_app_updates(&app)).await.unwrap_or_else(|| Ok(Vec::new()))
+    }).await
 }
 
 /// Ceiling on one bulk request. Each app still costs a full ownership probe,
@@ -22440,6 +22573,8 @@ async fn enqueue_catalog_installs(
     input: CatalogInstallManyInput,
 ) -> Result<CatalogInstallManyResult, String> {
     require_auth(&app)?;
+    let target = install_ready::Target::capture(&app).await;
+    let ios = device_insights::catalog_ios(&app);
     let mut job_ids = Vec::new();
     let mut skipped = Vec::new();
     for app_id in input.app_ids.iter().take(MAX_BULK_INSTALL) {
@@ -22447,13 +22582,14 @@ async fn enqueue_catalog_installs(
         if app_id.is_empty() {
             continue;
         }
-        let offer = match resolve_catalog_install(
+        let offer = match resolve_catalog_offer(
             app.clone(),
             app.state::<AppState>(),
             ResolveCatalogInput {
                 app_id: app_id.clone(),
                 restore_only: false,
             },
+            ios.clone(),
         )
         .await
         {
@@ -22488,6 +22624,7 @@ async fn enqueue_catalog_installs(
                 temporary_region: None,
             },
             None,
+            target.clone(),
         )
         .await;
         match queued {
@@ -25287,12 +25424,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paused_download_yields_only_its_own_queue_slot() {
+        let queue = InstallQueue::default();
+        let id = "paused-download-test";
+        let flow = download_flow::Flow::new(id, 0, Default::default());
+        download_flow::record(id, 42, Some(100));
+        assert!(!download_flow::set_paused(id, true).unwrap());
+        assert!(download_flow::stop_requested(id));
+        drop(flow);
+        assert!(download_flow::park(id, Some(30)));
+        for key in [id, "next-download-test"] {
+            queue.send(QueuedInstall::OpenExportsFolder { job_id: key.into() }).await.unwrap();
+        }
+        assert_eq!(queue.next().await.id(), "next-download-test");
+        queue.release("next-download-test").await;
+        assert!(!queue.paused.load(Ordering::Relaxed));
+        assert!(download_flow::set_paused(id, false).unwrap());
+        assert_eq!(queue.next().await.id(), id);
+        download_flow::clear(id);
+        assert!(download_flow::set_paused(id, true).is_err());
+    }
+
+    #[tokio::test]
     async fn queue_pause_reorder_and_cancel_do_not_start_waiting_jobs() {
         let queue = InstallQueue::default();
         for id in ["a", "b", "c"] {
             queue.send(QueuedInstall::OpenExportsFolder { job_id: id.into() }).await.unwrap();
         }
         assert_eq!(queue.next().await.id(), "a");
+        queue.release("a").await;
         queue.paused.store(true, Ordering::Relaxed);
         move_queue_item(&mut *queue.pending.lock().await, "c", -1).unwrap();
         assert!(tokio::time::timeout(Duration::from_millis(30), queue.next()).await.is_err());
@@ -27238,6 +27398,8 @@ fn main() {
                 ipatool_debug_log(&ipatool_session_diag());
             }
             setup_tray(&app.handle())?;
+            #[cfg(windows)]
+            windows_shell::init(app.handle());
             if drop_retired_engine_session(&app.handle()) {
                 LEGACY_LOGOUT_NOTICE.store(true, Ordering::SeqCst);
             }
@@ -27260,6 +27422,8 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 if silent_start {
                     let _ = window.hide();
+                    #[cfg(windows)]
+                    windows_shell::set_in_tray(&window, true);
                 }
                 #[cfg(target_os = "macos")]
                 {
@@ -27322,10 +27486,9 @@ fn main() {
             take_legacy_logout_notice,
             macos_install_location_hint,
             take_session_expired_notice,
-            purchase_app_only,
             prefetch_app_license,
             purchase_apps_on_accounts,
-            install_server::start_install_server,
+            install_ready::start_verified_install_server,
             install_server::stop_install_server,
             install_server::get_install_server_state,
             set_install_method,
@@ -27335,6 +27498,8 @@ fn main() {
             engine_home::import_ipa_downloader_account,
             fetch_catalog,
             fetch_catalog_feed,
+            cached_catalog_feed,
+            catalog_media::public_catalog_image,
             app_transfer::preview_app_transfer,
             app_transfer::enqueue_app_transfer,
             fetch_tb_activation,
@@ -27396,6 +27561,9 @@ fn main() {
             bank_alt_stop_page,
             list_connected_devices,
             device_battery,
+            device_insights::device_storage,
+            device_insights::catalog_device,
+            device_insights::catalog_installed_apps,
             select_device,
             get_device_info,
             trust_device,
@@ -27424,6 +27592,7 @@ fn main() {
             cancel_install_job,
             retry_install_job,
             list_install_jobs,
+            set_download_paused,
             get_install_queue_status,
             set_install_queue_paused,
             move_install_job,

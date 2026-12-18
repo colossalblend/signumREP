@@ -3,7 +3,8 @@ import {
   Check, CheckCircle2, ChevronDown, FileArchive, FolderOpen, LoaderCircle,
   Package, RefreshCw, Save, Settings2, ShieldCheck, Smartphone, Trash2, Upload, X, Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readAppleAuth } from "../lib/appleAccounts";
 import { useNavigate } from "react-router-dom";
 import AutoResignPanel from "../components/AutoResignPanel";
 import Checkbox from "../components/Checkbox";
@@ -64,16 +65,19 @@ export default function IpaSigning() {
     setOptions(prev => ({ ...prev, [key]: value }));
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refreshId = useRef(0);
+  const refresh = useCallback(async (force = false) => {
+    const id = ++refreshId.current;
     setLoading(true);
     setError("");
     try {
       const [status, list, settings] = await Promise.all([
-        command<AuthStatus>("get_auth_status"),
+        readAppleAuth(force),
         // No iPhone is fine here: signing can still export the IPA.
         command<DeviceInfo[]>("list_connected_devices").catch(() => [] as DeviceInfo[]),
         command<{ selected_device_udid?: string; exports_dir?: string }>("get_settings"),
       ]);
+      if (id !== refreshId.current) return;
       setAuth(status);
       setDevices(list);
       setUdid(current => {
@@ -82,15 +86,20 @@ export default function IpaSigning() {
         if (saved && list.some(d => d.udid === saved)) return saved;
         return list[0]?.udid || "";
       });
-      if (!outputDir && settings.exports_dir) setOutputDir(settings.exports_dir);
+      setOutputDir(current => current || settings.exports_dir || "");
     } catch (e) {
-      setError(errorMessage(e));
+      if (id === refreshId.current) setError(errorMessage(e));
     } finally {
-      setLoading(false);
+      if (id === refreshId.current) setLoading(false);
     }
-  }, [outputDir]);
+  }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    const changed = () => { setAuth(null); void refresh(); };
+    void refresh();
+    window.addEventListener("signum:account-changed", changed);
+    return () => { ++refreshId.current; window.removeEventListener("signum:account-changed", changed); };
+  }, [refresh]);
 
   useEffect(() => {
     command<SavedCertInfo[]>("list_custom_certs").then(setSavedCerts).catch(() => setSavedCerts([]));
@@ -117,7 +126,7 @@ export default function IpaSigning() {
       if (!options.auto_bundle_id && !options.custom_bundle_id?.trim()) return false;
       return true;
     }
-    return !!udid;
+    return true;
   }, [ipaPath, inspect, needsSign, signingReady, install, udid, saveSigned, options]);
 
   async function chooseIpa() {
@@ -217,7 +226,7 @@ export default function IpaSigning() {
         title="IPA-файл"
         subtitle="Выберите файл на компьютере. Signum покажет, что с ним делать."
         actions={
-          <button type="button" className="btn-secondary" onClick={() => void refresh()} disabled={loading || busy}>
+          <button type="button" className="btn-secondary" onClick={() => void refresh(true)} disabled={loading || busy}>
             <RefreshCw size={15} className={loading ? "animate-spin" : undefined} />
             Обновить
           </button>
@@ -523,7 +532,7 @@ export default function IpaSigning() {
             <p className="mt-3 text-sm text-slate-500">
               {needsSign
                 ? "iPhone не подключён. Чтобы сохранить файл после подписи, телефон не нужен. Чтобы сразу установить — подключите кабель."
-                : "Подключите iPhone кабелем, чтобы поставить этот файл."}
+                : "Можно добавить файл в очередь. Установка начнётся после подключения iPhone."}
             </p>
           </div>
         ) : (
@@ -832,7 +841,7 @@ export default function IpaSigning() {
           <span className="text-xs text-amber-300/90">Выберите установку или сохранение файла</span>
         )}
         {!needsSign && inspect && inspect.kind !== "invalid" && !udid && (
-          <span className="text-xs text-amber-300/90">Подключите iPhone, чтобы поставить файл</span>
+          <span className="text-xs text-muted">Установка после подключения iPhone</span>
         )}
       </div>
 

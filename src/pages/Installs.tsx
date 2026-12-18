@@ -2,10 +2,13 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowDown, ArrowUp, ArrowUpCircle, ArrowUpRight, CheckCircle2, CircleDashed, Copy, Download, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2, X, XCircle } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useTabTransition } from "../lib/cardMotion";
+import { catalogCommand } from "../lib/catalogRequest";
 import ActivationModal from "../components/ActivationModal";
 import PageHeader from "../components/PageHeader";
 import { Skeleton } from "../components/Skeleton";
 import { hydrateActivation, takePendingPostInstallActivation } from "../lib/activation";
+import { formatBytes } from "../lib/appData";
 import { command, errorMessage } from "../lib/tauri";
 import { tourInstallJob, useTourDemo, useTourSignal } from "../lib/tourStore";
 import { formatMinIos } from "../lib/format";
@@ -22,6 +25,9 @@ const TOUR_FRAMES: Array<[number, InstallJob["phase"]]> = [
 function statusLabel(job: InstallJob): string {
   const exportJob = job.kind === "export";
   if (job.status === "running") {
+    if (job.phase === "waiting_device") return "Ожидание подключения iPhone";
+    if (job.phase === "verifying") return "Проверка IPA";
+    if (job.phase === "download") return job.paused ? "На паузе" : "Загрузка";
     if (job.phase === "auth" || job.phase === "cert" || job.phase === "sign") return "Подпись";
     if (job.phase === "install") return "Установка";
     if (job.phase === "device") return "Устройство";
@@ -96,15 +102,17 @@ export default function Installs() {
     const onVisible = () => { if (!document.hidden) void load(); };
     document.addEventListener("visibilitychange", onVisible);
     const unlisten = listen<ProgressEvent>("install-progress", ({ payload }) => {
+      if (document.hidden) return; // onVisible fetches the latest snapshot once.
       // Новая задача — перечитываем список. Вызов вынесен из функции-апдейтера:
       // в StrictMode React вызывает её дважды, и запрос уходил бы два раза.
       if (!jobsRef.current.some(j => j.id === payload.job_id)) {
         void load();
         return;
       }
-      setJobs(current => {
-        return current.map(job => job.id === payload.job_id ? { ...job, phase: payload.phase, percent: payload.percent, message: payload.message, status: payload.status, error: payload.error, error_hint: payload.error_hint } : job);
-      });
+      const { job_id, ...progress } = payload;
+      setJobs(current => current.map(job => job.id === job_id
+        ? { ...job, ...progress, error: progress.error, error_hint: progress.error_hint }
+        : job));
       if (payload.status === "done") {
         tryShowPostInstallActivation(payload.job_id);
       }
@@ -151,21 +159,30 @@ export default function Installs() {
   const [updatesBusy, setUpdatesBusy] = useState(false);
   const [updatesError, setUpdatesError] = useState("");
   const [jobFilter, setJobFilter] = useState<"all" | "active" | "failed" | "done">("all");
+  const resultsRef = useTabTransition(jobFilter);
+  const updatesRequest = useRef<AbortController | null>(null);
 
   const loadUpdates = useCallback(async () => {
+    updatesRequest.current?.abort();
+    const request = new AbortController();
+    updatesRequest.current = request;
     setUpdatesBusy(true);
     setUpdatesError("");
     try {
-      setUpdates(await command<AppUpdateFoundEvent[]>("list_app_updates"));
+      setUpdates(await catalogCommand<AppUpdateFoundEvent[]>("list_app_updates", {}, request.signal));
     } catch (e) {
+      if (request.signal.aborted) return;
       setUpdatesError(errorMessage(e));
       setUpdates([]);
     } finally {
-      setUpdatesBusy(false);
+      if (!request.signal.aborted) setUpdatesBusy(false);
     }
   }, []);
 
-  useEffect(() => { void loadUpdates(); }, [loadUpdates]);
+  useEffect(() => {
+    void loadUpdates();
+    return () => updatesRequest.current?.abort();
+  }, [loadUpdates]);
 
   async function installUpdates(items: AppUpdateFoundEvent[]) {
     if (items.length === 0 || updatesBusy) return;
@@ -191,7 +208,7 @@ export default function Installs() {
 
   // Стабильный колбэк для memo-строк заданий: прогресс одного задания не должен
   // перерисовывать весь список.
-  const reloadJobs = useCallback(() => { void load(); }, [load]);
+  const reloadJobs = useCallback(async () => { await load(); }, [load]);
   const shownJobs = useMemo(() => (tourJob ? [tourJob, ...jobs] : jobs), [jobs, tourJob]);
   const filteredJobs = useMemo(() => shownJobs.filter(job => {
     if (jobFilter === "active") return job.status === "queued" || job.status === "running";
@@ -218,7 +235,7 @@ export default function Installs() {
     <PageHeader
       title="Установки"
       subtitle={active
-        ? `${active} активных задач`
+        ? `Активные задачи · ${active}`
         : updates.length > 0
           ? `${updates.length} приложений на iPhone можно обновить`
           : "Очередь загрузок и установок"}
@@ -281,9 +298,9 @@ export default function Installs() {
     <div className="mt-8">
       {shownJobs.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap gap-2">
+          <div className="filter-tabs flex flex-wrap gap-2">
             {([["all", "Все"], ["active", "Активные"], ["failed", "Ошибки"], ["done", "Завершённые"]] as const).map(([value, label]) => (
-              <button key={value} type="button" onClick={() => setJobFilter(value)} className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${jobFilter === value ? "bg-brand-500/20 text-brand-200 ring-1 ring-brand-400/30" : "bg-white/[0.04] text-slate-500 hover:bg-white/[0.07] hover:text-white"}`}>
+              <button key={value} type="button" aria-pressed={jobFilter === value} onClick={() => setJobFilter(value)} className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${jobFilter === value ? "bg-brand-500/20 text-brand-200 ring-1 ring-brand-400/30" : "bg-white/[0.04] text-slate-500 hover:bg-white/[0.07] hover:text-white"}`}>
                 {label}
               </button>
             ))}
@@ -295,6 +312,7 @@ export default function Installs() {
           )}
         </div>
       )}
+      <div ref={resultsRef}>
       {!jobsLoaded && shownJobs.length === 0 ? (
         <div role="status" aria-label="Загрузка очереди" className="space-y-3">
           {[0, 1].map(i => (
@@ -324,6 +342,7 @@ export default function Installs() {
           </div>
         </div>
       ) : filteredJobs.map(job => <div className="cv-row mb-3" key={job.id}><JobRow job={job} demo={job.id === tourInstallJob.id} onChanged={reloadJobs} /></div>)}
+      </div>
     </div>
     {history.length > 0 && (
       <section className="mt-10">
@@ -355,11 +374,34 @@ export default function Installs() {
   </div>;
 }
 
-function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChanged: () => void; demo?: boolean }) {
+function formatEta(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes >= 60) return `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`;
+  return minutes ? `${minutes} мин ${seconds % 60} с` : `${seconds} с`;
+}
+
+function DownloadStats({ job }: { job: InstallJob }) {
+  const { downloaded_bytes: received, total_bytes: total, speed_bps: speed, eta_seconds: eta } = job;
+  const size = (n: number) => <span title={`${n.toLocaleString("ru-RU")} Б`}>{formatBytes(n)}</span>;
+  return <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs tabular-nums">
+    <span className="font-medium">
+      {received != null ? <>Скачано {size(received)}{total != null && <> из {size(total)}</>}</> : total != null && <>Размер {size(total)}</>}
+    </span>
+    {!job.paused && speed != null && <span>{formatBytes(speed)}/с</span>}
+    {!job.paused && eta != null && eta > 0 && <span className="text-muted">Осталось {formatEta(Math.ceil(eta))}</span>}
+  </div>;
+}
+
+function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChanged: () => Promise<void>; demo?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
-  const Icon = job.status === "done" ? CheckCircle2 : job.status === "failed" ? XCircle : job.status === "cancelled" ? X : job.status === "running" ? LoaderCircle : CircleDashed;
-  const tone = job.status === "done" ? "text-emerald-400" : job.status === "failed" ? "text-rose-400" : job.status === "cancelled" ? "text-slate-500" : job.status === "running" ? "text-brand-300" : "text-slate-500";
+  const running = job.status === "running";
+  const downloading = running && job.phase === "download";
+  const paused = downloading && job.paused;
+  const waiting = running && job.phase === "waiting_device";
+  const verifying = running && job.phase === "verifying";
+  const Icon = paused ? Pause : job.status === "done" ? CheckCircle2 : job.status === "failed" ? XCircle : job.status === "cancelled" ? X : running && !waiting ? LoaderCircle : CircleDashed;
+  const tone = job.status === "done" ? "text-emerald-700 dark:text-emerald-400" : job.status === "failed" ? "text-rose-700 dark:text-rose-400" : running && !paused && !waiting ? "text-brand-600 dark:text-brand-300" : "text-muted";
   const exportJob = job.kind === "export" || job.kind === "open_exports";
   const details = job.error
     ? exportJob && job.error.startsWith("Не удалось выполнить операцию. Проверьте Apple ID, подключение iPhone")
@@ -369,7 +411,24 @@ function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChang
   // Подсказка из Rust точнее общей; если в тексте ошибки уже есть «Что сделать» — не дублируем.
   const actionHint = !job.error ? "" : job.error_hint ?? (/что сделать/i.test(details) ? "" : errorHint(details, exportJob));
   const canCancel = job.status === "queued" || job.status === "running";
-  const indeterminate = job.status === "running" && job.percent < 1;
+  const hasStats = downloading && (job.downloaded_bytes != null || job.total_bytes != null || job.speed_bps != null || job.eta_seconds != null);
+  const percent = hasStats && job.downloaded_bytes != null && job.total_bytes != null && job.total_bytes > 0
+    ? Math.min(100, 100 * job.downloaded_bytes / job.total_bytes)
+    : hasStats ? null : job.percent;
+  const indeterminate = running && (percent == null || (!hasStats && percent < 1));
+  const showBar = !waiting && !verifying && !(paused && indeterminate) && job.status !== "queued";
+
+  async function togglePause() {
+    setBusy(true);
+    try {
+      await command<void>("set_download_paused", { jobId: job.id, paused: !paused });
+      await onChanged();
+    } catch (e) {
+      window.alert(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function cancel() {
     setBusy(true);
@@ -427,16 +486,33 @@ function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChang
       <button className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={busy} onClick={() => void move(-1)} aria-label={`Поднять ${job.title} в очереди`}><ArrowUp size={13} />Выше</button>
       <button className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={busy} onClick={() => void move(1)} aria-label={`Опустить ${job.title} в очереди`}><ArrowDown size={13} />Ниже</button>
     </div>}
-    <div className="flex items-start gap-4"><div className={`mt-0.5 rounded-xl bg-white/5 p-3 ${tone}`}><Icon size={20} className={job.status === "running" ? "animate-spin" : ""} /></div>
-      <div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-4"><div><h3 className="font-semibold text-slate-100">{job.title}</h3><p className="mt-0.5 text-xs text-slate-600">{job.subtitle}</p></div><div className="flex shrink-0 items-center gap-2"><div className={`text-xs font-semibold ${tone}`}>{statusLabel(job)} · {Math.round(job.percent)}%</div>{canCancel && <button disabled={busy} onClick={() => void cancel()} className="btn-secondary px-2.5 py-1.5 text-[11px]"><X size={13} />Отменить</button>}{job.status === "failed" && job.retryable && <button disabled={busy} onClick={() => void retry()} className="btn-secondary px-2.5 py-1.5 text-[11px]"><RotateCcw size={13} />Повторить</button>}{job.kind === "export" && job.status === "done" && <button type="button" onClick={() => void command<void>("open_exports_folder")} className="btn-secondary px-2.5 py-1.5 text-[11px]">Папка</button>}</div></div>
-        <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-white/[0.055]">
+    <div className="flex items-start gap-4"><div className={`mt-0.5 rounded-xl bg-white/5 p-3 ${tone}`}><Icon size={20} className={Icon === LoaderCircle ? "motion-safe:animate-spin" : ""} /></div>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-auto break-words"><h3 className="font-semibold">{job.title}</h3><p className="mt-0.5 text-xs text-muted">{job.subtitle}</p></div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className={`text-xs font-semibold tabular-nums ${tone}`}>
+              {statusLabel(job)}{showBar && !indeterminate && percent != null && ` · ${Math.floor(percent)}%`}
+            </div>
+            {downloading && !demo && (job.can_pause || paused) && (
+              <button type="button" disabled={busy} onClick={() => void togglePause()} className="btn-secondary px-3 py-1.5 text-xs"
+                aria-label={`${paused ? "Продолжить" : "Приостановить"} загрузку ${job.title}`}>
+                {paused ? <><Play size={14} />Продолжить</> : <><Pause size={14} />Пауза</>}
+              </button>
+            )}
+            {canCancel && <button disabled={busy} onClick={() => void cancel()} className="btn-secondary px-3 py-1.5 text-xs"><X size={13} />Отменить</button>}
+            {job.status === "failed" && job.retryable && <button disabled={busy} onClick={() => void retry()} className="btn-secondary px-2.5 py-1.5 text-[11px]"><RotateCcw size={13} />Повторить</button>}
+            {job.kind === "export" && job.status === "done" && <button type="button" onClick={() => void command<void>("open_exports_folder")} className="btn-secondary px-2.5 py-1.5 text-[11px]">Папка</button>}
+          </div>
+        </div>
+        {showBar && <div role="progressbar" aria-label={job.title} aria-valuenow={indeterminate ? undefined : percent ?? undefined} className="mt-4 h-1.5 overflow-hidden rounded-full bg-slate-500/15">
           {indeterminate ? (
             <div className="signum-progress-indeterminate h-full w-2/5 rounded-full bg-brand-gradient" />
           ) : (
-            <div className={`h-full rounded-full transition-all duration-300 ${job.status === "failed" ? "bg-rose-500" : job.status === "done" ? "bg-emerald-400" : job.status === "cancelled" ? "bg-slate-600" : "bg-brand-gradient"}`} style={{ width: `${job.percent}%` }} />
+            <div className={`h-full rounded-full motion-safe:transition-[width] motion-safe:duration-300 ${job.status === "failed" ? "bg-rose-500" : job.status === "done" ? "bg-emerald-400" : job.status === "cancelled" || paused ? "bg-slate-500" : "bg-brand-500"}`} style={{ width: `${percent}%` }} />
           )}
-        </div>
-        {job.status === "failed" && details ? (
+        </div>}
+        {hasStats ? <DownloadStats job={job} /> : job.status === "failed" && details ? (
           <div className="mt-3 rounded-xl border border-rose-400/15 bg-rose-500/[0.06] p-3">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -449,10 +525,7 @@ function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChang
             </div>
           </div>
         ) : (
-          <div className="mt-2.5 text-[11px]">
-            <span className={`min-w-0 truncate ${job.status === "running" ? "text-slate-300" : "text-slate-500"}`}>{details}</span>
-
-          </div>
+          !paused && details && details !== statusLabel(job) && <p className="mt-2 break-words text-xs text-muted">{details}</p>
         )}
 
 
