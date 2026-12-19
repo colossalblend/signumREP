@@ -103,8 +103,11 @@ else
   exit 1
 fi
 
-# Несколько проходов monkey с разными зёрнами: каждый останавливается на
-# первом падении, следующий начинает с нового запуска.
+# Физические клавиши отдельно от сенсорной нагрузки. В API 30 серии пакетных
+# событий виртуального трекбола (source=0x10004) забивают очередь InputDispatcher.
+adb shell input keyevent KEYCODE_TAB KEYCODE_DPAD_RIGHT KEYCODE_DPAD_LEFT KEYCODE_DPAD_DOWN KEYCODE_DPAD_UP
+shot keyboard-focus
+# Каждый проход останавливается на первом падении, следующий начинает с нового запуска.
 for seed in 11 22 33 44 55; do
   adb shell am force-stop "$PKG"
   adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
@@ -139,9 +142,8 @@ awk -v pkg="$PKG" '
 for f in "$OUT"/monkey-*.txt; do
   awk -v pkg="$PKG" 'index($0, "// CRASH: " pkg) { on = 1 } on { print; if (++n > 40) { on = 0; n = 0 } }' "$f" >> "$OUT/crashes.txt"
 done
-# ANR — отдельно: на эмуляторе с программной отрисовкой они бывают и у
-# системных приложений, это сигнал о тормозах, а не падение.
-grep -h "ANR in $PKG\|Reason: Input dispatching" "$OUT/logcat.txt" "$OUT"/monkey-*.txt 2>/dev/null | sort -u > "$OUT/anr.txt"
+# Фиксируем ANR Signum, не приписывая ему зависания оболочки Android.
+grep -hF -e "ANR in $PKG" -e "// NOT RESPONDING: $PKG" "$OUT/logcat.txt" "$OUT"/monkey-*.txt 2>/dev/null | sort -u > "$OUT/anr.txt"
 echo "anr_lines=$(wc -l < "$OUT/anr.txt")" >> "$OUT/status.txt"
 
 # Обратная трассировка по карте R8, если она пришла вместе с APK.

@@ -156,7 +156,7 @@ jobs:
             exit 1
           fi
           failed=0
-          for check in install=ok ipatool=ok launch=alive queue_service=alive 'scenario dead_steps=none' monkey_{11,22,33,44,55}=ok crash_lines=0; do
+          for check in install=ok ipatool=ok launch=alive queue_service=alive 'scenario dead_steps=none' monkey_{11,22,33,44,55}=ok crash_lines=0 anr_lines=0; do
             if ! grep -Fxq "$check" out/status.txt; then
               echo "::error::Smoke: ожидалось $check (см. android-smoke-logs)"
               failed=1
