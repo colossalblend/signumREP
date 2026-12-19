@@ -1,7 +1,5 @@
-// Wi-Fi сервер установки: раздаём IPA по локальной сети, iPhone ставит
-// приложение сам через itms-services. Альтернатива USB-кабелю на случай,
-// когда кабеля нет под рукой: Signum поднимает HTTP-сервер, рисует QR,
-// человек открывает ссылку на iPhone и жмёт «Установить».
+// QR раздаёт файл по локальной сети. Перейти к установке на доверенном
+// устройстве можно только из интерфейса Signum, не запросом к HTTP-серверу.
 
 use serde::Serialize;
 use std::io::Read;
@@ -28,8 +26,9 @@ pub struct InstallServerState {
     pub version: String,
     pub size: u64,
     pub downloaded: u64,
-    /// iPhone скачал приложение целиком (дальше ставит сам).
+    /// Передан файл целиком. Подтверждение установки приходит отдельно от iOS.
     pub complete: bool,
+    pub can_install: bool,
     /// Сервер остановлен — модалку в интерфейсе можно закрыть.
     pub stopped: bool,
 }
@@ -38,6 +37,8 @@ struct Server {
     state: InstallServerState,
     downloaded: Arc<AtomicU64>,
     complete: Arc<AtomicBool>,
+    handoff: bool,
+    finish: bool,
     shutdown: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -57,6 +58,7 @@ fn snapshot(server: &Server, stopped: bool) -> InstallServerState {
         size: server.state.size,
         downloaded: server.downloaded.load(Ordering::Relaxed),
         complete: server.complete.load(Ordering::Relaxed),
+        can_install: server.state.can_install,
         stopped,
     }
 }
@@ -129,15 +131,15 @@ fn ipa_metadata(path: &Path) -> (String, String, String) {
     fallback
 }
 
-/// Поднимает сервер для указанного IPA. Уже работающий сервер останавливает.
+/// Действующая ссылка относится только к одной задаче очереди.
 fn start_server(
     app: &AppHandle,
     ipa: &Path,
     title: Option<String>,
     bundle_id: Option<String>,
     version: Option<String>,
+    can_install: bool,
 ) -> Result<InstallServerState, String> {
-    stop_server_inner(app);
     let size = std::fs::metadata(ipa)
         .map_err(|_| "Файл приложения не найден".to_string())?
         .len();
@@ -156,7 +158,7 @@ fn start_server(
         .unwrap_or(meta_version);
 
     let ip = local_ip().ok_or("Не удалось определить локальный IP-адрес")?;
-    let listener = std::net::TcpListener::bind(("0.0.0.0", 0))
+    let listener = std::net::TcpListener::bind((ip.as_str(), 0))
         .map_err(|e| format!("Не удалось открыть порт: {e}"))?;
     let port = listener.local_addr().map_err(|e| format!("Не удалось определить порт: {e}"))?.port();
     // Блокирующий слушатель уходит в tokio — так проще, чем тащить async bind
@@ -166,7 +168,7 @@ fn start_server(
         .map_err(|e| format!("Сервер: {e}"))?;
     let listener = tokio::net::TcpListener::from_std(listener)
         .map_err(|e| format!("Сервер: {e}"))?;
-    let url = format!("http://{ip}:{port}");
+    let url = format!("http://{ip}:{port}/{}", uuid::Uuid::new_v4());
 
     let state = InstallServerState {
         url: url.clone(),
@@ -176,6 +178,7 @@ fn start_server(
         size,
         downloaded: 0,
         complete: false,
+        can_install,
         stopped: false,
     };
     let downloaded = Arc::new(AtomicU64::new(0));
@@ -185,8 +188,13 @@ fn start_server(
 
     {
         let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_some() {
+            return Err("Завершите предыдущую передачу по Wi-Fi и повторите задачу.".into());
+        }
         *guard = Some(Server {
-            state,
+            state: state.clone(),
+            handoff: false,
+            finish: false,
             downloaded: Arc::clone(&downloaded),
             complete: Arc::clone(&complete),
             shutdown: Arc::clone(&shutdown),
@@ -208,6 +216,11 @@ fn start_server(
                 accepted = listener.accept() => accepted,
             };
             let Ok((stream, _)) = accepted else { break };
+            let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(server) = guard.as_mut().filter(|s| s.state.url == base_url) else { break };
+            let mut tasks = server.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            tasks.retain(|t| !t.is_finished());
+            if tasks.len() >= 8 { continue; }
             let conn_app = app_handle.clone();
             let conn_ipa = ipa_owned.clone();
             let conn_base = base_url.clone();
@@ -226,28 +239,18 @@ fn start_server(
                 )
                 .await;
             });
-            let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match guard.as_mut() {
-                Some(server) => server.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle),
-                None => break,
-            }
+            tasks.push(handle);
         }
     });
-    if let Some(server) = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+    if let Some(server) = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut().filter(|s| s.state.url == url) {
         server.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(accept);
+    } else {
+        accept.abort();
+        return Err("Установка отменена".into());
     }
 
     emit_state(app);
-    Ok(InstallServerState {
-        url,
-        title,
-        bundle_id: bundle,
-        version,
-        size,
-        downloaded: 0,
-        complete: false,
-        stopped: false,
-    })
+    Ok(state)
 }
 
 #[tauri::command]
@@ -261,12 +264,30 @@ pub async fn start_install_server(
     let ipa = PathBuf::from(&ipa_path);
     // Блокирующая работа с файлами мала (open + чтение Info.plist), поэтому
     // спокойно делаем её в async-команде.
-    start_server(&app, &ipa, title, bundle_id, version)
+    start_server(&app, &ipa, title, bundle_id, version, false)
 }
 
 #[tauri::command]
-pub fn stop_install_server(app: AppHandle) -> Result<(), String> {
-    stop_server_inner(&app);
+pub fn stop_install_server(app: AppHandle, url: String) -> Result<(), String> {
+    {
+        let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(server) = guard.as_mut().filter(|s| s.state.url == url && s.state.can_install) {
+            if server.complete.load(Ordering::Relaxed) {
+                server.finish = true;
+                return Ok(());
+            }
+        }
+    }
+    stop_server_inner(&app, &url);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn install_shared_ipa(url: String) -> Result<(), String> {
+    let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let server = guard.as_mut().filter(|s| s.state.url == url && s.state.can_install && !s.handoff && !s.finish)
+        .ok_or("Сеанс передачи уже завершён.")?;
+    server.handoff = true;
     Ok(())
 }
 
@@ -275,10 +296,10 @@ pub fn get_install_server_state() -> Option<InstallServerState> {
     servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|s| snapshot(s, false))
 }
 
-fn stop_server_inner(app: &AppHandle) {
+fn stop_server_inner(app: &AppHandle, url: &str) {
     let payload = {
         let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(server) = guard.as_ref() else {
+        let Some(server) = guard.as_ref().filter(|s| s.state.url == url) else {
             return;
         };
         let payload = snapshot(server, true);
@@ -296,23 +317,24 @@ fn stop_server_inner(app: &AppHandle) {
     let _ = app.emit("install-server-state", payload);
 }
 
-/// Ветка install_ipa для метода «server»: поднимаем сервер и ждём, пока
-/// iPhone выкачает приложение. Прогресс — по фактически отданным байтам.
+pub enum Delivery { File, Device }
+
+/// Только явное действие в десктопном окне может вернуть Device.
 pub async fn install_via_server(
     app: &AppHandle,
     job_id: &str,
     ipa: &Path,
     progress_from: f64,
     progress_to: f64,
-) -> Result<(), String> {
-    let state = start_server(app, ipa, None, None, None)?;
+) -> Result<Delivery, String> {
+    let state = start_server(app, ipa, None, None, None, true)?;
     let size = state.size;
     crate::update_job(
         app,
         job_id,
-        "install",
+        "shared",
         progress_from,
-        "Wi-Fi сервер: откройте ссылку на iPhone и нажмите «Установить»",
+        "Откройте QR-код для скачивания или выберите установку в Signum.",
         crate::JobStatus::Running,
         None,
     )
@@ -321,22 +343,25 @@ pub async fn install_via_server(
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         if crate::is_job_cancelled(&app.state::<crate::AppState>(), job_id) {
-            stop_server_inner(app);
+            stop_server_inner(app, &state.url);
             return Err("Установка отменена".into());
         }
-        let (downloaded, complete) = {
+        let (downloaded, complete, handoff, finish) = {
             let guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match guard.as_ref() {
+            match guard.as_ref().filter(|s| s.state.url == state.url) {
                 Some(server) => (
                     server.downloaded.load(Ordering::Relaxed),
                     server.complete.load(Ordering::Relaxed),
+                    server.handoff,
+                    server.finish,
                 ),
                 // Сервер остановили руками из интерфейса — считаем отменой.
-                None => return Err("Wi-Fi сервер остановлен".into()),
+                None => return Err("Установка отменена".into()),
             }
         };
-        if complete {
-            return Ok(());
+        if handoff || (complete && (finish || started.elapsed() >= WAIT_TIMEOUT)) {
+            stop_server_inner(app, &state.url);
+            return Ok(if handoff { Delivery::Device } else { Delivery::File });
         }
         let share = if size > 0 {
             (downloaded as f64 / size as f64).min(1.0)
@@ -346,15 +371,16 @@ pub async fn install_via_server(
         crate::update_job(
             app,
             job_id,
-            "install",
+            "shared",
             progress_from + (progress_to - progress_from) * share,
-            "Wi-Fi сервер: iPhone скачивает приложение…",
+            if complete { "IPA передан. Выберите установку или завершите передачу." }
+            else if downloaded == 0 { "Ждём скачивания IPA по Wi-Fi…" } else { "Передаём IPA по Wi-Fi…" },
             crate::JobStatus::Running,
             None,
         )
         .await;
-        if started.elapsed() >= WAIT_TIMEOUT {
-            stop_server_inner(app);
+        if !complete && started.elapsed() >= WAIT_TIMEOUT {
+            stop_server_inner(app, &state.url);
             return Err(
                 "iPhone не скачал приложение за 30 минут. Убедитесь, что оба устройства в одной Wi-Fi сети, и попробуйте снова."
                     .into(),
@@ -377,7 +403,7 @@ async fn handle_connection(
     let mut buf: Vec<u8> = Vec::with_capacity(8 * 1024);
     let mut tmp = [0u8; 8 * 1024];
     let header_len = loop {
-        let n = stream.read(&mut tmp).await.unwrap_or(0);
+        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(15), stream.read(&mut tmp)).await else { return };
         if n == 0 {
             return;
         }
@@ -411,16 +437,21 @@ async fn handle_connection(
         })
         .unwrap_or_default();
 
-    match path.as_str() {
-        "/" | "/index.html" => {
+    if shutdown.load(Ordering::Relaxed) { return; }
+    if !matches!(method.as_str(), "HEAD" | "GET") {
+        respond(&mut stream, 405, "text/plain", b"GET or HEAD", false).await;
+        return;
+    }
+    match session_resource(&base_url, &path) {
+        Some("" | "/" | "/index.html") => {
             let page = page_html(&base_url);
             respond(&mut stream, 200, "text/html; charset=utf-8", page.as_bytes(), method == "HEAD").await;
         }
-        "/manifest.plist" => {
+        Some("/manifest.plist") => {
             let manifest = build_manifest(&base_url);
             respond(&mut stream, 200, "application/xml", &manifest, method == "HEAD").await;
         }
-        "/app.ipa" => {
+        Some("/app.ipa") => {
             serve_ipa(
                 &mut stream,
                 &method,
@@ -434,9 +465,15 @@ async fn handle_connection(
             .await;
         }
         _ => {
-            respond(&mut stream, 404, "text/plain; charset=utf-8", b"not found", false).await;
+            let help = "Signum · Откройте полную ссылку, включая код после порта, или отсканируйте новый QR-код в Signum.";
+            respond(&mut stream, if path == "/" { 200 } else { 404 }, "text/plain; charset=utf-8", help.as_bytes(), method == "HEAD").await;
         }
     }
+}
+
+fn session_resource<'a>(base: &str, path: &'a str) -> Option<&'a str> {
+    let prefix = base.strip_prefix("http://")?.find('/')? + "http://".len();
+    path.strip_prefix(&base[prefix..]).filter(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn header_end(buf: &[u8]) -> Option<usize> {
@@ -448,10 +485,11 @@ async fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: 
         200 => "OK",
         206 => "Partial Content",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         _ => "Error",
     };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         body.len()
     );
     if stream.write_all(head.as_bytes()).await.is_err() {
@@ -465,7 +503,7 @@ async fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: 
 fn build_manifest(base_url: &str) -> Vec<u8> {
     let (bundle, version, title) = {
         let guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match guard.as_ref() {
+        match guard.as_ref().filter(|s| s.state.url == base_url) {
             Some(s) => (
                 if s.state.bundle_id.is_empty() {
                     "com.example.app".to_string()
@@ -475,7 +513,7 @@ fn build_manifest(base_url: &str) -> Vec<u8> {
                 s.state.version.clone(),
                 s.state.title.clone(),
             ),
-            None => ("com.example.app".to_string(), "1.0".to_string(), "App".to_string()),
+            None => return Vec::new(),
         }
     };
     let esc = |s: &str| {
@@ -530,20 +568,22 @@ async fn serve_ipa(
     if size == 0 {
         return;
     }
-    let (start, end) = parse_range(range, size);
+    let range = if method == "HEAD" { "" } else { range };
+    let Some((start, end)) = parse_range(range, size) else {
+        let error = format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{size}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = stream.write_all(error.as_bytes()).await;
+        return;
+    };
     let length = end - start + 1;
     if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
         return;
     }
-    let head = if start == 0 && end + 1 == size {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
-        )
+    let status = if range.is_empty() {
+        "200 OK".to_string()
     } else {
-        format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{size}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
-        )
+        format!("206 Partial Content\r\nContent-Range: bytes {start}-{end}/{size}")
     };
+    let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"app.ipa\"\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
     if stream.write_all(head.as_bytes()).await.is_err() {
         return;
     }
@@ -571,48 +611,47 @@ async fn serve_ipa(
         }
         remaining -= read;
         sent += read as u64;
-        downloaded.fetch_add(read as u64, Ordering::Relaxed);
+        record_prefix(&downloaded, start, start + sent);
         let now = tokio::time::Instant::now();
         if now.duration_since(last_emit) >= Duration::from_millis(400) {
             last_emit = now;
             emit_state(app);
         }
     }
-    if sent >= length && length > 0 && !complete.swap(true, Ordering::Relaxed) {
+    if sent == length && downloaded.load(Ordering::Relaxed) == size && !complete.swap(true, Ordering::Relaxed) {
         emit_state(app);
     }
 }
 
-fn parse_range(header: &str, size: u64) -> (u64, u64) {
-    // "bytes=start-end" | "bytes=start-". Суффиксных форм («bytes=-500») iOS
-    // при установке не присылает.
-    let header = header.trim().strip_prefix("bytes=").unwrap_or("").trim();
-    if header.is_empty() {
-        return (0, size - 1);
+fn record_prefix(downloaded: &AtomicU64, start: u64, next: u64) {
+    // Neither a suffix probe nor duplicate bytes prove the file was sent in full.
+    let _ = downloaded.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+        (start <= old && old < next).then_some(next)
+    });
+}
+
+fn parse_range(header: &str, size: u64) -> Option<(u64, u64)> {
+    let last = size.checked_sub(1)?;
+    if header.is_empty() { return Some((0, last)); }
+    let (from, to) = header.strip_prefix("bytes=")?.split_once('-')?;
+    if !from.bytes().chain(to.bytes()).all(|b| b.is_ascii_digit()) { return None; }
+    if from.is_empty() {
+        let suffix = to.parse::<u64>().ok()?;
+        return (suffix > 0).then_some((size.saturating_sub(suffix), last));
     }
-    let mut bounds = header.splitn(2, '-');
-    let start = bounds
-        .next()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(0)
-        .min(size - 1);
-    let end = bounds
-        .next()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(size - 1)
-        .min(size - 1);
-    (start, end)
+    let start = from.parse::<u64>().ok()?;
+    let end = if to.is_empty() { last } else { to.parse::<u64>().ok()?.min(last) };
+    (start <= end).then_some((start, end))
 }
 
 fn page_html(base_url: &str) -> String {
-    let manifest = format!("{base_url}/manifest.plist");
     format!(
         r#"<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Signum — установка</title>
+<title>Signum — передача IPA</title>
 <style>
   * {{ margin: 0; padding: 0; box-sizing: border-box; }}
   body {{
@@ -638,12 +677,45 @@ fn page_html(base_url: &str) -> String {
 </head>
 <body>
 <div class="card">
-  <div class="title">Установка через Signum</div>
-  <div class="hint">Нажмите кнопку ниже — приложение скачается и установится на этот iPhone.</div>
-  <a class="install" href="itms-services://?action=install-manifest&url={manifest}">Установить</a>
-  <div class="note">Не закрывайте Signum на другом устройстве, пока идёт установка.<br>Оба устройства должны быть в одной Wi-Fi сети.</div>
+  <div class="title">Signum · Передача IPA</div>
+  <div class="hint">Safari сохранит IPA в «Файлы». Скачивание по этой ссылке не запускает установку и не открывает iTunes.</div>
+  <a class="install" href="{base_url}/app.ipa" download="app.ipa">Скачать файл IPA</a>
+  <div class="hint">Для установки используйте Signum на компьютере. Подключите iPhone по USB или через синхронизацию по Wi-Fi.</div>
 </div>
 </body>
 </html>"#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_link_is_scoped_and_offers_only_file_on_http() {
+        let base = "http://192.168.1.2:40000/token";
+        assert_eq!(session_resource(base, "/token"), Some(""));
+        assert_eq!(session_resource(base, "/token/app.ipa"), Some("/app.ipa"));
+        for path in ["/", "/app.ipa", "/old/app.ipa", "/token2/app.ipa"] {
+            assert_eq!(session_resource(base, path), None);
+        }
+        assert!(page_html(base).contains(&format!("{base}/app.ipa")));
+        assert!(!page_html(base).contains("itms-services:"));
+    }
+
+    #[test]
+    fn install_server_probes_do_not_complete_the_job() {
+        let prefix = AtomicU64::new(0);
+        assert_eq!(parse_range("bytes=-2", 10), Some((8, 9)));
+        assert_eq!(parse_range("bytes=4-", 10), Some((4, 9)));
+        for bad in ["bytes=-0", "bytes=10-", "bytes=7-2", "bytes=1-2,4-6", "bytes=2--3"] {
+            assert_eq!(parse_range(bad, 10), None);
+        }
+        record_prefix(&prefix, 8, 10);
+        assert_eq!(prefix.load(Ordering::Relaxed), 0);
+        for _ in 0..3 { record_prefix(&prefix, 0, 4); }
+        assert_eq!(prefix.load(Ordering::Relaxed), 4);
+        record_prefix(&prefix, 4, 10);
+        assert_eq!(prefix.load(Ordering::Relaxed), 10);
+    }
 }

@@ -82,7 +82,7 @@ export default function InstallMethodDialog() {
           >
             <div className="flex items-center gap-2">
               <Cable size={16} className="text-brand-300" />
-              <span className="text-sm font-semibold text-theme">USB / Wi-Fi</span>
+              <span className="text-sm font-semibold text-theme">Установка по USB или Wi-Fi</span>
               {recommended === "usb" && !detecting && found && (
                 <span className="ml-auto flex items-center gap-1 rounded-full bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                   <Check size={11} /> iPhone найден
@@ -114,7 +114,7 @@ export default function InstallMethodDialog() {
           >
             <div className="flex items-center gap-2">
               <QrCode size={16} className="text-brand-300" />
-              <span className="text-sm font-semibold text-theme">Wi-Fi сервер</span>
+              <span className="text-sm font-semibold text-theme">Передача IPA по Wi-Fi</span>
               {recommended === "server" && !detecting && (
                 <span className="ml-auto flex items-center gap-1 rounded-full bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                   <Check size={11} /> Кабель не нужен
@@ -122,7 +122,7 @@ export default function InstallMethodDialog() {
               )}
             </div>
             <div className="mt-1.5 text-[11px] leading-4 text-slate-400">
-              QR-код · iPhone скачает и установит приложение сам
+              QR-код для скачивания в Safari. Приложение при этом не устанавливается.
             </div>
           </button>
         </div>

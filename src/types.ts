@@ -671,6 +671,7 @@ export interface AppSettings {
 
 export interface InstallServerState {
   url: string;
+  canInstall: boolean;
   title: string;
   bundleId: string;
   version: string;

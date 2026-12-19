@@ -23,6 +23,8 @@ const TOUR_FRAMES: Array<[number, InstallJob["phase"]]> = [
 ];
 
 function statusLabel(job: InstallJob): string {
+  if (job.phase === "shared" && job.status === "done") return "IPA передан";
+  if (job.phase === "shared" && job.status === "running") return "Передача по Wi-Fi";
   const exportJob = job.kind === "export";
   if (job.status === "running") {
     if (job.phase === "waiting_device") return "Ожидание подключения iPhone";
@@ -46,6 +48,7 @@ function historyStatusLabel(status: string): string {
     queued: "В очереди",
     running: "Выполняется",
     done: "Готово",
+    shared: "IPA передан",
     failed: "Ошибка",
     cancelled: "Отменено",
   };
@@ -72,7 +75,7 @@ export default function Installs() {
 
   const tryShowPostInstallActivation = useCallback((jobId: string, job?: InstallJob) => {
     if (shownJobIds.current.has(jobId)) return;
-    if (job && job.kind === "export") return;
+    if (job && (job.kind === "export" || job.phase === "shared")) return;
     const pending = takePendingPostInstallActivation(jobId);
     if (!pending) return;
     shownJobIds.current.add(jobId);
@@ -113,7 +116,7 @@ export default function Installs() {
       setJobs(current => current.map(job => job.id === job_id
         ? { ...job, ...progress, error: progress.error, error_hint: progress.error_hint }
         : job));
-      if (payload.status === "done") {
+      if (payload.status === "done" && payload.phase !== "shared") {
         tryShowPostInstallActivation(payload.job_id);
       }
     });

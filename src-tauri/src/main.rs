@@ -2310,6 +2310,8 @@ fn notify_job_finished(app: &AppHandle, job: &InstallJob, success: bool) {
     }
     let title = job.title.trim();
     let body = match (success, job.kind.as_str()) {
+        (true, _) if job.phase == "shared" => format!("{title}: IPA передан по Wi-Fi. Установка не запускалась."),
+        (false, _) if job.phase == "shared" => format!("{title}: передача IPA по Wi-Fi не завершена."),
         (true, "export") => format!("{title}: файл сохранён в папку экспорта"),
         (true, "install") => format!("{title}: установлено на iPhone"),
         (false, "export") => format!("{title}: загрузка не удалась. {}", job.error.as_deref().unwrap_or("Откройте Signum и повторите.")),
@@ -16454,7 +16456,7 @@ async fn update_job(
         if matches!(job.status, JobStatus::Cancelled) && !matches!(status, JobStatus::Cancelled) {
             return;
         }
-        if job.kind != "export" && matches!(status, JobStatus::Done) {
+        if job.kind != "export" && phase != "shared" && matches!(status, JobStatus::Done) {
             device_insights::forget_apps();
         }
         job.phase = phase.into();
@@ -17812,9 +17814,7 @@ async fn install_ipa(
     if !path.exists() {
         return Err(format!("IPA не найден: {}", path.display()));
     }
-    // Метод установки из настроек: usb | wifi | server. Wi-Fi-сервер не
-    // нуждается в idevice-инструментах — он поднимает свой HTTP-сервер, а
-    // iPhone сам скачивает приложение через itms-services.
+    // QR передаёт IPA. Только выбор установки в Signum запускает работу с iPhone.
     let target = install_ready::target(app, job_id).await?;
     let install_method = match delivery {
         Some(IpaDelivery::Usb) => "usb".to_owned(),
@@ -17825,7 +17825,22 @@ async fn install_ipa(
     if install_method == "server" {
         install_ready::require_manual_retry(app, job_id).await?;
         if !verified.unchanged(path) { return Err("IPA изменился перед передачей.".into()); }
-        return install_server::install_via_server(app, job_id, path, progress_from, progress_to).await;
+        match install_server::install_via_server(app, job_id, path, progress_from, progress_to).await? {
+            install_server::Delivery::File => return Ok(()),
+            install_server::Delivery::Device => {
+                let state = app.state::<AppState>();
+                let mut jobs = state.jobs.lock().await;
+                ensure_not_cancelled(&state, job_id)?;
+                let job = jobs.get_mut(job_id).ok_or("Установка отменена")?;
+                job.target.method = "usb".into();
+                if let Some(RetryPayload::Local(_, delivery)) = &mut job.retry_payload {
+                    *delivery = Some(IpaDelivery::Usb);
+                }
+                install_ready::persist_handoff(app, job_id, &job.target)?;
+                drop(jobs);
+                update_job(app, job_id, "device", progress_from, "Проверяем подключение iPhone…", JobStatus::Running, None).await;
+            }
+        }
     }
     install_verified_on_device(app, job_id, path, progress_from, progress_to, verified, install_method == "wifi").await
 }
@@ -20199,8 +20214,7 @@ async fn process_sign_and_install_inner(
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
         .or_else(|| selected_device_udid(app));
-    // Wi-Fi сервер ставит без кабеля: iPhone скачивает приложение сам,
-    // поэтому найденное устройство здесь не обязательно.
+    // Для передачи уже подписанного IPA по ссылке подключение iPhone не требуется.
     let target = install_ready::target(app, job_id).await?;
     let server_mode = input.install && target.method == "server";
     let devices = if renewal_target.is_some() {
@@ -20549,6 +20563,10 @@ async fn process_sign_and_install_inner(
         }
     }
 
+    // Передачу файла нельзя регистрировать как установку для автопереподписи.
+    if state.jobs.lock().await.get(job_id).is_some_and(|job| job.phase == "shared") {
+        return Ok(());
+    }
     // Копия исходника для будущей переподписи (жёсткая ссылка или копия).
     let kept_source = if input.install {
         auto_resign::keep_source(app, &result.metadata.bundle_id, &ipa_path).await
@@ -20697,10 +20715,11 @@ async fn process_bank_plist_install(
     );
     match install_ipa(app, job_id, &ipa_path, 85.0, 99.0, None).await {
         Ok(()) => {
+            let shared = state.jobs.lock().await.get(job_id).is_some_and(|job| job.phase == "shared");
             push_phone(
                 "done",
                 100.0,
-                "Готово: приложение установлено на iPhone",
+                if shared { "IPA передан по Wi-Fi. Установка не запускалась." } else { "Готово: приложение установлено на iPhone" },
                 "done",
             );
             Ok(())
@@ -20844,8 +20863,10 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
         };
         let job_snapshot = state.jobs.lock().await.get(&id).cloned();
         let account_email = job_snapshot.as_ref().and_then(|job| job.target.account.clone()).or(account_email);
-        let device_udid = job_snapshot.as_ref().and_then(|job| job.target.udid.clone());
+        let shared = job_snapshot.as_ref().is_some_and(|job| job.phase == "shared");
+        let device_udid = job_snapshot.as_ref().filter(|_| !shared).and_then(|job| job.target.udid.clone());
         let done_message = match job_snapshot.as_ref().map(|job| job.kind.as_str()) {
+            _ if shared => "IPA передан по Wi-Fi. Установка не запускалась.",
             Some("open_exports") => "Папка Signum открыта",
             Some("export") => "IPA сохранён в папку экспорта",
             _ => "Установка завершена",
@@ -20855,7 +20876,7 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
                 update_job(
                     &app,
                     &id,
-                    "complete",
+                    if shared { "shared" } else { "complete" },
                     100.0,
                     done_message,
                     JobStatus::Done,
@@ -20864,7 +20885,7 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
                 .await;
                 if let Some(job) = job_snapshot.as_ref() {
                     if job.kind != "open_exports" {
-                        record_job_history(&app, job, "done", account_email, device_udid);
+                        record_job_history(&app, job, if shared { "shared" } else { "done" }, account_email, device_udid);
                         notify_job_finished(&app, job, true);
                     }
                 }
@@ -20925,7 +20946,9 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
                     &id,
                     failed_phase,
                     0.0,
-                    if is_export {
+                    if shared {
+                        "Передача IPA не завершена"
+                    } else if is_export {
                         "Загрузка не выполнена"
                     } else {
                         "Установка не выполнена"
@@ -27828,6 +27851,7 @@ fn main() {
             prefetch_app_license,
             purchase_apps_on_accounts,
             install_ready::start_verified_install_server,
+            install_server::install_shared_ipa,
             install_server::stop_install_server,
             install_server::get_install_server_state,
             set_install_method,

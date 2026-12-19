@@ -61,12 +61,23 @@ pub(super) async fn target(app: &AppHandle, id: &str) -> Result<Target, String> 
 }
 
 pub(super) fn persist(app: &AppHandle, id: &str, target: &Target) -> Result<(), String> {
+    persist_target(app, id, target, false)
+}
+
+pub(super) fn persist_handoff(app: &AppHandle, id: &str, target: &Target) -> Result<(), String> {
+    persist_target(app, id, target, true)
+}
+
+fn persist_target(app: &AppHandle, id: &str, target: &Target, handoff: bool) -> Result<(), String> {
     let _guard = JOB_CACHE_WRITE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(app);
     if let Some(record) = cache.pending_jobs.iter_mut().find(|job| job.id == id) {
         record.target = target.clone();
+        if handoff && record.local_path.is_some() {
+            record.delivery = Some(IpaDelivery::Usb);
+        }
         save_cache(app, &cache)?;
     }
     Ok(())
