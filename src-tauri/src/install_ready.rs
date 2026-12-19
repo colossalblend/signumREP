@@ -12,6 +12,8 @@ pub(super) struct Target {
     pub account: Option<String>,
     pub preserve_data: bool,
     pub paused: bool,
+    /// Once the IPA may have reached iOS, a restart must not submit it again.
+    pub manual_retry: bool,
 }
 
 impl Target {
@@ -83,6 +85,16 @@ pub(super) async fn save_download(
     job.target.account = Some(email);
     ensure_not_cancelled(&state, id)?;
     persist(app, id, &job.target)
+}
+
+pub(super) async fn require_manual_retry(app: &AppHandle, id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut jobs = state.jobs.lock().await;
+    ensure_not_cancelled(&state, id)?;
+    let job = jobs.get_mut(id).ok_or("Установка отменена")?;
+    job.target.manual_retry = true;
+    persist(app, id, &job.target)?;
+    Ok(())
 }
 
 pub(super) async fn select_waiting(app: &AppHandle, udid: &str) -> Result<(), String> {
@@ -281,46 +293,10 @@ pub(super) async fn device(
     }
 }
 
-pub(super) fn transport_error(error: &str) -> bool {
-    let text = error.to_lowercase();
-    [
-        "iphone не найден",
-        "no device",
-        "device not found",
-        "device disconnected",
-        "connection reset",
-        "broken pipe",
-        "связь прервалась",
-        "не удалось установить связь с iphone",
-        "sign_ipa_device_disconnected",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle))
-}
-
-pub(super) async fn reconnect(udid: &str, network: bool, error: &str, retried: bool) -> bool {
-    if error == LINK_LOST {
-        return true;
-    }
-    if error.starts_with("Не удалось запустить")
-        || (is_definitive_install_refusal(error) && !transport_error(error))
-    {
-        return false;
-    }
-    should_resume(
-        wifi_sync::links_for(udid).await.ok(),
-        network,
-        error,
-        retried,
-    )
-}
-
-fn should_resume(links: Option<DeviceLinks>, network: bool, error: &str, retried: bool) -> bool {
-    match links {
-        Some(d) if !(if network { d.wifi } else { d.usb }) => true,
-        None => transport_error(error) || is_process_timeout_error(error),
-        _ => !retried && transport_error(error),
-    }
+/// Only a failed *initial lookup* proves that no install was submitted.
+/// Disappearance from usbmuxd after dispatch says nothing about the result.
+pub(super) fn reconnect(error: &str, retried: bool) -> bool {
+    !retried && error == device_not_found_message()
 }
 
 pub(super) async fn renew(
@@ -330,64 +306,93 @@ pub(super) async fn renew(
     udid: &str,
     link: &str,
 ) -> Result<(), String> {
-    let verified = verify(app, id, path, 90.0).await?;
-    let mut link = link.to_owned();
-    let mut retried = false;
-    loop {
-        ensure_not_cancelled(&app.state::<AppState>(), id)?;
-        if !verified.unchanged(path) {
-            return Err("Подписанный IPA изменился.".into());
-        }
-        update_job(
-            app,
-            id,
-            "install",
-            90.0,
-            "Установка на iPhone",
-            JobStatus::Running,
-            None,
-        )
-        .await;
-        let Err(error) = auto_resign::install_signed(app, id, path, udid, &link).await else {
-            return Ok(());
-        };
-        if !reconnect(udid, link == "wifi", &error, retried).await {
-            return Err(error);
-        }
-        retried = true;
-        park(
-            app,
-            id,
-            90.0,
-            "Связь прервалась. Подключите тот же iPhone для продолжения.",
-        )
-        .await;
-        let info = device(app, id, 90.0, false).await?;
-        if !info.udid.eq_ignore_ascii_case(udid) {
-            return Err("SIGN_IPA_DEVICE_DISCONNECTED".into());
-        }
-        link = info.connection;
+    if !target(app, id).await?.udid.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(udid)) {
+        return Err("SIGN_IPA_DEVICE_DISCONNECTED".into());
     }
+    let verified = verify(app, id, path, 90.0).await?;
+    install_verified_on_device(app, id, path, 90.0, 99.0, verified, link == "wifi").await
 }
 
-pub(super) struct Verified {
+#[derive(Debug)]
+pub(super) struct IpaContents {
     pub bundle: String,
     pub version: Option<String>,
     pub digest: [u8; 32],
+    min_ios: Option<String>,
+    payload_bytes: u64,
+    store_metadata: Option<plist::Dictionary>,
+    store_license: bool,
+}
+
+pub(super) struct Verified {
+    pub ipa: IpaContents,
     stamp: (u64, SystemTime),
 }
 
 impl Verified {
     pub fn unchanged(&self, path: &Path) -> bool {
         fs::metadata(path)
-            .is_ok_and(|m| m.len() == self.stamp.0 && m.modified().ok() == Some(self.stamp.1))
+            .is_ok_and(|m| m.is_file() && m.len() == self.stamp.0 && m.modified().ok() == Some(self.stamp.1))
     }
+
+    pub async fn preflight(&self, tools: &ToolPaths, device: &DeviceInfo) -> Result<(), String> {
+        check_ios(device.product_version.as_deref(), self.ipa.min_ios.as_deref())?;
+        let args = installer_args(&device.udid, device.connection == "wifi", vec![
+            "-q".into(), "com.apple.disk_usage".into(),
+        ]);
+        // The dashboard probe deliberately waits for an idle queue. This is
+        // the queue itself, using the same pinned device and transport as install.
+        let free = run_process_raw_error(&tools.ideviceinfo, &args, Duration::from_secs(4), None)
+            .await.ok().and_then(|output| available_bytes(&output));
+        let packed = self.stamp.0;
+        let payload = self.ipa.payload_bytes;
+        diag_log::note("install", &format!(
+            "preflight: link={} archive={packed} payload={payload} free={free:?}", device.connection
+        ));
+        check_space(free, packed, payload)
+    }
+}
+
+fn check_ios(current: Option<&str>, required: Option<&str>) -> Result<(), String> {
+    let Some(required) = required else { return Ok(()); };
+    let valid = |v: &str| v.split('.').all(|part| part.parse::<u32>().is_ok());
+    if !valid(required) {
+        return Err("Некорректная MinimumOSVersion в Info.plist приложения.".into());
+    }
+    let current = current.filter(|version| valid(version))
+        .ok_or("Не удалось определить версию iOS на выбранном iPhone. Разблокируйте его и проверьте подключение.")?;
+    if compare_versions(current, required) < 0 {
+        return Err(format!("Для этого IPA нужна iOS {required} или выше; на iPhone iOS {current}. Выберите более раннюю версию приложения или обновите iOS."));
+    }
+    Ok(())
+}
+
+fn available_bytes(output: &str) -> Option<u64> {
+    let fields = parse_key_values(output);
+    let free = fields.get("TotalDataAvailable").or_else(|| fields.get("AmountDataAvailable"))?
+        .parse::<u64>().ok()?;
+    if let Some(total) = fields.get("TotalDiskCapacity") {
+        let total = total.parse::<u64>().ok()?;
+        if total == 0 || free > total { return None; }
+    }
+    Some(free)
+}
+
+fn check_space(free: Option<u64>, packed: u64, payload: u64) -> Result<(), String> {
+    // Both the staged archive and the extracted app must fit. Do not assume
+    // how much iOS can reclaim or charge a guessed multiplier for updates.
+    let minimum = packed.max(payload);
+    if let Some(free) = free.filter(|free| *free < minimum) {
+        const MIB: u64 = 1024 * 1024;
+        return Err(format!("На iPhone недостаточно места: свободно {} МиБ, для этого IPA нужно не менее {} МиБ. Освободите место в «Настройки» → «Основные» → «Хранилище iPhone» и повторите установку.", free / MIB, minimum.div_ceil(MIB)));
+    }
+    Ok(())
 }
 
 fn inspect<R: Read + Seek>(
     reader: R,
     cancel: &AtomicBool,
-) -> Result<(String, Option<String>, [u8; 32]), String> {
+) -> Result<IpaContents, String> {
     let mut zip = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
     if zip.is_empty() || zip.has_overlapping_entries().map_err(|e| e.to_string())? {
         return Err("Пустой архив или пересекающиеся записи ZIP".into());
@@ -397,6 +402,9 @@ fn inspect<R: Read + Seek>(
     let mut plist = Vec::new();
     let mut digest = Sha256::new();
     let mut total = 0u64;
+    let mut payload_bytes = 0u64;
+    let mut metadata = Vec::new();
+    let mut store_license = false;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
@@ -406,6 +414,8 @@ fn inspect<R: Read + Seek>(
         {
             return Err("Некорректный путь в ZIP".into());
         }
+        let store_info = name == "iTunesMetadata.plist" && entry.is_file()
+            && entry.size() <= 8 * 1024 * 1024;
         let mut info = false;
         if let Some((folder, rest)) = name
             .strip_prefix("Payload/")
@@ -416,6 +426,12 @@ fn inspect<R: Read + Seek>(
                     || root.get_or_insert_with(|| folder.to_owned()).as_str() != folder
                 {
                     return Err("В Payload должно быть ровно одно приложение".into());
+                }
+                payload_bytes = payload_bytes.saturating_add(entry.size());
+                if rest.strip_prefix("SC_Info/").is_some_and(|file| {
+                    !file.contains('/') && file.len() > 5 && file.ends_with(".sinf")
+                }) && entry.is_file() && entry.size() > 0 {
+                    store_license = true;
                 }
                 info = rest == "Info.plist";
                 if info && (!entry.is_file() || !plist.is_empty() || entry.size() > 8 * 1024 * 1024)
@@ -450,6 +466,8 @@ fn inspect<R: Read + Seek>(
             digest.update(&buffer[..n]);
             if info {
                 plist.extend_from_slice(&buffer[..n]);
+            } else if store_info {
+                metadata.extend_from_slice(&buffer[..n]);
             }
         }
         if size != entry.size() {
@@ -478,11 +496,47 @@ fn inspect<R: Read + Seek>(
     if !file.is_file() || file.size() == 0 {
         return Err("Пустой исполняемый файл приложения".into());
     }
-    Ok((
+    let min_ios = plist_string(dict, &["MinimumOSVersion"]);
+    if dict.get("MinimumOSVersion").is_some() && min_ios.is_none() {
+        return Err("Некорректная MinimumOSVersion в Info.plist приложения".into());
+    }
+    Ok(IpaContents {
         bundle,
-        plist_string(dict, &["CFBundleShortVersionString", "CFBundleVersion"]),
-        digest.finalize().into(),
-    ))
+        version: plist_string(dict, &["CFBundleShortVersionString", "CFBundleVersion"]),
+        digest: digest.finalize().into(),
+        min_ios,
+        payload_bytes,
+        store_metadata: match plist::Value::from_reader(Cursor::new(metadata)) {
+            Ok(plist::Value::Dictionary(dict)) => Some(dict),
+            _ => None,
+        },
+        store_license,
+    })
+}
+
+fn validate_catalog(ipa: &IpaContents, input: &CatalogInstallInput, account: Option<&str>) -> Result<(), String> {
+    let placeholder = is_placeholder_bundle_id(&input.bundle_id);
+    if !placeholder && !ipa.bundle.eq_ignore_ascii_case(&input.bundle_id) {
+        return Err("Bundle ID в IPA не совпадает с выбранным приложением.".into());
+    }
+    let metadata = ipa.store_metadata.as_ref().filter(|dict| !dict.is_empty())
+        .ok_or("В IPA нет корректных данных App Store (iTunesMetadata.plist). Скачайте приложение заново из покупок.")?;
+    if !ipa.store_license {
+        return Err("В IPA нет данных лицензии App Store для приложения (SC_Info/*.sinf). Скачайте приложение заново из покупок.".into());
+    }
+    let actual = metadata.get("itemId").and_then(plist_item_id);
+    let expected = normalized_app_store_id(input.app_store_id.as_deref());
+    if (placeholder && expected.is_none())
+        || expected.is_some_and(|id| (placeholder || actual.is_some()) && actual.as_deref() != Some(id))
+    {
+        return Err("Не удалось подтвердить App Store ID выбранного приложения в IPA.".into());
+    }
+    if let (Some(expected), Some(actual)) = (account, store_metadata_account(metadata)) {
+        if normalize_account_email(expected) != actual {
+            return Err("IPA получен для другого Apple ID. Скачайте приложение заново из покупок.".into());
+        }
+    }
+    validate_store_version(input, || store_metadata_version(metadata))
 }
 
 async fn check(path: PathBuf, cancel: Arc<AtomicBool>) -> Result<Verified, String> {
@@ -493,14 +547,9 @@ async fn check(path: PathBuf, cancel: Arc<AtomicBool>) -> Result<Verified, Strin
             return Err("Выберите файл IPA".into());
         }
         let stamp = (meta.len(), meta.modified().map_err(|e| e.to_string())?);
-        let (bundle, version, digest) = inspect(std::io::BufReader::new(file), &cancel)
+        let ipa = inspect(std::io::BufReader::new(file), &cancel)
             .map_err(|e| format!("IPA не прошёл проверку целостности: {e}"))?;
-        let verified = Verified {
-            bundle,
-            version,
-            digest,
-            stamp,
-        };
+        let verified = Verified { ipa, stamp };
         if !verified.unchanged(&path) {
             return Err("IPA изменился во время проверки".into());
         }
@@ -536,16 +585,12 @@ pub(super) async fn verify(
     let job = jobs.get_mut(id).ok_or("Установка отменена")?;
     if let Some(RetryPayload::Catalog(input)) = &job.retry_payload {
         let checked = result.and_then(|verified| {
-            if !is_placeholder_bundle_id(&input.bundle_id)
-                && !verified.bundle.eq_ignore_ascii_case(&input.bundle_id)
-            {
-                return Err("Bundle ID в IPA не совпадает с выбранным приложением.".into());
-            }
-            validate_requested_ipa_version(path, input)?;
+            validate_catalog(&verified.ipa, input, job.target.account.as_deref())?;
             Ok(verified)
         });
         if checked.is_err() {
             job.target.download = None;
+            persist(app, id, &job.target)?;
         }
         return checked;
     }
@@ -589,37 +634,43 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_transfer_can_resume_again_but_connected_errors_do_not_loop() {
-        let connected = DeviceLinks {
-            udid: A.into(),
-            usb: true,
-            wifi: false,
-        };
-        let lost = DeviceLinks {
-            udid: A.into(),
-            usb: false,
-            wifi: true,
-        };
-        assert!(should_resume(Some(lost), false, "AFC Write error", true));
-        assert!(!should_resume(
-            Some(connected.clone()),
-            false,
-            "ApplicationVerificationFailed",
-            false
-        ));
-        assert!(should_resume(
-            Some(connected.clone()),
-            false,
-            "No device found",
-            false
-        ));
-        assert!(!should_resume(
-            Some(connected),
-            false,
-            "No device found",
-            true
-        ));
-        assert!(!transport_error("IPA not found"));
+    fn reconnect_only_once_for_known_pre_dispatch_failure() {
+        assert!(reconnect(&device_not_found_message(), false));
+        assert!(!reconnect(&device_not_found_message(), true));
+        for error in [LINK_LOST, PROCESS_TIMEOUT_PREFIX, "APIInternalError: connection reset",
+            "ApplicationVerificationFailed", "AFC Write error", "IPA not found", "", INSTALL_UNCONFIRMED]
+        {
+            assert!(!reconnect(error, false), "{error}");
+        }
+    }
+
+    #[test]
+    fn storage_preflight_uses_available_data_bytes_and_checks_both_sizes() {
+        assert_eq!(available_bytes("TotalDiskCapacity: 300\nTotalDataAvailable: 0"), Some(0));
+        assert_eq!(available_bytes("AmountDataAvailable: 123"), Some(123));
+        for bad in ["TotalDiskCapacity: 100", "TotalDataAvailable: -1",
+            "TotalDiskCapacity: 100\nTotalDataAvailable: 101", "TotalDataAvailable: unknown"] {
+            assert_eq!(available_bytes(bad), None);
+        }
+        assert!(check_space(None, 100, 800).is_ok());
+        assert!(check_space(Some(0), 1, 1).is_err());
+        assert!(check_space(Some(799), 100, 800).is_err());
+        assert!(check_space(Some(799), 800, 100).is_err());
+        assert!(check_space(Some(900), 800, 100).is_ok());
+    }
+
+    #[test]
+    fn verified_ipa_has_its_own_minimum_ios_even_without_catalog() {
+        let contents = inspect(Cursor::new(archive("Payload/App.app", "Program", None)), &AtomicBool::new(false)).unwrap();
+        let minimum = contents.min_ios.as_deref();
+        assert_eq!(minimum, Some("16.10"));
+        assert!(contents.payload_bytes > 7);
+        assert!(check_ios(Some("16.9.9"), minimum).is_err());
+        assert!(check_ios(Some("16.10.0"), minimum).is_ok());
+        assert!(check_ios(Some("17.0"), minimum).is_ok());
+        assert!(check_ios(None, minimum).is_err());
+        assert!(check_ios(Some("17.0"), Some("?")).is_err());
+        assert!(check_ios(Some("17.0"), None).is_ok());
     }
 
     #[tokio::test]
@@ -654,7 +705,7 @@ mod tests {
             .compression_method(zip::CompressionMethod::Stored);
         zip.start_file(format!("{root}/Info.plist"), options)
             .unwrap();
-        zip.write_all(br#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.test.app</string><key>CFBundleExecutable</key><string>Program</string></dict></plist>"#).unwrap();
+        zip.write_all(br#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.test.app</string><key>CFBundleExecutable</key><string>Program</string><key>MinimumOSVersion</key><string>16.10</string></dict></plist>"#).unwrap();
         zip.start_file(format!("{root}/{binary}"), options).unwrap();
         zip.write_all(b"program").unwrap();
         if let Some(extra) = extra {
@@ -673,7 +724,7 @@ mod tests {
         );
         let cancel = AtomicBool::new(false);
         assert_eq!(
-            inspect(Cursor::new(&data), &cancel).unwrap().0,
+            inspect(Cursor::new(&data), &cancel).unwrap().bundle,
             "org.test.app"
         );
         let at = data.windows(8).position(|w| w == b"resource").unwrap();
@@ -681,6 +732,37 @@ mod tests {
         assert!(inspect(Cursor::new(&data), &cancel)
             .unwrap_err()
             .contains("Assets.car"));
+    }
+
+    #[test]
+    fn catalog_requires_main_app_license_and_matching_store_identity_even_for_latest() {
+        let cancel = AtomicBool::new(false);
+        let mut input: CatalogInstallInput = serde_json::from_value(serde_json::json!({
+            "title": "Demo", "bundle_id": "app.store.123", "app_store_id": "123", "in_store": true
+        })).unwrap();
+        let raw = inspect(Cursor::new(archive("Payload/App.app", "Program", None)), &cancel).unwrap();
+        assert!(validate_catalog(&raw, &input, None).unwrap_err().contains("iTunesMetadata"));
+        let mut metadata = plist::Dictionary::new();
+        metadata.insert("itemId".into(), plist::Value::Integer(123u64.into()));
+        metadata.insert("softwareVersionExternalIdentifier".into(), plist::Value::String("4242".into()));
+        metadata.insert("apple-id".into(), plist::Value::String("owner@example.invalid".into()));
+        let mut extension = inspect(Cursor::new(archive("Payload/App.app", "Program",
+            Some("Payload/App.app/PlugIns/Widget.appex/SC_Info/Widget.sinf"))), &cancel).unwrap();
+        extension.store_metadata = Some(metadata.clone());
+        assert!(validate_catalog(&extension, &input, None).unwrap_err().contains("SC_Info"));
+        let mut ready = inspect(Cursor::new(archive("Payload/App.app", "Program",
+            Some("Payload/App.app/SC_Info/Program.sinf"))), &cancel).unwrap();
+        ready.store_metadata = Some(metadata);
+        assert!(validate_catalog(&ready, &input, Some("OWNER@example.invalid")).is_ok());
+        assert!(validate_catalog(&ready, &input, Some("other@example.invalid")).is_err());
+        input.external_version_id = Some("21".into());
+        assert!(validate_catalog(&ready, &input, None).is_err());
+        input.external_version_id = Some("4242".into());
+        assert!(validate_catalog(&ready, &input, None).is_ok());
+        input.app_store_id = Some("124".into());
+        assert!(validate_catalog(&ready, &input, None).is_err());
+        input.bundle_id = "org.test.other".into();
+        assert!(validate_catalog(&ready, &input, None).unwrap_err().contains("Bundle ID"));
     }
 
     #[test]

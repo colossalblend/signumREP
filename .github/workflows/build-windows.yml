@@ -89,6 +89,12 @@ jobs:
       - name: Build Windows installer
         run: npm run build:win
 
+      - name: Test IPA preparation and iOS installation errors
+        run: >-
+          cargo test --release --manifest-path src-tauri/Cargo.toml --bin signum --
+          install repack api_internal store_listing_upgrade late_ios_refusal ambiguous_output
+          timeout_requires_a_known_change a_bundle_id_clash
+
       - name: Verify installer version and payload
         shell: bash
         run: |

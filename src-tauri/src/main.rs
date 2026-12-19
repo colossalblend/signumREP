@@ -73,7 +73,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const APP_VERSION: &str = "1.2.5";
-const APP_BUILD: &str = "45";
+const APP_BUILD: &str = "46";
 const DEFAULT_API: &str = "https://api.appbank.pw/signum";
 const FALLBACK_API: Option<&str> = Some("https://apiz.appbank.pw/signum");
 const HAPP_APP_STORE_ID: &str = "6504287215";
@@ -11507,27 +11507,119 @@ fn mentions_anisette_failure(lowered: &str) -> bool {
         || (adi.is_match(lowered) && lowered.contains("fail"))
 }
 
-/// iOS install refusal (`ideviceinstaller install/upgrade`) in plain Russian.
-///
-/// ideviceinstaller prints `ERROR: Install failed. Got error "<Code>" …`.
-/// Codes already handled further down in `format_process_error` return `None`.
+const INSTALL_ALREADY_PRESENT: &str = "Такое приложение уже установлено на iPhone. Для обновления выберите совместимую сборку с той же подписью.";
+const INSTALL_TRANSFER_FAILED: &str = "Не удалось установить связь с iPhone или передать файл. Проверьте подключение, разблокируйте iPhone и подтвердите доверие к компьютеру.";
+const INSTALL_UNCONFIRMED: &str = "iPhone не подтвердил завершение установки. Проверьте приложение на iPhone перед повторной попыткой.";
+
+/// Only numeric OS diagnostics belong in the short message. ErrorDescription
+/// can also contain a path, device identifier, account or the entire plist.
+fn ios_error_numbers(text: &str) -> String {
+    static NUMBERS: OnceLock<Regex> = OnceLock::new();
+    let numbers = NUMBERS.get_or_init(|| Regex::new(
+        r"(?i)\b(?:0x[0-9a-f]{8}|(?:MIInstaller|IXUserPresentable|IX|NSCocoa|NSPOSIX|MobileInstallation)ErrorDomain\s+Code\s*=\s*-?\d{1,10})\b"
+    ).unwrap());
+    let mut codes = Vec::new();
+    for m in numbers.find_iter(text) {
+        let code = m.as_str();
+        if !code.eq_ignore_ascii_case("0x00000000") && !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes.into_iter().rev().take(3).collect::<Vec<_>>().join(", ")
+}
+
+/// The first "Got error" is often only the wrapper. Inspect the entire
+/// response, including subsequent LegacyErrorString / NSUnderlyingError lines.
+fn ios_install_reason(lower: &str) -> Option<&'static str> {
+    let has = |markers: &[&str]| markers.iter().any(|marker| lower.contains(*marker));
+    static NO_SPACE: OnceLock<Regex> = OnceLock::new();
+    if NO_SPACE.get_or_init(|| Regex::new(
+        r"\b(?:afc write error:\s*18|nsposixerrordomain\s+code\s*=\s*28|nscocoaerrordomain\s+code\s*=\s*640|enospc)\b"
+    ).unwrap()).is_match(lower) || has(&[
+        "no space left on device", "not enough free space", "not enough disk space",
+        "insufficientstorage", "insufficientdiskspace", "insufficient space", "disk is full",
+        "insufficient storage", "insufficient disk space", "not enough space", "nospaceleft",
+        "нехватки места", "недостаточно места",
+    ]) {
+        return Some("На iPhone недостаточно места для установки. Освободите место в «Настройки» → «Основные» → «Хранилище iPhone» и повторите установку.");
+    }
+    if has(&["password protected", "devicelocked", "device is locked", "device was locked"]) {
+        return Some("iPhone заблокирован. Разблокируйте экран и повторите попытку.");
+    }
+    if has(&["deviceosversiontoolow", "requires a newer version of ios", "requires a higher version of ios",
+        "requires ios ", "minimum os version is higher"]) {
+        return Some("Эта версия приложения требует более новую iOS, чем установлена на iPhone. Выберите более раннюю версию приложения или обновите iOS.");
+    }
+    if has(&["incorrectarchitecture", "unsupportedarchitecture", "does not contain a valid architecture"]) {
+        return Some("Эта сборка не подходит процессору этого iPhone. Выберите другую версию приложения.");
+    }
+    if has(&["devicefamilynotsupported", "unsupporteddevicefamily", "missingdevicecapability", "devicecapabilitymismatch"]) {
+        return Some("Эта сборка несовместима с моделью iPhone. Выберите версию для своего устройства.");
+    }
+    if has(&["installprohibited", "installdenied", "installation is prohibited", "installation is restricted"]) {
+        return Some("Установка приложений запрещена на этом iPhone. Проверьте ограничения «Экранного времени» и профиль управления устройством.");
+    }
+    if has(&["maximum number of installed apps", "maximum number of apps for free development"]) {
+        return Some("Достигнут лимит установок с бесплатным профилем разработчика (free developer profile). Выберите другой подходящий профиль подписи.");
+    }
+    if has(&["mismatchedapplicationidentifierentitlement", "application-identifier entitlement string",
+        "upgrade's application-identifier", "does not match the installed application's"]) {
+        return Some("Подпись этой сборки не соответствует установленному приложению. Для обновления с сохранением данных выберите сборку от того же разработчика.");
+    }
+    if has(&["0xe8008015", "valid provisioning profile", "provisioning profile is invalid", "provisioning profile has expired"]) {
+        return Some("iPhone не нашёл действующий профиль для этой сборки. Проверьте срок действия профиля и разрешение установки на этот iPhone.");
+    }
+    if has(&["0xe8008016", "invalid entitlements", "invalidentitlements"]) {
+        return Some("iOS отклонила права приложения. Проверьте соответствие прав (entitlements) профилю подписи.");
+    }
+    if has(&["0xe8008018", "identity used to sign the executable is no longer valid"]) {
+        return Some("Сертификат подписи приложения больше не действует. Выберите сборку с действующей подписью.");
+    }
+    if has(&["failed to verify code signature", "invalid code signature", "a signed resource has been added",
+        "code signature invalid", "no code signature found", "does not have a valid signature", "0xe8008017"]) {
+        return Some("iPhone отклонил приложение при проверке подписи. Используйте исходный IPA с действующей подписью.");
+    }
+    if has(&["packageinspectionfailed", "missingbundleexecutable", "packageextractionfailed", "missinginfoplist",
+        "invalidinfoplist", "failed to extract archive", "failed to unzip", "invalid archive", "invalidipa"]) {
+        return Some("iPhone не смог распаковать приложение или прочитать его содержимое. Проверьте IPA или скачайте приложение заново.");
+    }
+    if has(&["installationalreadyinprogress", "installation already in progress", "another installation is in progress", "installerbusy"]) {
+        return Some("На iPhone уже идёт установка. Дождитесь её завершения и проверьте приложение перед повторной попыткой.");
+    }
+    None
+}
+
 fn friendly_ideviceinstaller_error(clean: &str) -> Option<String> {
-    // The top-level APIInternalError can wrap ENOSPC. AFC reports the same
-    // failure before iOS even starts unpacking the IPA.
     let lower = clean.to_lowercase();
-    let afc = lower.lines().find_map(|line| {
-        line.split_once("afc write error:")?.1.split_whitespace().next()?.parse::<u32>().ok()
-    });
-    if afc == Some(18) || lower.contains("no space left on device")
-        || lower.contains("nsposixerrordomain code=28") || lower.contains("нехватки места")
-    {
-        return Some("На iPhone недостаточно места для установки. Освободите место в «Настройки» → «Основные» → «Хранилище iPhone» и повторите установку.".into());
+    let wrapped = lower.contains("apiinternalerror");
+    let mut reason = ios_install_reason(&lower);
+    if wrapped {
+        if reason.is_none() {
+            reason = if lower.contains("bundleidconflictwithotheridentifier") {
+                Some("iPhone обнаружил конфликт с установленным приложением. Для сохранения данных выберите сборку с тем же идентификатором и подписью.")
+            } else if lower.contains("applicationverificationfailed") || lower.contains("verification failed") {
+                Some("iPhone отклонил приложение при проверке. Проверьте источник IPA и подпись приложения.")
+            } else if lower.contains("applicationalreadyinstalled") || lower.contains("already installed") {
+                Some("Приложение уже установлено на iPhone. Проверьте его версию перед повторной попыткой.")
+            } else if lower.contains("fairplay") || lower.contains("sinfmissing") {
+                Some("iOS не смогла проверить лицензию приложения. Скачайте IPA заново из покупок App Store.")
+            } else {
+                None
+            };
+        }
+        let message = reason.unwrap_or("iOS не сообщила точную причину отказа. Проверьте состояние приложения на iPhone. Если ошибка повторится, отправьте журнал установки в поддержку.");
+        let numbers = ios_error_numbers(clean);
+        let suffix = if numbers.is_empty() { String::new() } else { format!(", {numbers}") };
+        return Some(format!("{message} (iOS: APIInternalError{suffix})"));
     }
-    if lower.contains("password protected") || lower.contains("devicelocked") {
-        return Some("iPhone заблокирован. Разблокируйте экран и повторите попытку.".into());
+    if let Some(message) = reason {
+        return Some(message.into());
     }
-    if afc.is_some() || lower.contains("could not connect to lockdownd") {
-        return Some("Не удалось установить связь с iPhone или передать файл. Проверьте подключение, разблокируйте iPhone и подтвердите доверие к компьютеру.".into());
+    if lower.contains("afc write error:") || lower.contains("could not connect to lockdownd") {
+        return Some(INSTALL_TRANSFER_FAILED.into());
+    }
+    if lower.trim() == "applicationalreadyinstalled" {
+        return Some(INSTALL_ALREADY_PRESENT.into());
     }
     static GOT: OnceLock<Regex> = OnceLock::new();
     let got = GOT.get_or_init(|| {
@@ -11537,22 +11629,8 @@ fn friendly_ideviceinstaller_error(clean: &str) -> Option<String> {
     let code = got.captures(clean).and_then(|caps| caps.get(1)).map(|m| m.as_str().to_string())?;
     let lowered = code.to_ascii_lowercase();
     let message = match lowered.as_str() {
-        "deviceosversiontoolow" => "Эта версия приложения требует более новую iOS, чем установлена на iPhone. \
-             Выберите более раннюю версию приложения или обновите iOS."
-            .to_string(),
-        "incorrectarchitecture" => "Эта сборка не подходит процессору этого iPhone. Выберите другую версию приложения."
-            .to_string(),
-        "packageinspectionfailed" | "missingbundleexecutable" | "packageextractionfailed"
-        | "missinginfoplist" | "invalidinfoplist" => "iPhone не смог распаковать приложение — файл повреждён или скачан не полностью. \
-             Скачайте приложение заново и повторите установку."
-            .to_string(),
-        "installprohibited" | "installdenied" => "Установка приложений запрещена на этом iPhone \
-             (Экранное время → «Покупки в iTunes Store и App Store» или профиль управления). \
-             Разрешите установку и повторите попытку."
-            .to_string(),
-        "applicationverificationfailed" | "bundleidconflictwithotheridentifier"
-        | "mismatchedapplicationidentifierentitlement" | "applicationalreadyinstalled"
-        | "devicelocked" => return None,
+        "applicationalreadyinstalled" => INSTALL_ALREADY_PRESENT.into(),
+        "applicationverificationfailed" | "bundleidconflictwithotheridentifier" => return None,
         _ => format!(
             "iPhone отказался устанавливать приложение (ответ iOS: {code}). \
              Переподключите iPhone, разблокируйте экран и повторите установку; \
@@ -11564,9 +11642,10 @@ fn friendly_ideviceinstaller_error(clean: &str) -> Option<String> {
 
 fn format_process_error(program: &str, code: i32, text: &str) -> String {
     let clean = strip_ansi(text);
-    if is_ideviceinstaller_program(program) && !is_trust_dialog_pair_error(&clean) {
+    if is_ideviceinstaller_program(program) && (!is_trust_dialog_pair_error(&clean)
+        || clean.to_ascii_lowercase().contains("apiinternalerror")) {
         if let Some(message) = friendly_ideviceinstaller_error(&clean) {
-            return with_technical_detail(&message, &clean);
+            return with_technical_detail(&message, &installer_error_excerpt(&clean));
         }
     }
     // Отказ kbsync при включённой защите Windows — не загадка, а известная
@@ -14971,54 +15050,13 @@ fn is_device_missing_error(text: &str) -> bool {
         || lower.contains("not found")
 }
 
-/// FairPlay `.sinf` / `SC_Info` missing — common for free-signed IPAs.
-/// ideviceinstaller may print WARNING and even exit non-zero while the app
-/// still installs and runs (development signing does not need App Store sinf).
-fn is_harmless_sinf_warning(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    (lower.contains("could not locate")
-        || lower.contains("cannot locate")
-        || lower.contains("missing"))
-        && (lower.contains(".sinf") || lower.contains("sc_info"))
-}
-
-/// True when the only "failure" noise is FairPlay sinf warnings (no real install error).
+/// A free-signed app can legitimately lack .sinf. A warning by itself is
+/// never confirmation that the phone installed anything.
 fn is_sinf_warning_only_install_output(text: &str) -> bool {
-    let clean = strip_ansi(text);
-    if clean.trim().is_empty() {
-        return false;
-    }
-    // ╨в╨░╨╣╨╝╨░╤Г╤В тАФ ╨╜╨╡ ┬л╨╛╨┤╨╜╨╕ ╨┐╤А╨╡╨┤╤Г╨┐╤А╨╡╨╢╨┤╨╡╨╜╨╕╤П┬╗. ╨б ╨┐╨╛╨┤╤А╨╛╨▒╨╜╤Л╨╝╨╕ ╨╛╤И╨╕╨▒╨║╨░╨╝╨╕ ╨║ ╨╜╨╡╨╝╤Г
-    // ╨┐╤А╨╕╨║╨╗╨╡╨╡╨╜ ╨▓╤Л╨▓╨╛╨┤ ╨┐╤А╨╛╤Ж╨╡╤Б╤Б╨░, ╨│╨┤╨╡ ╤Г ╨┐╨╡╤А╨╡╨┐╨╛╨┤╨┐╨╕╤Б╨░╨╜╨╜╨╛╨│╨╛ IPA ╨▓╤Б╨╡╨│╨┤╨░ ╨╡╤Б╤В╤М ╤Б╤В╤А╨╛╨║╨╕
-    // ╨┐╤А╨╛ .sinf; ╨▒╨╡╨╖ ╤Н╤В╨╛╨╣ ╨┐╤А╨╛╨▓╨╡╤А╨║╨╕ ╨╖╨░╨▓╨╕╤Б╤И╨░╤П ╤Г╤Б╤В╨░╨╜╨╛╨▓╨║╨░ ╤Б╤З╨╕╤В╨░╨╗╨░╤Б╤М ╤Г╨┤╨░╤З╨╜╨╛╨╣.
-    if is_process_timeout_error(clean.trim_start()) {
-        return false;
-    }
-    if !is_harmless_sinf_warning(&clean) {
-        return false;
-    }
-    // Reject if there is a hard failure line besides the sinf warning.
-    for line in clean.lines() {
-        let l = line.trim().to_ascii_lowercase();
-        if l.is_empty() {
-            continue;
-        }
-        if l.contains(".sinf") || l.contains("sc_info") || l.contains("could not locate") {
-            continue;
-        }
-        if l.starts_with("warning") {
-            continue;
-        }
-        if l.contains("error")
-            || l.contains("failed")
-            || l.contains("unable")
-            || l.contains("denied")
-            || l.contains("no device")
-        {
-            return false;
-        }
-    }
-    true
+    let lower = strip_ansi(text).to_ascii_lowercase();
+    lower.starts_with("warning:")
+        && (lower.contains(".sinf") || lower.contains("sc_info"))
+        && ideviceinstaller_install_completed(&lower.lines().map(str::to_owned).collect::<Vec<_>>())
 }
 
 const PROCESS_TIMEOUT_PREFIX: &str = "Компонент не ответил вовремя";
@@ -15038,47 +15076,114 @@ fn is_ideviceinstaller_install_command(program: &str, args: &[String]) -> bool {
         && args.iter().any(|arg| matches!(arg.as_str(), "install" | "upgrade"))
 }
 
+fn installer_failure_line(lower: &str) -> bool {
+    lower.starts_with("error:") || lower.starts_with("error ") || lower == "failed"
+        || ["apiinternalerror", "got error", "install failed", "upgrade failed", "installation failed",
+            "install: failed", "upgrade: failed", "afc write error", "no device found", "device disconnected",
+            "connection reset", "broken pipe", "error domain=", "errordescription", "legacyerrorstring",
+            "applicationverificationfailed", "applicationalreadyinstalled", "bundleidconflictwithotheridentifier"]
+            .iter().any(|marker| lower.contains(*marker))
+}
+
 fn ideviceinstaller_install_completed(lines: &[String]) -> bool {
     let mut completed = false;
     for raw in lines {
         let line = strip_ansi(raw).trim().to_ascii_lowercase();
-        if line.starts_with("error:") || line.contains("apiinternalerror") {
+        if installer_failure_line(&line) {
             return false;
         }
         let status = line
             .strip_prefix("install")
             .or_else(|| line.strip_prefix("upgrade"))
             .map(|rest| rest.trim_start_matches([' ', ':', '-']));
-        if status == Some("complete") {
+        if matches!(status, Some("complete" | "complete." | "complete (100%)")) {
             completed = true;
         }
     }
     completed
 }
 
-fn install_failure_allows_upgrade_retry(error: &str, cancelled: bool) -> bool {
-    !cancelled
-        && !install_ready::transport_error(error)
-        && !is_process_timeout_error(error)
-        && !is_device_missing_error(error)
-        && !error.starts_with("Не удалось запустить")
-        // iOS already named a reason `upgrade` cannot change (iOS too old,
-        // wrong CPU, broken file, installs prohibited). Re-sending the whole
-        // IPA only replaced that reason with a vaguer one.
-        && !is_definitive_install_refusal(error)
+// Keep the refusal and the underlying error even with many progress lines
+// or when stdout arrives after stderr. Reports go through diag_log redaction.
+fn installer_error_excerpt(text: &str) -> String {
+    let clean = strip_ansi(text);
+    let lines: Vec<_> = clean.lines().map(str::trim).filter(|line| {
+        let lower = line.to_ascii_lowercase();
+        !line.is_empty() && !is_progress_only_line(line)
+            && (!lower.starts_with("install:") && !lower.starts_with("upgrade:")
+                && !lower.starts_with("uploading ") || installer_failure_line(&lower))
+    }).collect();
+    let start = lines.iter().position(|line| installer_failure_line(&line.to_ascii_lowercase())).unwrap_or(0);
+    let tail = &lines[start..];
+    let excerpt = if tail.len() > 18 {
+        format!("{}\n…\n{}", tail[0], tail[tail.len() - 16..].join("\n"))
+    } else {
+        tail.join("\n")
+    };
+    if excerpt.chars().count() > 1500 {
+        format!("{}\n{}", excerpt.chars().take(360).collect::<String>(), condense_log(&excerpt, 1100))
+    } else {
+        excerpt
+    }
 }
 
-fn is_definitive_install_refusal(error: &str) -> bool {
-    error.starts_with("На iPhone недостаточно места")
-        || error.starts_with("iPhone заблокирован")
-        || error.starts_with("Не удалось установить связь с iPhone")
-        || error.starts_with("Эта версия приложения требует более новую iOS")
-        || error.starts_with("Эта сборка не подходит процессору")
-        || error.starts_with("iPhone не смог распаковать приложение")
-        || error.starts_with("Установка приложений запрещена")
+#[derive(Clone, Copy)]
+enum InstallerEnd {
+    Exit(Option<i32>),
+    Grace,
+    Disconnected,
+    Timeout,
+}
+
+/// Called only after both pipes have drained. A late stderr failure wins
+/// over exit(0), a Complete line, a link loss and the timeout fallback.
+fn finish_installer(program: &str, lines: &[String], end: InstallerEnd) -> Result<String, String> {
+    let text = strip_ansi(&lines.join("\n"));
+    let lower = text.to_lowercase();
+    let refused = lower.lines().any(installer_failure_line) || ios_install_reason(&lower).is_some();
+    // Grace is our own stop after a confirmed Complete, not a failing exit.
+    if matches!(end, InstallerEnd::Exit(Some(0)) | InstallerEnd::Grace)
+        && !refused && ideviceinstaller_install_completed(lines)
+    {
+        return Ok(text);
+    }
+    let exit = match end { InstallerEnd::Exit(code) => code, _ => None };
+    let excerpt = installer_error_excerpt(&text);
+    diag_log::remember_raw(&format!("ideviceinstaller exit={exit:?} :: {excerpt}"));
+    diag_log::proc_out(program, exit, &excerpt);
+    if refused {
+        if lower.contains("apiinternalerror") || friendly_ideviceinstaller_error(&text).is_some()
+            || lower.contains("bundleidconflictwithotheridentifier") || lower.contains("applicationverificationfailed")
+            || is_trust_dialog_pair_error(&text)
+        {
+            return Err(format_process_error(program, exit.unwrap_or(-1), &text));
+        }
+        if matches!(end, InstallerEnd::Exit(Some(_))) && lower.lines().count() == 1
+            && lower.trim_start_matches("error:").trim_start().starts_with("no device found")
+        {
+            return Err(device_not_found_message());
+        }
+        return Err(with_technical_detail("Не удалось установить приложение на iPhone. Проверьте журнал установки.", &excerpt));
+    }
+    let message = match end {
+        InstallerEnd::Timeout => format!("{PROCESS_TIMEOUT_PREFIX}. {INSTALL_UNCONFIRMED}"),
+        InstallerEnd::Disconnected => format!("{} {INSTALL_UNCONFIRMED}", install_ready::LINK_LOST),
+        _ => INSTALL_UNCONFIRMED.to_owned(),
+    };
+    Err(with_technical_detail(&message, &excerpt))
+}
+
+fn install_failure_allows_upgrade_retry(error: &str, cancelled: bool) -> bool {
+    // Positive allowlist: never infer a refusal from a timeout, an unrecognised
+    // message or the fact that a bundle was already present before install.
+    !cancelled && error.lines().next() == Some(INSTALL_ALREADY_PRESENT)
+        && !error.to_ascii_lowercase().contains("apiinternalerror")
 }
 
 fn pick_install_error(install_error: String, upgrade_error: String) -> String {
+    if install_failure_allows_upgrade_retry(&install_error, false) {
+        return upgrade_error;
+    }
     if is_device_missing_error(&upgrade_error) {
         return device_not_found_message();
     }
@@ -15106,7 +15211,7 @@ fn installed_app_matches_ipa(
     };
     match (ipa_version, app.version.as_deref()) {
         (Some(want), Some(have)) if !want.trim().is_empty() && !have.trim().is_empty() => {
-            compare_versions(have, want) == 0
+            !app.is_placeholder && have.trim() == want.trim()
         }
         _ => false,
     }
@@ -15121,7 +15226,12 @@ fn timed_out_install_landed(
     let Some(before) = before else {
         return false;
     };
-    !installed_app_matches_ipa(before, bundle_id, ipa_version)
+    // An empty/undecodable list or an unknown previous version proves no change.
+    !before.is_empty()
+        && before.get(bundle_id).is_none_or(|app| {
+            app.version.as_deref().is_some_and(|version| !version.trim().is_empty())
+        })
+        && !installed_app_matches_ipa(before, bundle_id, ipa_version)
         && installed_app_matches_ipa(after, bundle_id, ipa_version)
 }
 
@@ -15669,6 +15779,13 @@ async fn push_sign_job(
     input: apple_signing::SignAndInstallInput,
 ) -> Result<String, String> {
     let state = app.state::<AppState>();
+    if input.unattended && input.renewal_of.is_some() && load_cache(app).pending_jobs.iter().any(|job| {
+        job.target.manual_retry && job.sign_input.as_ref().is_some_and(|prior| {
+            prior.renewal_of == input.renewal_of && prior.udid == input.udid
+        })
+    }) {
+        return Err(INSTALL_UNCONFIRMED.into());
+    }
     let ipa_path = PathBuf::from(input.ipa_path.trim());
     let meta = apple_signing::parse_ipa_metadata(&ipa_path).unwrap_or(apple_signing::IpaMetadata {
         bundle_id: String::new(),
@@ -17256,7 +17373,7 @@ async fn run_process_inner(
                     child_guard::terminate(&job);
                     let _ = child.kill().await;
                     drain_killed_child_output(&mut out_task, &mut err_task).await;
-                    return Err(install_ready::LINK_LOST.into());
+                    return finish_installer(program, &output.lock().unwrap_or_else(std::sync::PoisonError::into_inner), InstallerEnd::Disconnected);
                 }
                 missing_link = lost;
             }
@@ -17264,9 +17381,9 @@ async fn run_process_inner(
                 .is_some_and(|since| since.elapsed() >= IDEVICEINSTALLER_EXIT_GRACE)
             {
                 child_guard::terminate(&job);
-            let _ = child.kill().await;
+                let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
-                return Ok(output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n"));
+                return finish_installer(program, &output.lock().unwrap_or_else(std::sync::PoisonError::into_inner), InstallerEnd::Grace);
             }
         }
         let idle_since = progress
@@ -17279,6 +17396,9 @@ async fn run_process_inner(
             child_guard::terminate(&job);
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
+            if watch_install_complete {
+                return finish_installer(program, &output.lock().unwrap_or_else(std::sync::PoisonError::into_inner), InstallerEnd::Timeout);
+            }
             let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
             let program_name = Path::new(program)
                 .file_name()
@@ -17312,6 +17432,9 @@ async fn run_process_inner(
     // дочитываем всё равно с ограничением, как после kill.
     child_guard::terminate(&job);
     drain_killed_child_output(&mut out_task, &mut err_task).await;
+    if watch_install_complete {
+        return finish_installer(program, &output.lock().unwrap_or_else(std::sync::PoisonError::into_inner), InstallerEnd::Exit(status.code()));
+    }
     let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
     let diagnostic_text = if args.iter().any(|arg| arg == "kbsync") {
         redact_kbsync_output(&text)
@@ -17333,9 +17456,6 @@ async fn run_process_inner(
         diag_log::proc_out(program, status.code(), &diagnostic_text);
     }
     if status.success() {
-        return Ok(text);
-    }
-    if watch_install_complete && ideviceinstaller_install_completed(&output.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
         return Ok(text);
     }
     // Keep the untouched output for the automatic report. The friendly Russian
@@ -17436,7 +17556,10 @@ fn ipa_apple_id(path: &Path) -> Option<String> {
         entry.read_to_end(&mut data).ok()?;
     }
     let value = plist::Value::from_reader(Cursor::new(data)).ok()?;
-    let dict = value.as_dictionary()?;
+    store_metadata_account(value.as_dictionary()?)
+}
+
+fn store_metadata_account(dict: &plist::Dictionary) -> Option<String> {
     if let Some(id) = plist_string(dict, &["apple-id", "appleId"]).filter(|v| !v.is_empty()) {
         return Some(normalize_account_email(&id));
     }
@@ -17456,7 +17579,10 @@ fn ipa_external_version_id(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     entry.read_to_end(&mut bytes).ok()?;
     let value = plist::Value::from_reader(Cursor::new(bytes)).ok()?;
-    let dict = value.as_dictionary()?;
+    store_metadata_version(value.as_dictionary()?)
+}
+
+fn store_metadata_version(dict: &plist::Dictionary) -> Option<String> {
     ["softwareVersionExternalIdentifier", "software-version-external-identifier", "externalVersionId"]
         .iter().find_map(|key| dict.get(*key).and_then(|value| match value {
             plist::Value::String(value) => Some(value.clone()),
@@ -17466,9 +17592,13 @@ fn ipa_external_version_id(path: &Path) -> Option<String> {
 }
 
 fn validate_requested_ipa_version(path: &Path, input: &CatalogInstallInput) -> Result<(), String> {
+    validate_store_version(input, || ipa_external_version_id(path))
+}
+
+fn validate_store_version(input: &CatalogInstallInput, read_id: impl FnOnce() -> Option<String>) -> Result<(), String> {
     let Some(wanted) = input.external_version_id.as_deref().map(str::trim)
         .filter(|value| !value.is_empty() && *value != "latest") else { return Ok(()); };
-    if let Some(actual) = ipa_external_version_id(path) {
+    if let Some(actual) = read_id() {
         if actual == wanted { return Ok(()); }
         return Err(format!("Apple вернула другую сборку: {actual}, выбрана {wanted}. Файл не будет установлен или экспортирован."));
     }
@@ -17661,35 +17791,41 @@ async fn install_ipa(
         Some(IpaDelivery::Server) => "server".to_owned(),
         None => target.method,
     };
-    let mut verified = install_ready::verify(app, job_id, path, progress_from).await?;
+    let verified = install_ready::verify(app, job_id, path, progress_from).await?;
     if install_method == "server" {
+        install_ready::require_manual_retry(app, job_id).await?;
+        if !verified.unchanged(path) { return Err("IPA изменился перед передачей.".into()); }
         return install_server::install_via_server(app, job_id, path, progress_from, progress_to).await;
     }
+    install_verified_on_device(app, job_id, path, progress_from, progress_to, verified, install_method == "wifi").await
+}
+
+async fn install_verified_on_device(
+    app: &AppHandle, job_id: &str, path: &Path, progress_from: f64, progress_to: f64,
+    mut verified: install_ready::Verified, wifi: bool,
+) -> Result<(), String> {
     let tools = resolve_tool_paths(app)?;
     require_idevice_tools(&tools)?;
     let mut retried = false;
-    let mut previous = None;
     loop {
-        let device = install_ready::device(app, job_id, progress_from, install_method == "wifi").await?;
+        let device = install_ready::device(app, job_id, progress_from, wifi).await?;
         if !verified.unchanged(path) {
             let replacement = install_ready::verify(app, job_id, path, progress_from).await?;
-            if replacement.digest != verified.digest { return Err("IPA изменился во время ожидания. Выберите файл заново.".into()); }
+            if replacement.ipa.digest != verified.ipa.digest { return Err("IPA изменился во время ожидания. Выберите файл заново.".into()); }
             verified = replacement;
         }
+        verified.preflight(&tools, &device).await?;
+        ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
         let udid = &device.udid;
         let before = installed_snapshot_before_install(app, udid).await;
-        ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
-        if !verified.unchanged(path) { return Err("IPA изменился перед установкой.".into()); }
-        if before.as_ref().is_some_and(|apps| timed_out_install_landed(previous.as_ref(), apps, &verified.bundle, verified.version.as_deref())) {
-            return Ok(());
-        }
         update_job(app, job_id, "install", progress_from, "Установка на iPhone", JobStatus::Running, None).await;
+        install_ready::require_manual_retry(app, job_id).await?;
+        if !verified.unchanged(path) { return Err("IPA изменился перед установкой.".into()); }
         let network = device.connection == "wifi";
-        let result = install_attempt(app, job_id, path, progress_from, progress_to, &tools, udid, network, before.as_ref()).await;
+        let result = install_attempt(app, job_id, path, progress_from, progress_to, &tools, udid, network, before.as_ref(), &verified).await;
         let Err(error) = result else { return Ok(()); };
         ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
-        if !install_ready::reconnect(udid, network, &error, retried).await { return Err(error); }
-        if previous.is_none() { previous = before; }
+        if !install_ready::reconnect(&error, retried) { return Err(error); }
         retried = true;
         install_ready::park(app, job_id, progress_from, "Связь прервалась. Подключите тот же iPhone для продолжения.").await;
     }
@@ -17698,6 +17834,7 @@ async fn install_ipa(
 async fn install_attempt(
     app: &AppHandle, job_id: &str, path: &Path, progress_from: f64, progress_to: f64,
     tools: &ToolPaths, udid: &str, network: bool, installed_before: Option<&HashMap<String, InstalledApp>>,
+    verified: &install_ready::Verified,
 ) -> Result<(), String> {
     let progress = ProcessProgress::new(
         app.clone(),
@@ -17718,8 +17855,6 @@ async fn install_attempt(
     .await
     {
         Ok(_) => return Ok(()),
-        // Free-sign IPAs have no App Store .sinf — warning only, install still OK.
-        Err(error) if is_sinf_warning_only_install_output(&error) => return Ok(()),
         Err(error) => error,
     };
     let cancelled = is_job_cancelled(&app.state::<AppState>(), job_id);
@@ -17733,7 +17868,7 @@ async fn install_attempt(
         if ipa_landed_on_device_after_timeout(
             app,
             job_id,
-            path,
+            &verified.ipa,
             progress_to,
             installed_before,
             udid,
@@ -17744,20 +17879,17 @@ async fn install_attempt(
         }
         return Err(install_error);
     }
-    if !install_failure_allows_upgrade_retry(&install_error, cancelled) {
+    if !install_failure_allows_upgrade_retry(&install_error, cancelled)
+        || !installed_before.is_some_and(|apps| apps.contains_key(&verified.ipa.bundle))
+    {
         return Err(install_error);
     }
-    if wifi_sync::links_for(udid).await.is_ok_and(|links| if network { !links.wifi } else { !links.usb }) {
-        return Err(install_ready::LINK_LOST.into());
+    if !wifi_sync::links_for(udid).await.is_ok_and(|links| if network { links.wifi } else { links.usb }) {
+        return Err(install_error);
     }
     ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
-    // Match IPA_Downloader: an existing bundle is upgraded after a normal
-    // install refusal. This also handles the common «already installed»
-    // path without making the user remove the app manually.
-    ipatool_debug_log(&format!(
-        "install refused, trying upgrade: {}",
-        technical_excerpt(&install_error, 400)
-    ));
+    if !verified.unchanged(path) { return Err("IPA изменился перед обновлением.".into()); }
+    diag_log::note("install", "ApplicationAlreadyInstalled: one in-place upgrade");
     let upgrade = device_args(vec!["upgrade".into(), path.to_string_lossy().into_owned()]);
     match run_process(
         &tools.ideviceinstaller,
@@ -17774,7 +17906,6 @@ async fn install_attempt(
     .await
     {
         Ok(_) => Ok(()),
-        Err(upgrade_error) if is_sinf_warning_only_install_output(&upgrade_error) => Ok(()),
         Err(upgrade_error) => {
             if is_job_cancelled(&app.state::<AppState>(), job_id) {
                 return Err(upgrade_error);
@@ -17783,7 +17914,7 @@ async fn install_attempt(
                 && ipa_landed_on_device_after_timeout(
                     app,
                     job_id,
-                    path,
+                    &verified.ipa,
                     progress_to,
                     installed_before,
                     udid,
@@ -17792,11 +17923,8 @@ async fn install_attempt(
             {
                 return Ok(());
             }
-            ipatool_debug_log(&format!(
-                "upgrade after refused install failed too: {}",
-                technical_excerpt(&upgrade_error, 400)
-            ));
-            if install_ready::transport_error(&upgrade_error) { return Err(upgrade_error); }
+            // The one permitted upgrade must not re-enter the install loop.
+            if upgrade_error == device_not_found_message() { return Err(install_ready::LINK_LOST.into()); }
             Err(pick_install_error(install_error, upgrade_error))
         }
     }
@@ -17831,19 +17959,15 @@ async fn installed_snapshot_before_install(
 async fn ipa_landed_on_device_after_timeout(
     app: &AppHandle,
     job_id: &str,
-    path: &Path,
+    ipa: &install_ready::IpaContents,
     progress: f64,
     installed_before: Option<&HashMap<String, InstalledApp>>,
     udid: &str,
 ) -> bool {
     // Без снимка «до» ответ телефона ничего не доказывает — не тратим время.
-    if installed_before.is_none() {
+    if installed_before.is_none_or(|apps| apps.is_empty()) || ipa.version.is_none() {
         return false;
     }
-    let (bundle_id, _, version, _) = cached_ipa_metadata(path);
-    let Some(bundle_id) = bundle_id.filter(|value| !value.trim().is_empty()) else {
-        return false;
-    };
     update_job(
         app,
         job_id,
@@ -17867,18 +17991,12 @@ async fn ipa_landed_on_device_after_timeout(
         else {
             continue;
         };
-        if timed_out_install_landed(installed_before, &installed, &bundle_id, version.as_deref()) {
-            ipatool_debug_log(&format!(
-                "install timed out, but {bundle_id} {} appeared on the device — treating as installed",
-                version.as_deref().unwrap_or("?")
-            ));
+        if timed_out_install_landed(installed_before, &installed, &ipa.bundle, ipa.version.as_deref()) {
+            diag_log::note("install", "timeout: target version appeared on the same device");
             return true;
         }
     }
-    ipatool_debug_log(&format!(
-        "install timed out; {bundle_id} {} did not appear on the device",
-        version.as_deref().unwrap_or("?")
-    ));
+    diag_log::note("install", "timeout: installation unconfirmed, no automatic retry");
     false
 }
 
@@ -18653,7 +18771,8 @@ async fn stale_download_dirs_janitor(app: AppHandle) {
     loop {
         let mut jobs: HashMap<String, DownloadDirUse> = HashMap::new();
         for record in load_cache(&app).pending_jobs {
-            jobs.insert(record.id, DownloadDirUse::Active);
+            let usage = if record.target.manual_retry { DownloadDirUse::Retryable } else { DownloadDirUse::Active };
+            jobs.insert(record.id, usage);
         }
         for job in app.state::<AppState>().jobs.lock().await.values() {
             let usage = match job.status {
@@ -18664,8 +18783,11 @@ async fn stale_download_dirs_janitor(app: AppHandle) {
                 _ => None,
             };
             if let Some(usage) = usage {
-                // Active из кэша очереди сильнее.
-                jobs.entry(job.id.clone()).or_insert(usage);
+                if usage == DownloadDirUse::Active {
+                    jobs.insert(job.id.clone(), usage);
+                } else {
+                    jobs.entry(job.id.clone()).or_insert(usage);
+                }
             }
         }
         let roots = catalog_download_roots();
@@ -19033,7 +19155,11 @@ async fn download_catalog_ipa_inner(
     };
     ensure_not_cancelled(&state, job_id)?;
     let anisette = resolve_anisette_exe(app);
-    if !input.direct_identifier && !ipatool_signs_store_requests(&tools.ipatool) {
+    // The native CDN client only streams the raw archive. For a device install
+    // even "latest" needs ipatool to append the Store metadata and license.
+    let exporting = state.jobs.lock().await.get(job_id)
+        .is_some_and(|job| matches!(job.retry_payload, Some(RetryPayload::Export(_))));
+    if exporting && !input.direct_identifier && !ipatool_signs_store_requests(&tools.ipatool) {
     if let (Some(email), Some(adam)) = (
         active_account_email(app),
         normalized_app_store_id(input.app_store_id.as_deref()).map(str::to_string),
@@ -19724,6 +19850,17 @@ async fn process_catalog(
         Some(path) => path,
         None => prepare_catalog_file(app, job_id, input, download_from, download_to).await?,
     };
+    // Only the queue's own Store download may be normalized. Never rewrite a user-selected file.
+    if ipa.parent() == Some(catalog_download_temp_dir(job_id)?.as_path())
+        || catalog_download_fallback_dir(job_id).is_some_and(|dir| ipa.parent() == Some(dir.as_path()))
+    {
+        let staged = ipa.clone();
+        let cancel = job_cancel_flag(&state, job_id);
+        tokio::task::spawn_blocking(move || apple_signing::prepare_store_install(&staged, &cancel))
+            .await.map_err(|e| e.to_string())?
+            .map_err(|e| format!("Не удалось подготовить скачанный IPA к установке: {e}"))?;
+        ensure_not_cancelled(&state, job_id)?;
+    }
     install_ipa(app, job_id, &ipa, install_from, install_to, None)
         .await
         .map_err(|e| match rollback_udid {
@@ -20724,17 +20861,26 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
                 clear_cancel_flag(&state, &id);
             }
             Err(error) => {
-                if is_keychain_integrity_error(&error) {
+                let failed_phase = job_snapshot.as_ref().map(|job| job.phase.as_str()).unwrap_or("failed");
+                if !matches!(failed_phase, "install" | "verifying" | "waiting_device" | "restore_data")
+                    && is_keychain_integrity_error(&error)
+                {
                     clear_auth_state(&app);
                 }
-                let failed_phase = state
-                    .jobs
-                    .lock()
-                    .await
-                    .get(&id)
-                    .map(|job| job.phase.clone())
-                    .unwrap_or_else(|| "failed".into());
-                remove_pending_job(&app, &id);
+                // Retain a completed download and the pinned device for the
+                // user's Retry button, never for background reinstallation.
+                let keep = job_snapshot.as_ref().is_some_and(|job| job.retryable && (
+                    job.target.download.is_some() || (job.target.manual_retry
+                        && matches!(&job.retry_payload, Some(RetryPayload::SignAndInstall(input)) if input.renewal_of.is_some()))
+                ));
+                if keep {
+                    if let Err(e) = install_ready::require_manual_retry(&app, &id).await {
+                        diag_log::note("queue", &format!("manual retry state: {e}"));
+                        remove_pending_job(&app, &id);
+                    }
+                } else {
+                    remove_pending_job(&app, &id);
+                }
                 clear_cancel_flag(&state, &id);
                 if let Some(job) = job_snapshot.as_ref() {
                     record_job_history(&app, job, "failed", account_email, device_udid);
@@ -20745,7 +20891,7 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
                 update_job(
                     &app,
                     &id,
-                    &failed_phase,
+                    failed_phase,
                     0.0,
                     if is_export {
                         "Загрузка не выполнена"
@@ -21451,7 +21597,7 @@ async fn retry_install_job(
         kind: original.kind.clone(),
         retryable: original.retryable,
         retry_payload: Some(payload.clone()),
-        target: install_ready::Target { paused: false, ..original.target.clone() },
+        target: install_ready::Target { paused: false, manual_retry: false, ..original.target.clone() },
     };
     let delivery = match &payload {
         RetryPayload::Local(_, method) => *method,
@@ -21758,12 +21904,13 @@ async fn retry_failed_install_jobs(app: AppHandle) -> Result<Vec<String>, String
 }
 
 #[tauri::command]
-async fn clear_finished_install_jobs(state: State<'_, AppState>) -> Result<usize, String> {
+async fn clear_finished_install_jobs(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
     let mut jobs = state.jobs.lock().await;
     let before = jobs.len();
     jobs.retain(|id, job| {
         let keep = matches!(job.status, JobStatus::Queued | JobStatus::Running);
         if !keep && matches!(job.status, JobStatus::Failed | JobStatus::Cancelled) {
+            if job.target.manual_retry { remove_pending_job(&app, id); }
             // «Повторить» больше не будет — недокачанный IPA не нужен.
             discard_catalog_download(id, false);
         }
@@ -21783,6 +21930,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             ipatool_debug_log(&format!("downloads migration: {error}"));
         }
     }
+    let cache_guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(&app);
     let (records, new_jobs): (Vec<_>, Vec<_>) = std::mem::take(&mut cache.pending_jobs)
         .into_iter().partition(|job| startup_ids.contains(&job.id));
@@ -21798,15 +21946,16 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
     // не пойдёт по кругу.
     cache.pending_jobs = records
         .iter()
-        .filter(|record| record.target.paused || record.resume_attempts < MAX_PENDING_JOB_RESUMES)
+        .filter(|record| record.target.manual_retry || record.target.paused || record.resume_attempts < MAX_PENDING_JOB_RESUMES)
         .cloned()
         .map(|mut record| {
-            if !record.target.paused { record.resume_attempts += 1; }
+            if !record.target.manual_retry && !record.target.paused { record.resume_attempts += 1; }
             record
         })
         .chain(new_jobs)
         .collect();
     let _ = save_cache(&app, &cache);
+    drop(cache_guard);
     let state = app.state::<AppState>();
     for record in records {
         let exhausted = !record.target.paused && record.resume_attempts >= MAX_PENDING_JOB_RESUMES;
@@ -21837,6 +21986,15 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             },
             target: record.target.clone(),
         };
+        if record.target.manual_retry {
+            job.status = JobStatus::Failed;
+            job.phase = "failed".into();
+            job.message = "Установка не подтверждена".into();
+            job.retryable = job.retry_payload.is_some();
+            job.error = Some(INSTALL_UNCONFIRMED.into());
+            state.jobs.lock().await.insert(record.id.clone(), job);
+            continue;
+        }
         if exhausted {
             job.status = JobStatus::Failed;
             job.phase = "failed".into();
@@ -25239,6 +25397,123 @@ mod tests {
             assert!(!message.contains("Apple ID") && !message.contains("недостаточно места"), "{message}");
             assert!(!install_failure_allows_upgrade_retry(&message, false));
         }
+    }
+
+    #[test]
+    fn api_internal_error_uses_nested_ios_reason_and_keeps_diagnostic_code() {
+        let _detailed = with_detailed_errors(false);
+        for (detail, hint) in [
+            ("NSUnderlyingError={Error Domain=NSPOSIXErrorDomain Code = 28}", "недостаточно места"),
+            ("Error Domain=NSCocoaErrorDomain Code=640", "недостаточно места"),
+            ("copyfile failed (ENOSPC)", "недостаточно места"),
+            ("LegacyErrorString = DeviceOSVersionTooLow", "более новую iOS"),
+            ("ErrorDescription: This application requires iOS 18.0 or later", "более новую iOS"),
+            ("LegacyErrorString=IncorrectArchitecture", "процессору"),
+            ("NSUnderlyingError = InstallProhibited", "запрещена"),
+            ("ErrorDescription = DeviceLocked", "заблокирован"),
+            ("LegacyErrorString = MismatchedApplicationIdentifierEntitlement", "сохранением данных"),
+            ("LegacyErrorString=BundleIDConflictWithOtherIdentifier", "конфликт"),
+            ("ApplicationVerificationFailed: Failed to verify code signature: 0xe8008015", "профиль"),
+            ("ApplicationVerificationFailed: 0xE8008018", "Сертификат"),
+            ("LegacyErrorString=ApplicationVerificationFailed", "при проверке"),
+            ("LegacyErrorString=PackageExtractionFailed", "распаковать"),
+            ("ApplicationAlreadyInstalled", "уже установлено"),
+        ] {
+            let raw = format!("Uploading App.ipa\nERROR: Install failed. Got error \"APIInternalError\" with code 0x00000000\nError Domain=MIInstallerErrorDomain Code=13\n{detail}");
+            let error = format_process_error("ideviceinstaller.exe", 1, &raw);
+            assert!(error.contains(hint), "{detail}: {error}");
+            assert!(error.contains("APIInternalError") && error.contains("MIInstallerErrorDomain Code=13"), "{error}");
+            assert!(!install_failure_allows_upgrade_retry(&error, false));
+            assert!(!install_ready::reconnect(&error, false));
+        }
+    }
+
+    #[test]
+    fn bare_api_internal_error_does_not_invent_a_cause_or_trigger_retry() {
+        let _detailed = with_detailed_errors(false);
+        for raw in ["APIInternalError", "ERROR: APIInternalError", "Got error 'apiinternalerror' with code 0x00000000",
+            "WARNING: could not locate Payload/App.app/SC_Info/App.sinf\nERROR: APIInternalError",
+            "Error: APIInternalError\nNSPOSIXErrorDomain Code=280\n/private/path owner@example.invalid"] {
+            let error = format_process_error("ideviceinstaller", 1, raw);
+            assert!(error.contains("APIInternalError") && error.contains("не сообщила точную причину"), "{error}");
+            for wrong in ["недостаточно места", "подпись", "Apple ID", "удалите", "owner@", "/private/"] {
+                assert!(!error.contains(wrong), "{error}");
+            }
+            assert!(!install_failure_allows_upgrade_retry(&error, false));
+            assert!(!install_ready::reconnect(&error, false));
+        }
+    }
+
+    #[test]
+    fn late_ios_refusal_beats_success_exit_complete_grace_timeout_and_disconnect() {
+        let _detailed = with_detailed_errors(true);
+        let mut lines = vec!["Install: Installing (85%)".to_string(); 40];
+        lines.extend([
+            "Install: Complete",
+            "WARNING: could not locate Payload/A.app/SC_Info/A.sinf in archive!",
+            "ERROR: Install failed. Got error \"APIInternalError\"",
+            "NSUnderlyingError = {LegacyErrorString = DeviceOSVersionTooLow}",
+        ].map(str::to_owned));
+        for end in [InstallerEnd::Exit(Some(0)), InstallerEnd::Exit(Some(1)), InstallerEnd::Grace,
+            InstallerEnd::Timeout, InstallerEnd::Disconnected] {
+            let error = finish_installer("ideviceinstaller", &lines, end).unwrap_err();
+            assert!(error.contains("более новую iOS") && error.contains("LegacyErrorString"), "{error}");
+            assert!(!is_process_timeout_error(&error));
+            assert!(!is_sinf_warning_only_install_output(&error));
+            assert!(!install_failure_allows_upgrade_retry(&error, false));
+            assert!(!install_ready::reconnect(&error, false));
+        }
+    }
+
+    #[test]
+    fn ambiguous_output_is_never_replayed_or_accepted_as_confirmation() {
+        let _detailed = with_detailed_errors(false);
+        for raw in ["", "WARNING: could not locate SC_Info/A.sinf", "Installing 'org.test'\nConnection reset",
+            "ERROR: Install failed", "Upgrade: Installing (90%)", "Install: Complete\nERROR: Upgrade failed"] {
+            let lines = raw.lines().map(str::to_owned).collect::<Vec<_>>();
+            let error = finish_installer("ideviceinstaller", &lines, InstallerEnd::Exit(Some(0))).unwrap_err();
+            assert!(!install_failure_allows_upgrade_retry(&error, false));
+            assert!(!install_ready::reconnect(&error, false));
+            assert!(!is_sinf_warning_only_install_output(raw));
+        }
+        let complete = ["Install: Complete".to_string()];
+        for end in [InstallerEnd::Exit(Some(1)), InstallerEnd::Exit(None)] {
+            let error = finish_installer("ideviceinstaller", &complete, end).unwrap_err();
+            assert_eq!(error, INSTALL_UNCONFIRMED);
+            assert!(!install_failure_allows_upgrade_retry(&error, false));
+            assert!(!install_ready::reconnect(&error, false));
+        }
+        assert!(finish_installer("ideviceinstaller", &complete, InstallerEnd::Exit(Some(0))).is_ok());
+        let confirmed = ["WARNING: could not locate SC_Info/A.sinf".into(), "Upgrade: Complete".into()];
+        assert!(finish_installer("ideviceinstaller", &confirmed, InstallerEnd::Grace).is_ok());
+    }
+
+    #[test]
+    fn only_a_direct_already_installed_refusal_can_upgrade_and_the_second_error_survives() {
+        let _detailed = with_detailed_errors(true);
+        let error = format_process_error("ideviceinstaller", 1, "ERROR: Install failed. Got error \"ApplicationAlreadyInstalled\"");
+        assert!(install_failure_allows_upgrade_retry(&error, false), "{error}");
+        assert!(!install_failure_allows_upgrade_retry(&error, true));
+        let refusal = format_process_error("ideviceinstaller", 1, "ERROR: Upgrade failed. Got error \"APIInternalError\": signature check failed");
+        assert_eq!(pick_install_error(error, refusal.clone()), refusal);
+    }
+
+    #[test]
+    fn timeout_requires_a_known_change_to_the_exact_requested_version() {
+        let id = "org.test.app";
+        let snapshot = |version: Option<&str>, is_placeholder| HashMap::from([(id.into(), InstalledApp {
+            bundle_id: id.into(), name: None, marketing_version: None,
+            version: version.map(str::to_string), app_store_id: None, is_placeholder,
+        })]);
+        let after = snapshot(Some("2.0"), false);
+        let old = snapshot(Some("1.0"), false);
+        assert!(timed_out_install_landed(Some(&old), &after, id, Some("2.0")));
+        assert!(!timed_out_install_landed(None, &after, id, Some("2.0")));
+        assert!(!timed_out_install_landed(Some(&HashMap::new()), &after, id, Some("2.0")));
+        assert!(!timed_out_install_landed(Some(&after), &after, id, Some("2.0")));
+        assert!(!timed_out_install_landed(Some(&snapshot(None, false)), &after, id, Some("2.0")));
+        assert!(!timed_out_install_landed(Some(&old), &snapshot(Some("2.0"), true), id, Some("2.0")));
+        assert!(!timed_out_install_landed(Some(&old), &after, id, Some("2.0-beta")));
     }
 
     #[test]

@@ -2153,6 +2153,40 @@ fn add_dir_to_zip(
     Ok(())
 }
 
+/// A Store download can contain a map of the original ZIP, before ipatool
+/// appended the account metadata. Keep the compressed payload and Unix modes
+/// intact. The normal install verifier checks every CRC on the result.
+pub(crate) fn prepare_store_install(path: &Path, cancel: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+    const MAP: &[u8] = b"META-INF/com.apple.ZipMetadata.plist";
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
+    if !archive.file_names_raw().any(|name| name == MAP) {
+        return Ok(());
+    }
+    if archive.has_overlapping_entries().map_err(|e| e.to_string())? {
+        return Err("Пересекающиеся записи IPA. Скачайте файл заново.".into());
+    }
+    let tmp = path.with_extension(format!("{}.repack", uuid::Uuid::new_v4()));
+    let output = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
+    let result = (|| -> Result<(), String> {
+        let mut writer = ZipWriter::new(output);
+        for index in 0..archive.len() {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Установка отменена".into());
+            }
+            let entry = archive.by_index_raw(index).map_err(|e| e.to_string())?;
+            if entry.name_raw() != MAP {
+                writer.raw_copy_file(entry).map_err(|e| e.to_string())?;
+            }
+        }
+        writer.finish().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
+        drop(archive);
+        fs::rename(&tmp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() { let _ = fs::remove_file(tmp); }
+    result
+}
+
 /// Пересобирает IPA одним проходом.
 ///
 /// ipatool не пакует архив заново, а дописывает `iTunesMetadata.plist` и
@@ -2208,6 +2242,39 @@ pub fn repack_ipa(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod repack_tests {
     use super::*;
+
+    #[test]
+    fn store_install_keeps_original_on_cancel_and_preserves_signed_payload() {
+        use std::sync::atomic::AtomicBool;
+        let path = std::env::temp_dir().join(format!("{}.ipa", uuid::Uuid::new_v4()));
+        let mut zip = ZipWriter::new(fs::File::create_new(&path).unwrap());
+        for (name, body) in [
+            ("META-INF/com.apple.ZipMetadata.plist", "old-count"),
+            ("META-INF/other.plist", "keep"),
+            ("Payload/Test.app/Test", "executable"),
+            ("Payload/Test.app/SC_Info/Test.sinf", "original"),
+            ("iTunesMetadata.plist", "metadata"),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default().unix_permissions(0o755)).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        drop(zip.finish().unwrap());
+        let before = fs::read(&path).unwrap();
+        assert!(prepare_store_install(&path, &AtomicBool::new(true)).is_err());
+        assert_eq!(before, fs::read(&path).unwrap());
+        prepare_store_install(&path, &AtomicBool::new(false)).unwrap();
+        let after = fs::read(&path).unwrap();
+        let mut out = ZipArchive::new(Cursor::new(&after)).unwrap();
+        assert!(out.by_name("META-INF/com.apple.ZipMetadata.plist").is_err());
+        assert_eq!(out.len(), 4);
+        assert_eq!(out.by_name("Payload/Test.app/Test").unwrap().unix_mode().unwrap() & 0o777, 0o755);
+        let mut text = String::new();
+        out.by_name("Payload/Test.app/SC_Info/Test.sinf").unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "original");
+        prepare_store_install(&path, &AtomicBool::new(false)).unwrap();
+        assert_eq!(after, fs::read(&path).unwrap());
+        fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn repack_drops_apple_metadata_and_puts_purchase_plist_first() {
