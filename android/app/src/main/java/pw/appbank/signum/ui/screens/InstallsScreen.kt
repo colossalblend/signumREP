@@ -387,7 +387,7 @@ private fun JobCard(
                     .padding(12.dp),
             ) {
                 Column {
-                    Text(err, color = c.danger, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                    Text(err, color = c.danger, fontSize = 12.sp, lineHeight = 17.sp)
                     Spacer(Modifier.height(4.dp))
                     Text(errorHint(err), color = c.muted, fontSize = 11.sp, lineHeight = 15.sp)
                 }
@@ -442,6 +442,8 @@ private fun historyStatus(status: String, kind: String): String = when (status) 
 private fun errorHint(message: String): String {
     val value = message.lowercase()
     val next = when {
+        "ixerrordomain 46" in value -> "Проверьте приложение на iPhone. Если оно не установилось, нажмите «Повторить» после завершения другой загрузки."
+        "медиаматериалы и покупки" in value -> "Вход в Signum и вход в App Store на iPhone проверяются отдельно."
         "apiinternalerror" in value -> "В настройках включите запись для поддержки, повторите ошибку и нажмите «Отправить отчёт»."
         "подпись" in value || "источник ipa" in value -> "Проверьте подпись файла и срок действия сертификата."
         "места" in value && "iphone" in value -> "Освободите место в хранилище iPhone."

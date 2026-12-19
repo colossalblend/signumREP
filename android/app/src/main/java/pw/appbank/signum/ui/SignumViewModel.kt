@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import pw.appbank.signum.data.api.DiagLog
+import pw.appbank.signum.data.api.DiagEvent
 import pw.appbank.signum.data.api.Errors
 import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.data.catalog.CatalogResolve
@@ -1311,6 +1312,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
             return
         }
         if (pendingInstallAction != null) return
+        DiagLog.event(DiagEvent.DELIVERY_PICKER)
         pendingInstallAction = action
         _state.update { it.copy(installMethodOpen = true) }
         refreshDevices()
@@ -1327,6 +1329,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         pendingInstallAction = null
         _state.update { it.copy(installMethodOpen = false) }
         if (action == null) return
+        DiagLog.event(if (method == "server") DiagEvent.DELIVERY_WIFI else DiagEvent.DELIVERY_USB)
         val next = state.settings.copy(
             installMethod = if (method == "server") "server" else "usb",
             selectedDeviceUdid = state.selectedDevice?.udid ?: state.settings.selectedDeviceUdid,
@@ -1339,6 +1342,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     /** Диалог закрыли без выбора — установка отменяется. */
     fun cancelInstallMethod() {
         if (pendingInstallAction == null) return
+        DiagLog.event(DiagEvent.DELIVERY_CANCELLED)
         pendingInstallAction = null
         _state.update { it.copy(installMethodOpen = false) }
     }
@@ -1351,13 +1355,16 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     fun queueOffer(install: Boolean, onQueued: () -> Unit = {}): Boolean {
         val offer = _state.value.offer ?: return false
+        DiagLog.event(if (install) DiagEvent.OFFER_INSTALL else DiagEvent.OFFER_EXPORT)
         if (CatalogResolve.storeTarget(offer.appStoreId, offer.bundleId) == null) {
+            DiagLog.event(DiagEvent.OFFER_NO_ID)
             _state.update {
                 it.copy(offerError = str(R.string.vm_ne_udalos_opredelit_prilozhenie))
             }
             return false
         }
         if (!_state.value.auth.authenticated) {
+            DiagLog.event(DiagEvent.STORE_LOGIN_NEEDED)
             _state.update { it.copy(offerError = str(R.string.vm_snachala_voydite_v_apple)) }
             return false
         }

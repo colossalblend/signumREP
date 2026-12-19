@@ -338,18 +338,35 @@ def share_fixture():
     # Ethernet even if Signum bound the Wi-Fi interface, so run the client in Android.
     def get(path, offset=None):
         headers = f"Range: bytes={offset}-\r\n" if offset is not None else ""
-        req = f"GET /{session}/{path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n{headers}\r\n"
-        result = subprocess.run(["adb", "shell", "-T", "toybox", "nc", host, port],
-                                input=req.encode(), capture_output=True, check=True, timeout=20)
-        head, sep, body = result.stdout.partition(b"\r\n\r\n")
+        req = f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n{headers}\r\n"
+        # Android 11 toybox nc stops on POLLHUP even when response bytes remain.
+        # Keep the request side open until the server closes, like Safari does.
+        with subprocess.Popen(["timeout", "20s", "adb", "shell", "-T", "toybox", "nc", host, port],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+            client.stdin.write(req.encode())
+            client.stdin.flush()
+            response = client.stdout.read()
+            assert client.wait() == 0, 'HTTP client failed'
+        head, sep, body = response.partition(b"\r\n\r\n")
         assert sep and head.startswith(b"HTTP/1.1 200 " if offset is None else b"HTTP/1.1 206 "), head[:150]
+        length = int(re.search(rb"(?im)^Content-Length: (\d+)", head).group(1))
+        resource = 'page' if session in path.split('/')[-1] else path.split('/')[-1] or 'help'
+        log(f"HTTP {head.split()[1].decode()} {resource}: {len(body)}/{length} bytes")
+        assert len(body) == length, 'HTTP body truncated'
         return body
     try:
-        assets = plistlib.loads(get("manifest.plist"))["items"][0]["assets"]
+        help_page = get("/").decode()
+        assert "Откройте ссылку целиком" in help_page and session not in help_page
+        assert b"/app.ipa" in get(f"/{session}")
+        assets = plistlib.loads(get(f"/{session}/manifest.plist"))["items"][0]["assets"]
         assert assets[0]["url"] == f"http://{host}:{port}/{session}/app.ipa"
-        assert b"/app.ipa" in get("")
-        assert get("app.ipa") == data
-        assert get("app.ipa", 65536) == data[65536:]
+        assert get(f"/{session}/app.ipa") == data
+        assert get(f"/{session}/app.ipa", 65536) == data[65536:]
+        events = adb("shell", f"cat /data/data/{PKG}/files/support-session.log")
+        for event in ("WIFI_READY", "WIFI_WRONG_LINK", "WIFI_PAGE", "WIFI_MANIFEST", "WIFI_IPA_GET", "WIFI_IPA_RANGE", "WIFI_IPA_SENT"):
+            assert event in events, f"Missing diagnostic event {event}"
+        assert all(value not in events for value in (host, session, name, "smoke@example.invalid", "FixtureOnly"))
+        log("Wi-Fi diagnostics include transfer stages and exclude fixture identifiers: OK")
         log("IPA import, manifest, full and resumed delivery: OK")
     finally:
         adb("shell", "input", "keyevent", "4")

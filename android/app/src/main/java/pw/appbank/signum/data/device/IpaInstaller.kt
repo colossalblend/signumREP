@@ -3,6 +3,7 @@ package pw.appbank.signum.data.device
 import pw.appbank.signum.data.apple.str
 import pw.appbank.signum.data.apple.Plist
 import pw.appbank.signum.data.api.DiagLog
+import pw.appbank.signum.data.api.DiagEvent
 import pw.appbank.signum.data.catalog.CatalogResolve
 import pw.appbank.signum.data.models.DeviceInfo
 import java.io.File
@@ -15,9 +16,21 @@ import java.util.zip.ZipFile
 private const val DEVICE_FULL = "На iPhone недостаточно места. Освободите место в «Настройки» → «Основные» → «Хранилище iPhone» и повторите установку."
 private val noSpaceCode = Regex("""\b(?:nsposixerrordomain\s+code\s*=\s*28|nscocoaerrordomain\s+code\s*=\s*640)\b""")
 
-internal fun installFailure(code: String, description: String): String {
+private val coordinator46 = Regex("""\bixerrordomain\s+code\s*=\s*46\b""")
+private const val STORE_SIGN_IN = "Проверьте вход в App Store на iPhone: «Настройки» → ваше имя → «Медиаматериалы и покупки». Если входа нет, войдите и повторите установку."
+
+internal fun installFailure(code: String, description: String, storeIpa: Boolean = false): String {
     val detail = "$code $description".lowercase()
     return when {
+        coordinator46.containsMatchIn(detail) || "coordinated app install already exists" in detail ||
+            "a coordinated install exists but its process scoping differs" in detail -> {
+            val owner = when {
+                "creator app store" in detail -> " через App Store"
+                "creator airtraffic" in detail -> " при синхронизации (AirTraffic)"
+                else -> ""
+            }
+            "На iPhone уже начата установка этого приложения$owner (IXErrorDomain 46). Дождитесь её завершения. Если загрузка зависла, отмените только её, не удаляя приложение."
+        }
         "no space left on device" in detail || noSpaceCode.containsMatchIn(detail) ||
             "нехватки места" in detail || "notenoughspace" in detail || "enospc" in detail ||
             "insufficientstorage" in detail || "insufficient space" in detail || "not enough disk space" in detail -> DEVICE_FULL
@@ -43,14 +56,17 @@ internal fun installFailure(code: String, description: String): String {
             "invalidinfoplist" in detail || "zipmetadata" in detail || "invalid archive" in detail ->
             "iPhone не смог прочитать пакет приложения. Скачайте IPA заново или выберите другую сборку."
         "applicationalreadyinstalled" in detail -> "Приложение уже установлено. Проверьте версию на iPhone."
-        "apiinternalerror" in detail -> "iOS не указала точную причину отказа (APIInternalError). Проверьте свободное место и совместимость версии. Если ошибка повторится, отправьте отчёт из настроек Signum."
+        "no active app store account" in detail || "no active itunes account" in detail ||
+            "not signed in to the app store" in detail || "sign in to the itunes store" in detail -> STORE_SIGN_IN
+        "apiinternalerror" in detail -> "iOS не указала точную причину отказа (APIInternalError). " +
+            if (storeIpa) STORE_SIGN_IN else "Проверьте свободное место и совместимость версии."
         else -> "iPhone отклонил установку: $code"
     }
 }
 
-internal fun installResponseError(reply: com.dd.plist.NSDictionary, stage: String): String? {
+internal fun installResponseError(reply: com.dd.plist.NSDictionary, stage: String, storeIpa: Boolean = false): String? {
     val detailKeys = listOf("ErrorDescription", "ErrorDetail", "DetailedError", "UnderlyingError", "NSUnderlyingError",
-        "NSLocalizedFailureReason", "ErrorChain", "LegacyErrorString")
+        "NSLocalizedFailureReason", "NSLocalizedDescription", "ErrorChain", "LegacyErrorString")
     val number = reply.str("ErrorCode")
     val code = reply.str("Error") ?: reply.str("ErrorName") ?: when {
         reply.str("Status") in setOf("Error", "Failed") || detailKeys.any { reply.str(it) != null } ||
@@ -73,10 +89,10 @@ internal fun installResponseError(reply: com.dd.plist.NSDictionary, stage: Strin
             else -> ""
         }
     }
-    val detail = (detailKeys + "ErrorCode").joinToString(" ") { detailOf(reply.objectForKey(it), 0) }
+    val detail = detailOf(reply, 0)
     val safeCode = code.takeIf { it.matches(Regex("[a-zA-Z]{1,64}")) } ?: "APIInternalError"
     DiagLog.note("install", "stage=$stage error=$safeCode")
-    return installFailure(safeCode, "$code $detail")
+    return installFailure(safeCode, "$code $detail", storeIpa)
 }
 
 internal data class InstallPackage(val options: Map<String, Any>, val minimumIos: String?, val bytes: Long) {
@@ -296,6 +312,7 @@ class IpaInstaller(
     }
 
     private fun installPackage(inst: ServicePlist, remote: String, options: Map<String, Any>, onProgress: (Float, String) -> Unit) {
+            val storeIpa = "ApplicationSINF" in options && "iTunesMetadata" in options
             inst.send(
                 mapOf(
                     "Command" to "Install",
@@ -303,6 +320,7 @@ class IpaInstaller(
                     "ClientOptions" to options,
                 ),
             )
+            DiagLog.event(DiagEvent.INSTALL_SUBMITTED)
             // iPhone сам говорит, как идёт установка. Раньше молчание устройства
             // просто продолжало цикл: 80 попыток по 30 секунд — до сорока минут
             // с неизменной надписью «Устанавливаем…», и человек не понимал,
@@ -325,7 +343,7 @@ class IpaInstaller(
                 }
                 silence = 0
                 val status = dict.str("Status")
-                installResponseError(dict, stage)?.let { error(it) }
+                installResponseError(dict, stage, storeIpa)?.let { error(it) }
                 val pct = dict.objectForKey("PercentComplete")?.toString()?.toFloatOrNull()
                 if (status != null) {
                     stage = status
@@ -334,6 +352,7 @@ class IpaInstaller(
                 if (pct != null) onProgress(92f + pct.coerceIn(0f, 100f) * 0.08f, "$lastStatus ${pct.toInt()}%")
                 else onProgress(92f, lastStatus)
                 if (status == "Complete") {
+                    DiagLog.event(DiagEvent.INSTALL_CONFIRMED)
                     onProgress(100f, "Установлено")
                     return
                 }

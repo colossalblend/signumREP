@@ -125,7 +125,7 @@ fun WifiServerSheet(
             QrImage(content = serving.url, sizeDp = 232.dp)
             Spacer(Modifier.height(16.dp))
             Text(
-                "Подключите iPhone к той же сети Wi-Fi. Откройте ссылку в Safari или отсканируйте QR-код камерой iPhone.",
+                "Подключите iPhone к той же сети Wi-Fi. Отсканируйте QR-код камерой iPhone или скопируйте в Safari всю ссылку, включая код после порта.",
                 color = c.muted,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth(),

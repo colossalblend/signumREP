@@ -89,7 +89,7 @@ object IpatoolOutput {
                 ex(Kind.NOT_LOGGED_IN, "Войдите в Apple ID.")
             // Тихий перелогин (silent_relogin) просит код у stdin; канал закрыт —
             // «Re-login failed: 2FA code rejected» и затем «session expired».
-            "session expired" in lower || "re-login failed" in lower || "please run 'auth login' again" in lower ||
+            "sign in to the itunes store" in lower || "session expired" in lower || "re-login failed" in lower || "please run 'auth login' again" in lower ||
                 "account file is" in lower || ("list-purchases failed" in lower && ("http 401" in lower || "http 403" in lower)) ->
                 ex(Kind.SESSION_EXPIRED, "Сессия истекла. Войдите в Apple ID заново.")
             // Нет кода или Apple не принял введённый (вторая попытка тоже 2FA).
@@ -102,6 +102,8 @@ object IpatoolOutput {
                 ex(Kind.PAID_APP, "Сначала купите приложение в App Store.")
             isNetwork(lower) ->
                 ex(Kind.NETWORK, "Нет связи с Apple. Проверьте интернет и прокси.")
+            "empty songlist" in lower ->
+                ex(Kind.UNKNOWN, "App Store не вернул файл. Проверьте, есть ли приложение в покупках выбранного Apple ID, или выберите другую сборку.")
             "login error" in lower && isBadCredentials(lower) ->
                 ex(Kind.BAD_CREDENTIALS, "Apple не принял Apple ID или пароль.")
             "login error" in lower || "login failed" in lower ->

@@ -358,6 +358,8 @@ class IpatoolOutputTest {
         val e = IpatoolOutput.classify(1, "Error: invalid response: empty songList [tried: redownload: HTTP 200]\n")
         assertEquals(Kind.UNKNOWN, e.kind)
         assertFalse(e.message!!.contains("empty songList"))
+        assertTrue(e.message!!.contains("не вернул файл"))
+        assertEquals(Kind.SESSION_EXPIRED, IpatoolOutput.classify(1, "Download error: 2042 Sign In to the iTunes Store").kind)
     }
 
     // ── Окружение ───────────────────────────────────────────────────────────

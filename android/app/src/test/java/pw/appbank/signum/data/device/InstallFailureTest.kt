@@ -43,4 +43,25 @@ class InstallFailureTest {
         assertTrue(installFailure("APIInternalError", "NSPOSIXErrorDomain Code=280").contains("APIInternalError"))
         assertTrue(installFailure("APIInternalError", "").contains("APIInternalError"))
     }
+
+    @Test fun identifiesBothCompetingCoordinatorsEvenInsideNestedErrors() {
+        for (creator in listOf("App Store", "AirTraffic")) {
+            val raw = "Error Domain=IXErrorDomain Code=46 A coordinated app install already exists for [org.example.app] with scope IXCoordinatorScopeGlobal (creator $creator)"
+            val reply = Plist.dict("Status" to "Complete", "Error" to "APIInternalError", "ErrorDescription" to raw)
+            val shown = installResponseError(reply, "Install", storeIpa = true)!!
+            assertTrue(creator in shown && "не удаляя приложение" in shown && "org.example" !in shown)
+            assertTrue("Медиаматериалы" !in shown && "кабел" !in shown)
+        }
+        val nested = Plist.dict("Error" to "APIInternalError", "ErrorDetail" to mapOf("Domain" to "IXErrorDomain", "Code" to 46))
+        assertTrue("IXErrorDomain 46" in installResponseError(nested, "Install")!!)
+        assertTrue("уже начата" !in installFailure("APIInternalError", "IXErrorDomain Code=460"))
+        assertTrue("уже начата" !in installFailure("APIInternalError", "MIInstallerErrorDomain Code=46"))
+    }
+
+    @Test fun storeSignInAdviceDoesNotOverrideExplicitRefusalsOrAffectLocalSigning() {
+        assertTrue("Медиаматериалы и покупки" in installFailure("APIInternalError", "", storeIpa = true))
+        assertTrue("Медиаматериалы" !in installFailure("APIInternalError", "", storeIpa = false))
+        assertTrue("Медиаматериалы" !in installFailure("APIInternalError", "ENOSPC", storeIpa = true))
+        assertTrue("Медиаматериалы" in installFailure("APIInternalError", "No active App Store account"))
+    }
 }

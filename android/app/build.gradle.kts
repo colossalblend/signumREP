@@ -20,7 +20,7 @@ android {
         // ограничения платформы задевают установку по USB/Wi-Fi и запуск
         // libipatool.so.
         targetSdk = 36
-        versionCode = 47
+        versionCode = 48
         versionName = "1.2.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

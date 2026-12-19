@@ -1,6 +1,7 @@
 package pw.appbank.signum.data.api
 
 object AutoLog {
+    private val coordinator = Regex("""\bixerrordomain\s+(?:code\s*=\s*)?46\b""")
     fun report(source: String, message: String, detail: String? = null) {
         if (source != "ui" || !DiagLog.isRecording() || skip(message)) return
         // Текст нужен только классификатору. В текущую запись попадает лишь код.
@@ -11,6 +12,14 @@ object AutoLog {
         val t = text.lowercase()
         fun has(vararg needles: String) = needles.any { it in t }
         return when {
+            coordinator.containsMatchIn(t) || has("coordinated app install already exists") -> when {
+                has("airtraffic") -> DiagEvent.INSTALL_IX46_AIRTRAFFIC
+                has("app store") -> DiagEvent.INSTALL_IX46_APP_STORE
+                else -> DiagEvent.INSTALL_IX46
+            }
+            has("медиаматериалы и покупки") && !has("apiinternalerror") -> DiagEvent.INSTALL_STORE_SIGN_IN
+            has("app store не вернул файл", "empty songlist") -> DiagEvent.STORE_NO_FILE
+            has("войдите в apple id заново", "сессия истекла", "запросил повторный вход") -> DiagEvent.STORE_LOGIN_NEEDED
             has("на android недостаточно места", "на телефоне недостаточно места") -> DiagEvent.LOCAL_STORAGE_FULL
             has("слишком много запросов к apple", "слишком много попыток") -> DiagEvent.STORE_RATE_LIMITED
             has("сервис apple временно недоступен") -> DiagEvent.STORE_UNAVAILABLE
@@ -44,7 +53,7 @@ object AutoLog {
                 DiagEvent.ANISETTE_UNAVAILABLE
             has("неверный пароль", "bad login") ->
                 DiagEvent.BAD_PASSWORD
-            has("empty songlist", "нет в покупках", "нет доступных версий") ->
+            has("нет в покупках", "нет доступных версий") ->
                 DiagEvent.NOT_PURCHASED
             has("account not in store", "accountnotinstore") ->
                 DiagEvent.STOREFRONT_MISMATCH

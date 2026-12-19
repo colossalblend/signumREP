@@ -108,14 +108,26 @@ fi
 adb shell input keyevent KEYCODE_TAB KEYCODE_DPAD_RIGHT KEYCODE_DPAD_LEFT KEYCODE_DPAD_DOWN KEYCODE_DPAD_UP
 shot keyboard-focus
 # Каждый проход останавливается на первом падении, следующий начинает с нового запуска.
-for seed in 11 22 33 44 55; do
+run_seed() {
+  local seed="$1" log="$2"
   adb shell am force-stop "$PKG"
   adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
   sleep 8
-  if adb shell monkey -p "$PKG" -s "$seed" --throttle 120 \
+  adb shell monkey -p "$PKG" -s "$seed" --throttle 120 \
     --pct-syskeys 0 --pct-appswitch 0 --pct-anyevent 0 --pct-trackball 0 --pct-nav 0 --pct-majornav 0 \
-    -v -v "$EVENTS" > "$OUT/monkey-$seed.txt" 2>&1 \
-    && grep -Eq "Events injected: $EVENTS[[:space:]]*$" "$OUT/monkey-$seed.txt"; then
+    -v -v "$EVENTS" > "$log" 2>&1 && grep -Eq "Events injected: $EVENTS[[:space:]]*$" "$log"
+}
+for seed in 11 22 33 44 55; do
+  log="$OUT/monkey-$seed.txt"
+  # A crash in Pixel Launcher stops monkey before it finishes. Save the original
+  # failure and require a complete run of the same seed. Never retry a Signum ANR.
+  if run_seed "$seed" "$log" || {
+      grep -Eq '^// (CRASH|NOT RESPONDING): (com.google.android.apps.nexuslauncher|com.android.systemui) ' "$log" &&
+      ! grep -Fq "$PKG (pid " "$log" &&
+      mv "$log" "$OUT/monkey-$seed-system.txt" &&
+      echo "system_interruption_seed=$seed" >> "$OUT/status.txt" &&
+      run_seed "$seed" "$log"
+    }; then
     echo "monkey_$seed=ok" >> "$OUT/status.txt"
   else
     echo "monkey_$seed=failed" >> "$OUT/status.txt"

@@ -2,6 +2,8 @@ package pw.appbank.signum.data.device
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import pw.appbank.signum.data.api.DiagEvent
+import pw.appbank.signum.data.api.DiagLog
 import pw.appbank.signum.data.apple.Plist
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -19,8 +21,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Wi-Fi сервер установки: Signum поднимает локальный HTTP-сервер и раздаёт
- * страницу + OTA-manifest + IPA. iPhone открывает ссылку (или сканирует QR),
- * жмёт «Установить» — iOS ставит приложение через itms-services.
+ * страницу, OTA-manifest и IPA. Сам факт скачивания не подтверждает установку.
  */
 class InstallServer {
     data class Serving(
@@ -56,13 +57,14 @@ class InstallServer {
             "http://$ip:${ss.localPort}/${java.util.UUID.randomUUID()}")
         serverSocket = ss
         serving.set(s)
+        DiagLog.event(DiagEvent.WIFI_READY)
         Thread({ acceptLoop(ss, s) }, "signum-install-server").start()
         return s
     }
 
     @Synchronized
     fun stop() {
-        serving.set(null)
+        if (serving.getAndSet(null) != null) DiagLog.event(DiagEvent.WIFI_STOPPED)
         runCatching { serverSocket?.close() }
         serverSocket = null
         connections.forEach { socket -> runCatching { socket.close() } }
@@ -100,7 +102,7 @@ class InstallServer {
             serve(socket.getInputStream().buffered(), out, session) { serving.get() === session }
             out.flush()
         } catch (e: java.io.IOException) {
-            // iPhone оборвал соединение (ушёл в сон, отменил загрузку) — это норма.
+            if (serving.get() === session) DiagLog.event(DiagEvent.WIFI_INTERRUPTED)
         } finally {
             runCatching { socket.close() }
         }
@@ -128,22 +130,50 @@ class InstallServer {
             if (header.substringBefore(':').equals("Range", true)) range = header.substringAfter(':').trim()
         }
         if (!active()) return
-        val prefix = java.net.URI(s.url).rawPath
-        when (request[1].substringBefore('?')) {
-            prefix, "$prefix/", "$prefix/index.html" -> servePage(out, s, headOnly)
-            "$prefix/manifest.plist" -> serveManifest(out, s, headOnly)
+        val uri = java.net.URI(s.url)
+        val prefix = uri.rawPath
+        val origin = "${uri.scheme}://${uri.rawAuthority}"
+        val path = request[1].substringBefore('?')
+        val target = if (path.startsWith("$origin/")) path.removePrefix(origin) else path
+        when (target) {
+            prefix, "$prefix/", "$prefix/index.html" -> {
+                DiagLog.event(DiagEvent.WIFI_PAGE)
+                servePage(out, s, headOnly)
+            }
+            "$prefix/manifest.plist" -> {
+                DiagLog.event(DiagEvent.WIFI_MANIFEST)
+                serveManifest(out, s, headOnly)
+            }
             "$prefix/qr.png" -> respond(out, 200, "image/png", qrPngBytes(s.url), headOnly)
             "$prefix/app.ipa" -> serveIpa(out, s, range, headOnly, active)
-            else -> respond(out, 404, "text/plain", "not found".toByteArray(), headOnly)
+            "/favicon.ico" -> respond(out, 204, "image/x-icon", ByteArray(0), headOnly)
+            else -> {
+                // Never reveal a valid session URL to somebody who only has the port.
+                DiagLog.event(DiagEvent.WIFI_WRONG_LINK)
+                val help = """<!doctype html><html lang="ru"><meta charset="utf-8">
+                    <meta name="viewport" content="width=device-width, initial-scale=1">
+                    <title>Signum · Откройте QR-код</title>
+                    <body style="background:#090d17;color:#eef1f8;font:17px/1.5 system-ui;max-width:28em;margin:12vh auto;padding:24px">
+                    <b style="color:#a4caff">Signum</b><h2>Откройте ссылку целиком</h2>
+                    <p>Адрес неполный или сеанс закончился. На Android откройте «Передача IPA по Wi-Fi» и отсканируйте новый QR-код камерой iPhone.</p>
+                    <p>Если копируете ссылку вручную, сохраните всё после номера порта. Оба устройства должны быть в одной сети Wi-Fi.</p></body></html>""".trimIndent()
+                respond(out, if (target == "/" || target == "/index.html") 200 else 404,
+                    "text/html; charset=utf-8", help.toByteArray(), headOnly)
+            }
         }
     }
 
     private fun servePage(out: OutputStream, s: Serving, headOnly: Boolean) {
-        val sizeMb = s.ipa.length() / 1_048_576.0
+        val bytes = s.ipa.length()
+        val size = when {
+            bytes < 1024 -> "$bytes Б"
+            bytes < 1_048_576 -> "${bytes / 1024} КБ"
+            else -> String.format(java.util.Locale.forLanguageTag("ru"), "%.1f МБ", bytes / 1_048_576.0)
+        }
         val html = landingPage(
             title = escapeHtml(s.title),
             version = escapeHtml(s.version),
-            size = String.format("%.1f МБ", sizeMb),
+            size = size,
             qrDataUri = qrPngDataUri(s.url),
             installUrl = escapeHtml(s.installUrl),
             pageUrl = s.url,
@@ -202,6 +232,7 @@ class InstallServer {
         }
         out.write(head.toByteArray(Charsets.ISO_8859_1))
         if (headOnly) return
+        DiagLog.event(if (partial) DiagEvent.WIFI_IPA_RANGE else DiagEvent.WIFI_IPA_GET)
         s.ipa.inputStream().use { fs ->
             fs.channel.position(range.first)
             val buf = ByteArray(64 * 1024)
@@ -209,9 +240,13 @@ class InstallServer {
             while (left > 0 && active()) {
                 val want = minOf(buf.size.toLong(), left).toInt()
                 val n = fs.read(buf, 0, want)
-                if (n <= 0) break
+                if (n <= 0) throw java.io.EOFException("Файл IPA изменился при передаче")
                 out.write(buf, 0, n)
                 left -= n
+            }
+            if (left == 0L) {
+                out.flush()
+                DiagLog.event(DiagEvent.WIFI_IPA_SENT)
             }
         }
     }
@@ -219,6 +254,7 @@ class InstallServer {
     private fun respond(out: OutputStream, status: Int, contentType: String, body: ByteArray, headOnly: Boolean, extra: String = "") {
         val reason = when (status) {
             200 -> "OK"
+            204 -> "No Content"
             206 -> "Partial Content"
             404 -> "Not Found"
             416 -> "Range Not Satisfiable"

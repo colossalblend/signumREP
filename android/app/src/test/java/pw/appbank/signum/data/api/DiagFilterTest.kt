@@ -47,6 +47,10 @@ class DiagFilterTest {
 
     @Test fun nestedInstallFailureWinsOverGenericCode() {
         assertEquals(DiagEvent.INSTALL_API_INTERNAL, AutoLog.classify("APIInternalError $privateText"))
+        assertEquals(DiagEvent.INSTALL_IX46_APP_STORE, AutoLog.classify("APIInternalError IXErrorDomain Code=46 (creator App Store)"))
+        assertEquals(DiagEvent.INSTALL_IX46_AIRTRAFFIC, AutoLog.classify("APIInternalError IXErrorDomain Code=46 (creator AirTraffic)"))
+        assertEquals(DiagEvent.INSTALL_API_INTERNAL, AutoLog.classify("APIInternalError IXErrorDomain Code=460"))
+        assertEquals(DiagEvent.STORE_NO_FILE, AutoLog.classify("empty songList"))
         assertEquals(DiagEvent.INSTALL_DEVICE_FULL, AutoLog.classify("APIInternalError No space left on device"))
         assertEquals(DiagEvent.INSTALL_INCOMPATIBLE, AutoLog.classify("APIInternalError DeviceOSVersionTooLow"))
         assertEquals(DiagEvent.INSTALL_PACKAGE_INVALID, AutoLog.classify("APIInternalError PackageExtractionFailed"))
