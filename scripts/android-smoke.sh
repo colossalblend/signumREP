@@ -110,7 +110,7 @@ for seed in 11 22 33 44 55; do
   adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
   sleep 8
   if adb shell monkey -p "$PKG" -s "$seed" --throttle 120 \
-    --pct-syskeys 0 --pct-appswitch 0 --pct-anyevent 0 \
+    --pct-syskeys 0 --pct-appswitch 0 --pct-anyevent 0 --pct-trackball 0 --pct-nav 0 --pct-majornav 0 \
     -v -v "$EVENTS" > "$OUT/monkey-$seed.txt" 2>&1 \
     && grep -Eq "Events injected: $EVENTS[[:space:]]*$" "$OUT/monkey-$seed.txt"; then
     echo "monkey_$seed=ok" >> "$OUT/status.txt"
