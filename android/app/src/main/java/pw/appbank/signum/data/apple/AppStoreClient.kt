@@ -96,29 +96,14 @@ class AppStoreClient(
             settings.activeEmail() == email
     }
 
-    fun versionDisplay(adamId: String, externalVersionId: String): String {
-        val ext = externalVersionId.trim()
-        val email = owner() ?: return ext
-        return versions.get(email, adamId.trim(), ext)?.displayVersion?.takeIf { it.isNotBlank() } ?: ext
-    }
-
-    fun versionMinIos(adamId: String, externalVersionId: String): String? {
+    fun versionMetadata(adamId: String, externalVersionId: String): IpatoolOutput.VersionMeta? {
         val email = owner() ?: return null
-        return versions.get(email, adamId.trim(), externalVersionId.trim())?.minimumOSVersion
+        return versions.get(email, adamId.trim(), externalVersionId.trim())
     }
 
     fun cachedVersionMinIos(adamId: String, externalIds: List<String>): Map<String, String> {
         val email = owner() ?: return emptyMap()
         return versions.minimums(email, adamId.trim(), externalIds, cachedOnly = true)
-    }
-
-    fun versionMinIosBatch(
-        adamId: String,
-        externalIds: List<String>,
-        onReady: (String, String) -> Unit = { _, _ -> },
-    ): Map<String, String> {
-        val email = owner() ?: return emptyMap()
-        return versions.minimums(email, adamId.trim(), externalIds, cachedOnly = false, onReady = onReady)
     }
 
     fun findVersionForDevice(
@@ -131,15 +116,14 @@ class AppStoreClient(
         if (!adam.isStoreId() || ios.isEmpty()) return null
         val email = owner() ?: return null
         val ids = native.listVersionIds(email, adam, force)
-        val ordered = ids.map { it.trim() }.filter { it.isStoreId() }.distinct().sortedByDescending { it.toLong() }
         var low = 0
-        var high = ordered.size
+        var high = ids.size
         var found: AppStoreVersionFit? = null
         while (low < high) {
             val mid = (low + high) / 2
             // Пропуск minimumOSVersion не доказывает несовместимость более новых сборок.
             val candidate = (mid until high).firstNotNullOfOrNull { index ->
-                val ext = ordered[index]
+                val ext = ids[index]
                 val meta = versions.get(email, adam, ext) ?: return null
                 val min = meta.minimumOSVersion ?: return@firstNotNullOfOrNull null
                 AppStoreVersionFit(ext, meta.displayVersion.ifBlank { ext }, min, ids.first().trim() == ext)

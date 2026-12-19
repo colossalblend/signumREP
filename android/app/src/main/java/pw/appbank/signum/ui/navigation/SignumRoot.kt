@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,7 +52,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Downloading
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.PhoneIphone
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Downloading
@@ -128,6 +129,7 @@ import pw.appbank.signum.ui.screens.OnboardingScreen
 import pw.appbank.signum.ui.screens.SettingsScreen
 import pw.appbank.signum.ui.screens.SigningScreen
 import pw.appbank.signum.ui.theme.SignumTheme
+import pw.appbank.signum.ui.theme.LocalReduceMotion
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
 import androidx.annotation.StringRes
@@ -157,14 +159,21 @@ private fun isTabSwitch(from: String?, to: String?): Boolean = from in tabRoutes
 fun SignumRoot(engine: SignumEngine) {
     val vm: SignumViewModel = viewModel(factory = SignumViewModel.Factory(engine))
     val state by vm.state.collectAsStateWithLifecycle()
-    SignumTheme(themePref = state.settings.theme, dynamicColor = state.settings.dynamicColor) {
+    SignumTheme(
+        themePref = state.settings.theme,
+        dynamicColor = state.settings.dynamicColor,
+        reduceMotion = state.settings.motionReduced,
+        staticLoaders = state.settings.staticLoaders,
+    ) {
         val c = signumColors
         SystemBarsAppearance(dark = c.isDark)
         // rememberSaveable: после поворота экрана незаконченное обучение не
         // должно ни пропасть, ни открыться заново поверх уже пройденного.
         var showOnboarding by rememberSaveable { mutableStateOf(!engine.settings.onboardingSeen()) }
-        val reduceMotion = state.settings.motionReduced
-        var launching by rememberSaveable { mutableStateOf(!reduceMotion && android.animation.ValueAnimator.areAnimatorsEnabled()) }
+        val reduceMotion = LocalReduceMotion.current
+        var introPending by rememberSaveable { mutableStateOf(!reduceMotion) }
+        val launching = introPending && !reduceMotion
+        LaunchedEffect(reduceMotion) { if (reduceMotion) introPending = false }
         Box(Modifier.fillMaxSize()) {
             val nav = rememberNavController()
             val haptic = LocalHapticFeedback.current
@@ -185,7 +194,9 @@ fun SignumRoot(engine: SignumEngine) {
             }
             // Поверх экрана открыто окно, которое закрывает его целиком: всё,
             // что под ним, не должно ни нажиматься, ни читаться TalkBack.
-            val overlayOpen = launching || showOnboarding || state.clientOutdated != null
+            val wifiServing by vm.wifiServer.collectAsStateWithLifecycle()
+            val overlayOpen = launching || showOnboarding || state.clientOutdated != null ||
+                state.installMethodOpen || wifiServing != null
 
             // Вкладки сохраняют своё состояние (прокрутку, сортировку, фильтры),
             // как в любом Android-приложении: раньше каждое переключение
@@ -228,13 +239,19 @@ fun SignumRoot(engine: SignumEngine) {
                         AccountSwitcher(
                             auth = state.auth,
                             busy = activeJobs > 0 || state.accountBusy,
-                            onLogin = { goTab("account") },
+                            onLogin = { email ->
+                                vm.startRelogin(email)
+                                goTab("account")
+                            },
                             onSwitch = vm::switchAccount,
                             modifier = Modifier.weight(1.4f),
                         )
                     },
                     inSettings = inSettings,
-                    onSettings = { if (!inSettings) nav.navigate("settings") { launchSingleTop = true } },
+                    onSettings = {
+                        if (inSettings) nav.popBackStack()
+                        else nav.navigate("settings") { launchSingleTop = true }
+                    },
                     onQueue = { goTab("installs") },
                 )
                 // Баннер обновления над содержимым — там же, где он на ПК.
@@ -323,7 +340,7 @@ fun SignumRoot(engine: SignumEngine) {
                     composable("catalog") { CatalogScreen(vm, { goTab("installs") }, { goTab("account") }) }
                     composable("signing") { SigningScreen(vm) { goTab("installs") } }
                     composable("devices") { DevicesScreen(vm) }
-                    composable("account") { AccountScreen(vm) { goTab("installs") } }
+                    composable("account") { AccountScreen(vm, jobsBusy = activeJobs > 0) { goTab("installs") } }
                     composable("installs") { InstallsScreen(vm) }
                     composable("settings") {
                         SettingsScreen(
@@ -369,15 +386,27 @@ fun SignumRoot(engine: SignumEngine) {
                     onClose = vm::closeActivation,
                 )
             }
-            val wifiServing by vm.wifiServer.collectAsStateWithLifecycle()
             wifiServing?.let { serving ->
                 WifiServerSheet(serving = serving, onStop = vm::stopWifiServer)
             }
             if (state.installMethodOpen) {
+                // После ошибки поиска в состоянии остаётся прежний список устройств.
+                val selectedId = state.selectedDevice?.udid
+                val devices = state.devices
+                val target = remember(devices, selectedId) {
+                    devices.sortedByDescending { it.udid == selectedId }
+                        .firstOrNull()?.takeIf { it.udid.isNotBlank() && it.udid == selectedId }
+                }
                 InstallMethodSheet(
-                    devices = state.devices,
+                    device = target?.takeIf { state.deviceMessage.isBlank() },
                     detecting = state.devicesLoading,
-                    onPick = vm::pickInstallMethod,
+                    onPick = { method ->
+                        val latest = vm.state.value
+                        val sameDevice = target != null && latest.selectedDevice?.udid == target.udid && target in latest.devices
+                        if (method == "server" || (sameDevice && !latest.devicesLoading && latest.deviceMessage.isBlank())) {
+                            vm.pickInstallMethod(method)
+                        }
+                    },
                     onRetry = vm::retryInstallDeviceSearch,
                     onCancel = vm::cancelInstallMethod,
                 )
@@ -403,7 +432,7 @@ fun SignumRoot(engine: SignumEngine) {
                 )
             }
             if (launching) {
-                LaunchMark(ready = !state.catalogLoading || state.clientOutdated != null) { launching = false }
+                LaunchMark(ready = !state.catalogLoading || state.clientOutdated != null) { introPending = false }
             }
         }
     }
@@ -424,27 +453,24 @@ private fun SignumTopBar(
     onQueue: () -> Unit,
 ) {
     val c = signumColors
-    val iconShape = RoundedCornerShape(12.dp)
+    val busy = activeJobs > 0
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(40.dp)
-                .clip(iconShape)
-                .border(1.dp, c.border, iconShape),
+        Image(painterResource(R.drawable.signum_icon), contentDescription = null, modifier = Modifier.size(40.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(
+            Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                .then(
+                    if (busy) Modifier.clickable(
+                        role = Role.Button, onClickLabel = stringResource(R.string.root_otkryt_ochered), onClick = onQueue,
+                    ) else Modifier,
+                ),
+            verticalArrangement = Arrangement.Center,
         ) {
-            Image(
-                painterResource(R.drawable.signum_icon),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Spacer(Modifier.width(11.dp))
-        Column(Modifier.weight(1f)) {
             Text(
                 "Signum",
                 maxLines = 1,
@@ -455,18 +481,8 @@ private fun SignumTopBar(
                 lineHeight = 22.sp,
                 letterSpacing = (-0.3).sp,
             )
-            val busy = activeJobs > 0
             Row(
-                Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .then(
-                        if (busy) {
-                            Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.root_otkryt_ochered), onClick = onQueue)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(vertical = 2.dp),
+                Modifier.padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -478,9 +494,9 @@ private fun SignumTopBar(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     if (busy) stringResource(R.string.root_v_rabote, activeJobs) else stringResource(R.string.root_gotov, APP_VERSION),
-                    color = c.muted,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
+                    color = if (busy) c.brandSoft else c.muted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -490,19 +506,19 @@ private fun SignumTopBar(
         account()
         val btnShape = RoundedCornerShape(14.dp)
         // Лямбда semantics — не @Composable: подпись берём заранее.
-        val settingsLabel = stringResource(R.string.about_nastroyki)
+        val settingsLabel = stringResource(if (inSettings) R.string.cat_nazad else R.string.about_nastroyki)
         Box(
             Modifier
                 .size(48.dp)
                 .clip(btnShape)
-                .background(if (inSettings) c.brand.copy(alpha = if (c.isDark) 0.2f else 0.12f) else c.inset)
+                .background(if (inSettings) c.selection else c.inset)
                 .border(1.dp, if (inSettings) c.brand.copy(alpha = 0.4f) else c.border, btnShape)
                 .clickable(role = Role.Button, onClick = onSettings)
                 .semantics { contentDescription = settingsLabel },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                if (inSettings) Icons.Filled.Settings else Icons.Outlined.Settings,
+                if (inSettings) Icons.AutoMirrored.Outlined.ArrowBack else Icons.Outlined.Settings,
                 contentDescription = null,
                 tint = if (inSettings) c.brandSoft else c.muted,
                 modifier = Modifier.size(21.dp),
@@ -546,7 +562,8 @@ private fun SignumBottomBar(
                 .clip(shape)
                 .background(c.surfaceStrong)
                 .border(1.dp, c.border, shape)
-                .padding(5.dp),
+                .selectableGroup()
+                .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -574,7 +591,7 @@ private fun RowScope.BottomBarItem(
     val c = signumColors
     val spec: AnimationSpec<Color> = if (reduceMotion) snap() else tween(180, easing = FastOutSlowInEasing)
     val bg by animateColorAsState(
-        if (selected) c.brand.copy(alpha = if (c.isDark) 0.22f else 0.12f) else Color.Transparent,
+        if (selected) c.selection else Color.Transparent,
         spec,
         label = "tab-bg",
     )
@@ -584,18 +601,20 @@ private fun RowScope.BottomBarItem(
     Column(
         Modifier
             .weight(1f)
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(19.dp))
-            .background(bg)
+            .heightIn(min = 60.dp)
+            .clip(RoundedCornerShape(20.dp))
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 if (badge > 0) stateDescription = badgeLabel
             }
-            .padding(vertical = 7.dp),
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box {
+        Box(
+            Modifier.width(48.dp).height(32.dp).background(bg, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 if (selected) dest.selectedIcon else dest.icon,
                 contentDescription = null,
@@ -606,7 +625,8 @@ private fun RowScope.BottomBarItem(
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .offset(x = 9.dp, y = (-5).dp)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .clearAndSetSemantics { }
                         .heightIn(min = 16.dp)
                         .widthIn(min = 16.dp)
                         .clip(RoundedCornerShape(50))
@@ -618,7 +638,7 @@ private fun RowScope.BottomBarItem(
                     Text(
                         if (badge > 9) "9+" else badge.toString(),
                         color = c.onBrand,
-                        fontSize = 9.sp,
+                        fontSize = 10.sp,
                         lineHeight = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )

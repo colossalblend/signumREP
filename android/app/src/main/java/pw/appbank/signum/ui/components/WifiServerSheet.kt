@@ -24,13 +24,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -93,11 +96,10 @@ fun WifiServerSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    stringResource(R.string.wifi_wi_fi_server_ustanovki),
+                    "Передача IPA по Wi-Fi",
                     color = c.text,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f).semantics { heading() },
                 )
                 IconButton(onClick = onStop) {
                     Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.wifi_ostanovit_server), tint = c.muted)
@@ -123,17 +125,16 @@ fun WifiServerSheet(
             QrImage(content = serving.url, sizeDp = 232.dp)
             Spacer(Modifier.height(16.dp))
             Text(
-                stringResource(R.string.wifi_otkroyte_kameru_iphone_i),
+                "Подключите iPhone к той же сети Wi-Fi. Откройте ссылку в Safari или отсканируйте QR-код камерой iPhone.",
                 color = c.muted,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.inset)
                     .clickable(role = Role.Button, onClickLabel = stringResource(R.string.wifi_skopirovat_ssylku)) { copy(serving.url) }
@@ -142,21 +143,26 @@ fun WifiServerSheet(
             ) {
                 Text(
                     serving.url,
-                    color = c.text,
-                    fontSize = 13.sp,
+                    color = c.brandSoft,
+                    style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f),
                 )
-                Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.cat_skopirovat), tint = c.muted, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = c.brandSoft, modifier = Modifier.padding(start = 8.dp).size(20.dp))
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
+            Notice(
+                title = "Ссылка для скачивания IPA",
+                text = "Сервер использует HTTP. Если iOS требует HTTPS для установки, подключите iPhone по USB и выберите установку по кабелю.",
+            )
+            Spacer(Modifier.height(12.dp))
             Text(
                 stringResource(R.string.wifi_ne_zakryvayte_signum_i),
                 color = c.muted,
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(16.dp))
+            SecondaryButton(stringResource(R.string.wifi_ostanovit_server), onClick = onStop, modifier = Modifier.fillMaxWidth())
         }
     }
 }

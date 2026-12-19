@@ -88,7 +88,8 @@ class UsbMux(private val link: MuxLink) {
         val offFlags = tcp.short.toInt() and 0xFFFF
         val flags = offFlags and 0x1FF
         val dataOff = (offFlags ushr 12) * 4
-        tcp.position(20 + (dataOff - 20).coerceAtLeast(0))
+        if (dataOff !in 20..frame.payload.size) throw UsbResetException("повреждён заголовок")
+        tcp.position(dataOff)
         val payload = ByteArray(tcp.remaining())
         tcp.get(payload)
         val pkt = MuxPacket(sport, dport, seqn, ack, flags, payload)
@@ -186,7 +187,8 @@ class UsbMux(private val link: MuxLink) {
         private var sndSeq = 0
         private var rcvAck = 0
         private var peerAck = 0
-        private val inbox = ArrayDeque<Byte>()
+        private val inbox = ArrayDeque<ByteArray>()
+        private var offsetInPacket = 0
         private val pending = ArrayDeque<MuxPacket>()
 
         fun offer(pkt: MuxPacket) {
@@ -219,6 +221,10 @@ class UsbMux(private val link: MuxLink) {
             while (offset < data.size) {
                 applyIncoming()
                 val end = minOf(offset + MAX_PAYLOAD, data.size)
+                if (sndSeq - peerAck + (end - offset) > SEND_WINDOW) {
+                    collectIncoming(8_000)
+                    if (sndSeq - peerAck + (end - offset) > SEND_WINDOW) throw UsbResetException("нет подтверждения передачи")
+                }
                 val chunk = data.copyOfRange(offset, end)
                 mux.sendTcp(sport, dport, sndSeq, rcvAck, TH_ACK, chunk)
                 sndSeq += chunk.size
@@ -227,26 +233,34 @@ class UsbMux(private val link: MuxLink) {
         }
 
         fun read(max: Int, timeoutMs: Int): ByteArray {
-            drain(80)
             if (inbox.isEmpty()) drain(timeoutMs)
             if (inbox.isEmpty()) return ByteArray(0)
-            val n = minOf(max, inbox.size)
-            val out = ByteArray(n)
-            repeat(n) { out[it] = inbox.removeFirst() }
+            val packet = inbox.first()
+            val n = minOf(max, packet.size - offsetInPacket)
+            val out = if (n == packet.size) packet else packet.copyOfRange(offsetInPacket, offsetInPacket + n)
+            offsetInPacket += n
+            if (offsetInPacket == packet.size) {
+                inbox.removeFirst()
+                offsetInPacket = 0
+            }
             return out
         }
 
         fun readExact(count: Int, timeoutMs: Int): ByteArray {
             val deadline = System.currentTimeMillis() + timeoutMs
-            val out = ArrayList<Byte>(count)
-            while (out.size < count) {
+            val out = ByteArray(count)
+            var read = 0
+            while (read < count) {
                 val left = (deadline - System.currentTimeMillis()).toInt()
-                if (left <= 0) error("USB: таймаут чтения")
-                val chunk = read(count - out.size, left)
-                if (chunk.isEmpty()) continue
-                chunk.forEach { out.add(it) }
+                if (left <= 0) {
+                    if (read == 0) throw TimeoutException("USB: таймаут чтения")
+                    throw UsbResetException("ответ iPhone прервался")
+                }
+                val chunk = this.read(count - read, left)
+                chunk.copyInto(out, read)
+                read += chunk.size
             }
-            return out.toByteArray()
+            return out
         }
 
         fun close() {
@@ -260,7 +274,7 @@ class UsbMux(private val link: MuxLink) {
             }
             peerAck = pkt.ack
             if (pkt.payload.isNotEmpty()) {
-                pkt.payload.forEach { inbox.addLast(it) }
+                inbox.addLast(pkt.payload)
                 rcvAck = pkt.seq + pkt.payload.size
                 mux.sendTcp(sport, dport, sndSeq, rcvAck, TH_ACK)
             }

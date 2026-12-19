@@ -143,8 +143,7 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                 PrimaryButton(
                     stringResource(R.string.sign_ustanovit_na_iphone),
                     onClick = {
-                        vm.queueLocal(s.signPath, sign = false, install = true)
-                        goInstalls()
+                        vm.queueLocal(s.signPath, sign = false, install = true, onQueued = goInstalls)
                     },
                     icon = Icons.Outlined.InstallMobile,
                     enabled = !s.signBusy,

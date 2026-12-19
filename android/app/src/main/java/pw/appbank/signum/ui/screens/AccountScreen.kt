@@ -1,5 +1,8 @@
 package pw.appbank.signum.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +35,8 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -91,14 +97,34 @@ import com.appbank.signum.R
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
+fun AccountScreen(vm: SignumViewModel, jobsBusy: Boolean = false, goInstalls: () -> Unit) {
     val s by vm.state.collectAsStateWithLifecycle()
-    val c = signumColors
+    val list = rememberLazyListState()
+    val focus = LocalFocusManager.current
+    var pendingExport by rememberSaveable(s.auth.email) { mutableStateOf<String?>(null) }
+    fun queueExport(id: String) {
+        if (id == "selected") vm.enqueueSelectedHistory(false, goInstalls)
+        else vm.state.value.history.firstOrNull { it.adamId == id }?.let { vm.installFromHistory(it, false, goInstalls) }
+    }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val id = pendingExport
+        pendingExport = null
+        if (uri != null && id != null) {
+            vm.engine.settings.setDownloadsTree(uri)
+            queueExport(id)
+        }
+    }
+    val export: (String) -> Unit = { id ->
+        if (vm.engine.settings.canExportToDownloads()) queueExport(id) else {
+            pendingExport = id
+            folderPicker.launch(null)
+        }
+    }
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
     var confirmRemove by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(s.auth.authenticated, s.auth.email) {
+    LaunchedEffect(s.auth.authenticated, s.auth.email, s.addingAccount) {
         val current = vm.state.value
-        if (current.auth.authenticated && !current.loginBusy && !current.addingAccount &&
+        if (current.auth.authenticated && !current.loginBusy && !current.addingAccount && current.loginStep == "credentials" &&
             !current.historyLoading && !current.historyLibraryLoading && !current.historyNeeds2fa &&
             current.history.isEmpty() && current.historyMessage.isBlank()
         ) vm.loadHistory(false)
@@ -108,35 +134,51 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
             current.loginPassword.isEmpty()
         ) vm.setLoginEmail(email)
     }
-    // Вход в добавленный аккаунт завершился — форму закрываем.
-    LaunchedEffect(s.auth.authenticated, s.auth.email, s.loginStep, s.loginBusy) { vm.finishAddAccountIfDone() }
 
-    val showLogin = !s.auth.authenticated || s.addingAccount
+    val showLogin = !s.auth.authenticated || s.addingAccount || s.loginStep == "two_factor"
+    // loginBusy также используется при выходе и удалении Apple ID.
+    val canCancel = showLogin && (s.addingAccount || s.loginBusy || s.loginStep == "two_factor" || s.loginPassword.isNotEmpty())
+    val cancelLogin = {
+        focus.clearFocus()
+        vm.cancelAddAccount()
+    }
+    BackHandler(enabled = canCancel, onBack = cancelLogin)
+    LaunchedEffect(s.addingAccount, s.loginStep) {
+        if (s.addingAccount || s.loginStep == "two_factor") list.scrollToItem(0)
+    }
     // Фильтр истории (нормализация Unicode по каждой строке) — только при смене
     // списка или запроса, а не на каждой перекомпоновке экрана.
     val historyAll = remember(s.history) { s.history.distinctBy { it.adamId } }
     val historyRows = remember(historyAll, s.historySearch) { historyAll.filter { historyMatches(it, s.historySearch) } }
-    val canRefresh = s.auth.authenticated && !s.addingAccount
+    val canRefresh = !showLogin && !s.accountOperationBusy
+    val canManage = !jobsBusy && !s.accountBusy
     PullToRefreshBox(
-        isRefreshing = canRefresh && s.historyLoading && s.history.isNotEmpty(),
+        isRefreshing = !showLogin && s.historyLoading && s.history.isNotEmpty(),
         onRefresh = { if (canRefresh) vm.loadHistory(true) },
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
             Modifier.fillMaxSize(),
+            state = list,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 PageHeader(
                     stringResource(R.string.acc_akkaunt),
-                    if (s.auth.authenticated) stringResource(R.string.acc_apple_id_istoriya_pokupok) else stringResource(R.string.acc_vhod_v_apple_id),
+                    if (showLogin) stringResource(R.string.acc_vhod_v_apple_id) else stringResource(R.string.acc_apple_id_istoriya_pokupok),
                 )
             }
-            if (s.auth.authenticated) {
+            if (showLogin) {
+                item(key = "login") {
+                    LoginCard(vm, s, canSubmit = !jobsBusy && !s.accountOperationBusy, onCancel = if (canCancel) cancelLogin else null)
+                }
+            } else {
                 item {
                     ActiveAccountCard(
                         s = s,
+                        canManage = canManage,
+                        canRefresh = canRefresh,
                         onRefresh = { vm.loadHistory(true) },
                         onAdd = vm::startAddAccount,
                         onLogout = { confirmLogout = true },
@@ -152,6 +194,7 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                                 if (index > 0) RowDivider()
                                 OtherAccountRow(
                                     acc = acc,
+                                    enabled = canManage,
                                     onSelect = { vm.switchAccount(acc.email) },
                                     onRelogin = { vm.startRelogin(acc.email) },
                                     onRemove = { confirmRemove = acc.email },
@@ -160,14 +203,8 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                         }
                     }
                 }
-            }
-            if (showLogin) {
-                item { LoginCard(vm, s) }
-            } else if (s.loginMessage.isNotBlank()) {
-                item { StatusLine(s.loginMessage) }
-            }
-            if (s.auth.authenticated && !s.addingAccount) {
-                historySection(vm, s, historyAll, historyRows, goInstalls)
+                if (s.loginMessage.isNotBlank()) item { StatusLine(s.loginMessage) }
+                historySection(vm, s, historyAll, historyRows, goInstalls, export)
             }
         }
     }
@@ -199,7 +236,10 @@ fun AccountScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
 }
 
 @Composable
-private fun ActiveAccountCard(s: UiState, onRefresh: () -> Unit, onAdd: () -> Unit, onLogout: () -> Unit) {
+private fun ActiveAccountCard(
+    s: UiState, canManage: Boolean, canRefresh: Boolean,
+    onRefresh: () -> Unit, onAdd: () -> Unit, onLogout: () -> Unit,
+) {
     val c = signumColors
     val email = s.auth.email.orEmpty()
     val state = s.auth.accounts.firstOrNull { it.active }?.sessionState
@@ -212,17 +252,13 @@ private fun ActiveAccountCard(s: UiState, onRefresh: () -> Unit, onAdd: () -> Un
                     email,
                     color = c.text,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium,
                 )
                 Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (state == null || state == SessionState.active || state == SessionState.saved) {
                     StatusChip(stringResource(R.string.acc_aktivnyy), c.success)
-                    if (state != null && state != SessionState.active && state != SessionState.saved) {
-                        Spacer(Modifier.width(6.dp))
-                        StatusChip(sessionLabel(state), c.warning)
-                    }
+                } else {
+                    Text(sessionLabel(state), color = c.warning, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -244,17 +280,21 @@ private fun ActiveAccountCard(s: UiState, onRefresh: () -> Unit, onAdd: () -> Un
                 onClick = onRefresh,
                 icon = Icons.Outlined.Refresh,
                 loading = s.historyLoading,
+                enabled = canRefresh,
                 modifier = Modifier.weight(1f),
             )
-            SecondaryButton(stringResource(R.string.acc_dobavit), onClick = onAdd, icon = Icons.Outlined.Add, modifier = Modifier.weight(1f))
+            SecondaryButton(stringResource(R.string.acc_dobavit), onClick = onAdd, enabled = canManage, icon = Icons.Outlined.Add, modifier = Modifier.weight(1f))
         }
         Spacer(Modifier.height(8.dp))
-        DangerButton(stringResource(R.string.acc_vyyti), onClick = onLogout, icon = Icons.AutoMirrored.Outlined.Logout, modifier = Modifier.fillMaxWidth())
+        DangerButton(stringResource(R.string.acc_vyyti), onClick = onLogout, enabled = canManage, icon = Icons.AutoMirrored.Outlined.Logout, modifier = Modifier.fillMaxWidth())
+        if (!canManage && !s.historyLoading) {
+            StatusLine("Управление Apple ID станет доступно после завершения операции.")
+        }
     }
 }
 
 @Composable
-private fun OtherAccountRow(acc: AppleAccountInfo, onSelect: () -> Unit, onRelogin: () -> Unit, onRemove: () -> Unit) {
+private fun OtherAccountRow(acc: AppleAccountInfo, enabled: Boolean, onSelect: () -> Unit, onRelogin: () -> Unit, onRemove: () -> Unit) {
     val c = signumColors
     val ready = acc.sessionSaved && (acc.sessionState == SessionState.active || acc.sessionState == SessionState.saved)
     Row(
@@ -264,19 +304,20 @@ private fun OtherAccountRow(acc: AppleAccountInfo, onSelect: () -> Unit, onRelog
         Avatar(acc.email, 36)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(acc.email, color = c.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(acc.email, color = c.text, style = MaterialTheme.typography.titleSmall)
             Text(
                 if (ready) stringResource(R.string.acc_gotov_k_pereklyucheniyu) else sessionLabel(acc.sessionState),
                 color = if (ready) c.muted else c.warning,
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
-        if (ready) {
-            TextAction(stringResource(R.string.acc_vybrat), onClick = onSelect)
-        } else {
-            TextAction(stringResource(R.string.acc_voyti), onClick = onRelogin)
-        }
-        TextAction(stringResource(R.string.sign_ubrat), onClick = onRemove, color = c.muted)
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        TextAction(
+            stringResource(if (ready) R.string.acc_vybrat else R.string.acc_voyti),
+            onClick = if (ready) onSelect else onRelogin, enabled = enabled,
+        )
+        TextAction(stringResource(R.string.sign_ubrat), onClick = onRemove, enabled = enabled, color = c.danger)
     }
 }
 
@@ -300,13 +341,18 @@ private fun Avatar(email: String, size: Int) {
 }
 
 @Composable
-private fun LoginCard(vm: SignumViewModel, s: UiState) {
+private fun LoginCard(vm: SignumViewModel, s: UiState, canSubmit: Boolean, onCancel: (() -> Unit)?) {
     val c = signumColors
-    var showPw by rememberSaveable { mutableStateOf(false) }
-    val submit = { if (!vm.state.value.loginBusy) vm.submitLogin() }
+    var showPw by remember(s.loginStep, s.loginBusy) { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val submit = {
+        focus.clearFocus()
+        if (canSubmit && !vm.state.value.loginBusy) vm.submitLogin()
+    }
     Panel {
         if (s.loginStep == "two_factor") {
             SectionTitle(stringResource(R.string.acc_kod_podtverzhdeniya_apple))
+            Text(s.loginEmail, color = c.brandSoft, style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
             Text(
                 stringResource(R.string.acc_vvedite_6_znachnyy_kod),
@@ -318,6 +364,7 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
             SignumField(
                 s.loginCode,
                 vm::setLoginCode,
+                enabled = !s.loginBusy,
                 placeholder = stringResource(R.string.acc_6_tsifr),
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
                 // «Готово» на клавиатуре сразу отправляет код, если он полный.
@@ -328,13 +375,13 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
                 stringResource(R.string.acc_podtverdit),
                 onClick = submit,
                 loading = s.loginBusy,
-                enabled = s.loginCode.length == 6,
+                enabled = canSubmit && s.loginCode.length == 6,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
             SecondaryButton(stringResource(R.string.acc_zaprosit_novyy_kod), onClick = {
                 if (!vm.state.value.loginBusy) vm.resendLoginCode()
-            }, enabled = !s.loginBusy, modifier = Modifier.fillMaxWidth())
+            }, enabled = canSubmit, modifier = Modifier.fillMaxWidth())
         } else {
             val relogin = s.auth.accounts.any { !it.sessionSaved && it.email.equals(s.loginEmail.trim(), ignoreCase = true) }
             SectionTitle(stringResource(when {
@@ -353,6 +400,8 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
             SignumField(
                 s.loginEmail,
                 vm::setLoginEmail,
+                label = "Apple ID",
+                enabled = !s.loginBusy,
                 placeholder = "email@icloud.com",
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
             )
@@ -360,7 +409,8 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
             SignumField(
                 s.loginPassword,
                 vm::setLoginPassword,
-                placeholder = stringResource(R.string.acc_parol),
+                label = stringResource(R.string.acc_parol),
+                enabled = !s.loginBusy,
                 visual = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 actions = KeyboardActions(
@@ -369,7 +419,7 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
                     },
                 ),
                 trailing = {
-                    IconButton(onClick = { showPw = !showPw }) {
+                    IconButton(onClick = { showPw = !showPw }, enabled = !s.loginBusy) {
                         Icon(
                             if (showPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                             contentDescription = if (showPw) stringResource(R.string.acc_skryt_parol) else stringResource(R.string.acc_pokazat_parol),
@@ -383,15 +433,15 @@ private fun LoginCard(vm: SignumViewModel, s: UiState) {
                 stringResource(R.string.acc_voyti),
                 onClick = submit,
                 loading = s.loginBusy,
-                enabled = s.loginEmail.isNotBlank() && s.loginPassword.isNotBlank(),
+                enabled = canSubmit && s.loginEmail.isNotBlank() && s.loginPassword.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (s.addingAccount) {
+        if (onCancel != null) {
             Spacer(Modifier.height(8.dp))
-            SecondaryButton(stringResource(R.string.acc_otmena), onClick = vm::cancelAddAccount, enabled = !s.loginBusy, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.acc_otmena), onClick = onCancel, modifier = Modifier.fillMaxWidth())
         }
-        StatusLine(s.loginMessage)
+        StatusLine(if (!canSubmit && !s.loginBusy) "Дождитесь завершения операции, чтобы войти." else s.loginMessage)
     }
 }
 
@@ -401,10 +451,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
     all: List<PurchaseHistoryApp>,
     rows: List<PurchaseHistoryApp>,
     goInstalls: () -> Unit,
+    export: (String) -> Unit,
 ) {
     item(key = "history-title") {
         SectionHeader(stringResource(R.string.acc_istoriya_pokupok)) {
-            if (s.history.isNotEmpty()) {
+            if (s.historyLoading || s.historyLibraryLoading || s.historyLoadingMore) {
+                TextAction(stringResource(R.string.acc_otmena), onClick = vm::cancelHistory)
+            } else if (s.history.isNotEmpty()) {
                 Text("${s.history.size}", color = signumColors.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
@@ -439,6 +492,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
                     stringResource(R.string.acc_zagruzit_istoriyu),
                     onClick = { vm.loadHistory(true) },
                     loading = s.historyLoading,
+                    enabled = s.history2fa.length == 6 && !s.historyLibraryLoading,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -538,17 +592,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PrimaryButton(
                             stringResource(R.string.acc_na_iphone),
-                            onClick = {
-                                vm.enqueueSelectedHistory(true)
-                                goInstalls()
-                            },
+                            onClick = { vm.enqueueSelectedHistory(true, goInstalls) },
                             icon = Icons.Outlined.InstallMobile,
                             loading = s.historyBusy,
                             modifier = Modifier.weight(1f),
                         )
                         SecondaryButton(
                             stringResource(R.string.acc_skachat),
-                            onClick = { vm.enqueueSelectedHistory(false) },
+                            onClick = { export("selected") },
                             icon = Icons.Outlined.Download,
                             modifier = Modifier.weight(1f),
                         )
@@ -562,8 +613,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.historySection(
             item = item,
             selected = s.historySelected.contains(item.adamId),
             onToggle = { vm.toggleHistorySelected(item.adamId) },
-            onInstall = { vm.installFromHistory(item, true) },
-            onExport = { vm.installFromHistory(item, false) },
+            onInstall = { vm.installFromHistory(item, true, goInstalls) },
+            onExport = { export(item.adamId) },
         )
     }
     if (s.historyHasMore && s.historySearch.isBlank()) {

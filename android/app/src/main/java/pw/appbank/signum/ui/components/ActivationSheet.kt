@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -126,7 +125,7 @@ fun ActivationSheet(
                     Modifier.fillMaxWidth().padding(vertical = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    CircularProgressIndicator(color = c.brandSoft, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                    LoadingIndicator(color = c.brandSoft, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.height(10.dp))
                     Text(stringResource(R.string.act_gotovim_qr_kod), color = c.muted, fontSize = 13.sp)
                 }

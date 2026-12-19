@@ -1,70 +1,167 @@
 package pw.appbank.signum.data.device
 
 import pw.appbank.signum.data.apple.str
+import pw.appbank.signum.data.apple.Plist
+import pw.appbank.signum.data.api.DiagLog
+import pw.appbank.signum.data.catalog.CatalogResolve
 import pw.appbank.signum.data.models.DeviceInfo
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.TimeoutException
+import java.util.UUID
+import java.util.zip.ZipFile
 
 private const val DEVICE_FULL = "На iPhone недостаточно места. Освободите место в «Настройки» → «Основные» → «Хранилище iPhone» и повторите установку."
+private val noSpaceCode = Regex("""\b(?:nsposixerrordomain\s+code\s*=\s*28|nscocoaerrordomain\s+code\s*=\s*640)\b""")
 
 internal fun installFailure(code: String, description: String): String {
     val detail = "$code $description".lowercase()
     return when {
-        "no space left on device" in detail || "nsposixerrordomain code=28" in detail ||
-            "нехватки места" in detail || "notenoughspace" in detail -> DEVICE_FULL
-        "packageextractionfailed" in detail -> "iPhone не смог распаковать приложение. Скачайте файл заново."
-        "password protected" in detail || "devicelocked" in detail -> "Разблокируйте iPhone и повторите установку."
+        "no space left on device" in detail || noSpaceCode.containsMatchIn(detail) ||
+            "нехватки места" in detail || "notenoughspace" in detail || "enospc" in detail ||
+            "insufficientstorage" in detail || "insufficient space" in detail || "not enough disk space" in detail -> DEVICE_FULL
+        "password protected" in detail || "passwordprotected" in detail || "devicelocked" in detail ->
+            "Разблокируйте iPhone и повторите установку."
+        "installprohibited" in detail || "installdenied" in detail || "installation is prohibited" in detail ->
+            "На iPhone запрещена установка приложений. Проверьте «Экранное время» и ограничения профиля управления."
+        "minimumosversion" in detail || "deviceosversiontoolow" in detail || "incompatibleosversion" in detail ||
+            "requires ios " in detail || "requires a newer version of ios" in detail ->
+            "Нужна более новая iOS. Выберите совместимую версию приложения или обновите iPhone."
+        "devicefamily" in detail || "missingdevicecapabilities" in detail || "incorrectarchitecture" in detail ->
+            "Эта сборка несовместима с моделью iPhone. Выберите другую версию."
+        "mismatchedapplicationidentifierentitlement" in detail || "bundleidconflict" in detail ||
+            "application-identifier entitlement" in detail ->
+            "Подпись не совпадает с установленной версией. Выберите IPA от того же разработчика. Не удаляйте приложение без копии данных."
+        "0xe8008015" in detail -> "Профиль подписи недействителен для этого iPhone. Проверьте профиль и срок его действия."
+        "0xe8008016" in detail -> "Права приложения не совпадают с профилем подписи. Выберите другую подписанную сборку."
+        "0xe8008018" in detail -> "Сертификат приложения больше не действует. Выберите сборку с действующей подписью."
+        "applicationverificationfailed" in detail || "0xe8008017" in detail || "invalidsignature" in detail ||
+            "provisioning profile" in detail || "code signature" in detail ->
+            "iPhone не подтвердил подпись приложения. Проверьте источник IPA и срок действия подписи."
+        "packageextractionfailed" in detail || "packageinspectionfailed" in detail || "missingbundleexecutable" in detail ||
+            "invalidinfoplist" in detail || "zipmetadata" in detail || "invalid archive" in detail ->
+            "iPhone не смог прочитать пакет приложения. Скачайте IPA заново или выберите другую сборку."
+        "applicationalreadyinstalled" in detail -> "Приложение уже установлено. Проверьте версию на iPhone."
+        "apiinternalerror" in detail -> "iOS не указала точную причину отказа (APIInternalError). Проверьте свободное место и совместимость версии. Если ошибка повторится, отправьте отчёт из настроек Signum."
         else -> "iPhone отклонил установку: $code"
     }
 }
 
-class AfcClient(private val stream: UsbMux.MuxStream) {
+internal fun installResponseError(reply: com.dd.plist.NSDictionary, stage: String): String? {
+    val detailKeys = listOf("ErrorDescription", "ErrorDetail", "DetailedError", "UnderlyingError", "NSUnderlyingError",
+        "NSLocalizedFailureReason", "ErrorChain", "LegacyErrorString")
+    val number = reply.str("ErrorCode")
+    val code = reply.str("Error") ?: reply.str("ErrorName") ?: when {
+        reply.str("Status") in setOf("Error", "Failed") || detailKeys.any { reply.str(it) != null } ||
+            (number != null && number !in setOf("0", "0x00000000")) -> "APIInternalError"
+        else -> return null
+    }
+    fun detailOf(value: com.dd.plist.NSObject?, depth: Int): String {
+        if (depth > 4) return ""
+        return when (value) {
+            is com.dd.plist.NSDictionary -> {
+                val domain = value.str("Domain") ?: value.str("ErrorDomain")
+                val number = value.str("Code") ?: value.str("ErrorCode")
+                val prefix = if (domain != null && number != null) "$domain Code=$number " else ""
+                prefix + value.allKeys().take(24).joinToString(" ") { key ->
+                    "$key=${detailOf(value.objectForKey(key), depth + 1)}"
+                }
+            }
+            is com.dd.plist.NSArray -> value.array.take(12).joinToString(" ") { detailOf(it, depth + 1) }
+            is com.dd.plist.NSString, is com.dd.plist.NSNumber -> value.toString().take(2048)
+            else -> ""
+        }
+    }
+    val detail = (detailKeys + "ErrorCode").joinToString(" ") { detailOf(reply.objectForKey(it), 0) }
+    val safeCode = code.takeIf { it.matches(Regex("[a-zA-Z]{1,64}")) } ?: "APIInternalError"
+    DiagLog.note("install", "stage=$stage error=$safeCode")
+    return installFailure(safeCode, "$code $detail")
+}
+
+internal data class InstallPackage(val options: Map<String, Any>, val minimumIos: String?, val bytes: Long) {
+    fun checkDevice(ios: String?, free: Long?) {
+        if (!ios.isNullOrBlank() && !minimumIos.isNullOrBlank() && CatalogResolve.compareIos(ios, minimumIos) < 0) {
+            error("На iPhone установлена iOS $ios. Для этой сборки нужна iOS $minimumIos или новее. Выберите более раннюю версию.")
+        }
+        if (free != null && free < bytes) error(DEVICE_FULL)
+    }
+}
+
+/** Use the original metadata supplied with this exact IPA, as ideviceinstaller does. */
+internal fun readInstallPackage(file: File): InstallPackage = ZipFile(file).use { zip ->
+    val entries = zip.entries().asSequence().toList()
+    val infoEntry = entries.singleOrNull { it.name.startsWith("Payload/") && it.name.endsWith(".app/Info.plist") && it.name.count { c -> c == '/' } == 2 }
+        ?: error("Не удалось определить приложение внутри IPA.")
+    fun payload(entry: java.util.zip.ZipEntry): ByteArray {
+        check(entry.size in 1L..8_388_608L) { "Повреждены сведения о приложении внутри IPA." }
+        val data = ByteArray(entry.size.toInt())
+        java.io.DataInputStream(zip.getInputStream(entry)).use { it.readFully(data) }
+        return data
+    }
+    val info = Plist.parse(payload(infoEntry))
+    val bundle = info.str("CFBundleIdentifier") ?: error("Не указан идентификатор приложения.")
+    val executable = info.str("CFBundleExecutable") ?: error("Не указан исполняемый файл приложения.")
+    val base = infoEntry.name.substringBeforeLast('/')
+    val options = mutableMapOf<String, Any>("CFBundleIdentifier" to bundle)
+    zip.getEntry("iTunesMetadata.plist")?.let { options["iTunesMetadata"] = payload(it) }
+    val license = zip.getEntry("$base/SC_Info/$executable.sinf") ?: entries.singleOrNull {
+        it.name.startsWith("$base/SC_Info/") && it.name.endsWith(".sinf") && it.name.count { c -> c == '/' } == 3
+    }
+    if (license != null) options["ApplicationSINF"] = payload(license)
+    val payloadBytes = entries.filter { it.name.startsWith("$base/") }.sumOf { it.size }
+    InstallPackage(options, info.str("MinimumOSVersion"), maxOf(file.length(), payloadBytes))
+}
+
+internal class AfcClient(private val stream: BytePipe) {
     private var packet = 0L
 
     fun makeDir(path: String) {
         send(AFC_OP_MAKE_DIR, cString(path))
         val (op, data) = recv()
-        if (op == AFC_OP_STATUS) {
-            val status = statusCode(data)
-            if (status != 0L && status != AFC_E_OBJECT_EXISTS) {
-                error("Не удалось подготовить папку на iPhone")
-            }
+        val status = statusCode(data)
+        if (op != AFC_OP_STATUS || (status != 0L && status != AFC_E_OBJECT_EXISTS)) {
+            error("Не удалось подготовить папку на iPhone")
         }
     }
 
     fun upload(local: File, remote: String, onProgress: (Float, String) -> Unit = { _, _ -> }) {
         val handle = fileOpen(remote, AFC_FOPEN_WR)
         val total = local.length().coerceAtLeast(1)
-        pw.appbank.signum.data.api.DebugDump.pair(
-            "afc open $remote handle=$handle size=$total chunk=$AFC_WRITE_CHUNK (saved=$AFC_WRITE_CHUNK_SAVED)",
-        )
+        var lastUpdate = 0L
         fun report(bytes: Long) {
+            val now = System.nanoTime()
+            if (bytes != 0L && bytes != total && now - lastUpdate < 200_000_000L) return
+            lastUpdate = now
             val pct = (bytes.toFloat() / total) * 100f
             val have = bytes / (1024 * 1024)
             val all = total / (1024 * 1024)
             onProgress(pct, "Копируем файл… ${pct.toInt()}% · $have / $all МБ")
         }
-        report(0)
         var sent = 0L
-        var lastLog = 0L
-        local.inputStream().use { input ->
-            val buf = ByteArray(AFC_WRITE_CHUNK)
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                report(sent)
-                fileWrite(handle, if (n == buf.size) buf else buf.copyOf(n))
-                sent += n
-                report(sent)
-                if (sent - lastLog >= 1L * 1024L * 1024L || sent == total) {
-                    lastLog = sent
-                    pw.appbank.signum.data.api.DebugDump.pair("afc wrote $sent/$total")
+        try {
+            report(0)
+            local.inputStream().use { input ->
+                val buf = ByteArray(AFC_WRITE_CHUNK)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    fileWrite(handle, if (n == buf.size) buf else buf.copyOf(n))
+                    sent += n
+                    report(sent)
                 }
             }
+            check(sent == total) { "Файл IPA изменился при передаче. Выберите его заново." }
+        } catch (e: Exception) {
+            runCatching { fileClose(handle) }
+            throw e
         }
         fileClose(handle)
-        pw.appbank.signum.data.api.DebugDump.pair("afc close $remote ok")
+    }
+
+    fun remove(remote: String) {
+        send(AFC_OP_REMOVE_PATH, cString(remote))
+        recv()
     }
 
     private fun fileOpen(path: String, mode: Long): Long {
@@ -84,16 +181,14 @@ class AfcClient(private val stream: UsbMux.MuxStream) {
         val handleBuf = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(handle).array()
         send(AFC_OP_WRITE, handleBuf, chunk)
         val (op, data) = recv()
-        if (op == AFC_OP_STATUS) {
-            val status = statusCode(data)
-            if (status != 0L) error("Не удалось записать файл на iPhone")
-        }
+        check(op == AFC_OP_STATUS && statusCode(data) == 0L) { "Не удалось записать файл на iPhone" }
     }
 
     private fun fileClose(handle: Long) {
         val payload = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(handle).array()
         send(AFC_OP_FILE_CLOSE, payload)
-        recv()
+        val (op, data) = recv()
+        check(op == AFC_OP_STATUS && statusCode(data) == 0L) { "iPhone не подтвердил сохранение файла." }
     }
 
     private fun send(op: Long, headerPayload: ByteArray, body: ByteArray = ByteArray(0)) {
@@ -115,18 +210,12 @@ class AfcClient(private val stream: UsbMux.MuxStream) {
         val magic = buf.long
         val entireLen = buf.long
         val thisLen = buf.long
-        buf.long
+        val receivedPacket = buf.long
         val op = buf.long
-        if (magic != AFC_MAGIC) {
-            pw.appbank.signum.data.api.DebugDump.pair(
-                "afc bad magic=${java.lang.Long.toHexString(magic)} entire=$entireLen this=$thisLen op=$op",
-            )
+        if (magic != AFC_MAGIC || entireLen !in 40L..1_048_576L || thisLen !in 40L..entireLen || receivedPacket != packet) {
+            throw UsbResetException("повреждён ответ при передаче файла")
         }
-        val headerRest = (thisLen - 40).toInt().coerceAtLeast(0)
-        val bodyLen = (entireLen - thisLen).toInt().coerceAtLeast(0)
-        val extra = if (headerRest > 0) stream.readExact(headerRest, 30_000) else ByteArray(0)
-        val body = if (bodyLen > 0) stream.readExact(bodyLen, 30_000) else ByteArray(0)
-        val data = extra + body
+        val data = stream.readExact((entireLen - 40).toInt(), 30_000)
         if (op == AFC_OP_STATUS && statusCode(data) == AFC_E_NO_SPACE_LEFT) error(DEVICE_FULL)
         return op to data
     }
@@ -139,7 +228,7 @@ class AfcClient(private val stream: UsbMux.MuxStream) {
     companion object {
         const val AFC_MAGIC = 0x4141504C36414643L
         const val AFC_OP_STATUS = 1L
-        const val AFC_OP_DATA = 2L
+        const val AFC_OP_REMOVE_PATH = 8L
         const val AFC_OP_MAKE_DIR = 9L
         const val AFC_OP_FILE_OPEN = 13L
         const val AFC_OP_FILE_OPEN_RESULT = 14L
@@ -148,7 +237,6 @@ class AfcClient(private val stream: UsbMux.MuxStream) {
         const val AFC_FOPEN_WR = 4L
         const val AFC_E_OBJECT_EXISTS = 16L
         const val AFC_E_NO_SPACE_LEFT = 18L
-        const val AFC_WRITE_CHUNK_SAVED = 8 * 1024
         const val AFC_WRITE_CHUNK = 256 * 1024
     }
 }
@@ -165,45 +253,51 @@ sealed interface InstallMethod {
 class IpaInstaller(
     private val devices: DeviceService,
 ) {
-    fun install(ipa: File, onProgress: (Float, String) -> Unit) = install(ipa, InstallMethod.Usb, onProgress)
-
-    fun install(ipa: File, method: InstallMethod, onProgress: (Float, String) -> Unit) {
+    fun install(ipa: File, method: InstallMethod = InstallMethod.Usb, expectedUdid: String? = null, onProgress: (Float, String) -> Unit) {
         if (!ipa.exists() || ipa.length() < 1000) error("Файл приложения не найден")
-        val remote = "/PublicStaging/${ipa.name}"
-        var copied = false
+        val pkg = readInstallPackage(ipa)
+        val remote = "PublicStaging/Signum-${UUID.randomUUID()}.ipa"
+        var submitted = false
+        var target = expectedUdid
         val openSession: ((String) -> Unit, Boolean, (LockdownClient, UsbMux) -> Unit) -> DeviceInfo =
             when (method) {
                 InstallMethod.Usb ->
-                    { status, force, block -> devices.withDevice(status, force, block) }
+                    { status, force, block -> devices.withDevice(status, force, target, true, block) }
                 is InstallMethod.WifiDevice ->
-                    { status, force, block -> devices.withWifiDevice(method.host, method.port, status, force, block) }
+                    { status, force, block -> devices.withWifiDevice(method.host, method.port, status, force, target, block) }
             }
-        openSession({ msg -> onProgress(72f, msg) }, false) { lock, mux ->
+        openSession({ msg ->
+            if (submitted) error("Связь прервалась после отправки IPA. Проверьте приложение на iPhone перед повтором.")
+            onProgress(72f, msg)
+        }, false) { lock, mux ->
             val info = lock.readInfo()
+            requireTargetDevice(target?.takeUnless { it.startsWith("usb-") }, info.udid)
+            target = info.udid
             onProgress(72f, "Сессия с ${info.deviceName ?: "iPhone"}…")
             lock.startSession(info.udid, mux)
-            val afcPort = lock.startService("com.apple.afc")
-            pw.appbank.signum.data.api.DebugDump.pair("afc port=$afcPort ipa=${ipa.length()} copied=$copied")
-            val afc = AfcClient(mux.connect(afcPort))
-            afc.makeDir("/PublicStaging")
-            if (copied) {
-                onProgress(90f, "Файл уже на iPhone, ставим…")
-                pw.appbank.signum.data.api.DebugDump.pair("afc skip re-upload $remote")
-            } else {
+            pkg.checkDevice(info.productVersion, lock.freeStorage())
+            val afc = AfcClient(lock.openService("com.apple.afc", mux, info.udid))
+            afc.makeDir("PublicStaging")
+            try {
                 afc.upload(ipa, remote) { p, msg ->
-                    onProgress(20f + p * 0.70f, msg)
+                    onProgress(72f + p * 0.18f, msg)
                 }
-                copied = true
+                onProgress(92f, "Устанавливаем…")
+                val inst = ServicePlist(lock.openService("com.apple.mobile.installation_proxy", mux, info.udid))
+                submitted = true
+                installPackage(inst, remote, pkg.options, onProgress)
+            } finally {
+                runCatching { afc.remove(remote) }
             }
-            onProgress(92f, "Устанавливаем…")
-            val instPort = lock.startService("com.apple.mobile.installation_proxy")
-            pw.appbank.signum.data.api.DebugDump.pair("inst port=$instPort")
-            val inst = ServicePlist(mux.connect(instPort))
+        }
+    }
+
+    private fun installPackage(inst: ServicePlist, remote: String, options: Map<String, Any>, onProgress: (Float, String) -> Unit) {
             inst.send(
                 mapOf(
                     "Command" to "Install",
                     "PackagePath" to remote,
-                    "ClientOptions" to emptyMap<String, Any>(),
+                    "ClientOptions" to options,
                 ),
             )
             // iPhone сам говорит, как идёт установка. Раньше молчание устройства
@@ -213,14 +307,13 @@ class IpaInstaller(
             val started = System.currentTimeMillis()
             var silence = 0
             var lastStatus = "Устанавливаем…"
+            var stage = "Install"
             while (System.currentTimeMillis() - started < INSTALL_TIMEOUT_MS) {
-                val dict = runCatching { inst.recv(RECV_TIMEOUT_MS) }.onFailure {
-                    pw.appbank.signum.data.api.DebugDump.pair("inst recv ${it.message}")
-                }.getOrNull()
+                val dict = try { inst.recv(RECV_TIMEOUT_MS) } catch (_: TimeoutException) { null }
                 if (dict == null) {
                     silence += 1
                     if (silence >= MAX_SILENT_ROUNDS) {
-                        error("iPhone перестал отвечать во время установки. Отключите и подключите кабель, разблокируйте телефон и повторите.")
+                        error("iPhone перестал отвечать после отправки IPA. Проверьте приложение на iPhone перед повторной попыткой.")
                     }
                     // Показываем, что ждём именно ответа телефона, и сколько уже.
                     val waited = (System.currentTimeMillis() - started) / 1000
@@ -229,19 +322,20 @@ class IpaInstaller(
                 }
                 silence = 0
                 val status = dict.str("Status")
-                val err = dict.str("Error")
+                installResponseError(dict, stage)?.let { error(it) }
                 val pct = dict.objectForKey("PercentComplete")?.toString()?.toFloatOrNull()
-                if (err != null) error(installFailure(err, dict.str("ErrorDescription").orEmpty()))
-                if (status != null) lastStatus = translateInstallStatus(status)
-                if (pct != null) onProgress(92f + pct * 0.08f, "$lastStatus ${pct.toInt()}%")
+                if (status != null) {
+                    stage = status
+                    lastStatus = translateInstallStatus(status)
+                }
+                if (pct != null) onProgress(92f + pct.coerceIn(0f, 100f) * 0.08f, "$lastStatus ${pct.toInt()}%")
                 else onProgress(92f, lastStatus)
                 if (status == "Complete") {
                     onProgress(100f, "Установлено")
-                    return@openSession
+                    return
                 }
             }
-            error("Установка на iPhone не завершилась за ${INSTALL_TIMEOUT_MS / 60000} минут. Разблокируйте телефон и повторите.")
-        }
+            error("iPhone не подтвердил установку за ${INSTALL_TIMEOUT_MS / 60000} минут. Проверьте приложение на iPhone перед повторной попыткой.")
     }
 
     private val RECV_TIMEOUT_MS = 10_000

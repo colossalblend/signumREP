@@ -112,13 +112,13 @@ fun DevicesScreen(vm: SignumViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                PageHeader(stringResource(R.string.dev_ustroystva), stringResource(R.string.dev_iphone_i_ipad_podklyuchennye)) {
-                    SecondaryButton(
-                        stringResource(R.string.dev_obnovit),
-                        onClick = { vm.refreshDevices() },
-                        icon = Icons.Outlined.Refresh,
-                        loading = s.devicesLoading,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        PageHeader(stringResource(R.string.dev_ustroystva), if (s.devices.isEmpty()) "" else stringResource(R.string.dev_iphone_i_ipad_podklyuchennye))
+                    }
+                    IconButton(onClick = { vm.refreshDevices() }, enabled = !s.devicesLoading) {
+                        Icon(Icons.Outlined.Refresh, stringResource(R.string.dev_obnovit), tint = c.brandSoft)
+                    }
                 }
             }
             if (s.deviceMessage.isNotBlank()) {
@@ -132,13 +132,12 @@ fun DevicesScreen(vm: SignumViewModel) {
                     EmptyState(
                         icon = Icons.Outlined.Usb,
                         title = stringResource(R.string.dev_iphone_ne_nayden),
-                        text = stringResource(R.string.dev_podklyuchite_razblokirovannyy_iphone_kabelem),
+                        text = "Подключите разблокированный iPhone кабелем USB или через OTG. Разрешите доступ на Android, затем нажмите «Доверять» на iPhone.",
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PrimaryButton(stringResource(R.string.dev_razreshit_dostup), onClick = vm::requestUsb, modifier = Modifier.fillMaxWidth())
-                            SecondaryButton(stringResource(R.string.dev_doveryat_ustroystvu), onClick = vm::trust, modifier = Modifier.fillMaxWidth())
-                        }
+                        PrimaryButton("Повторить поиск", onClick = { vm.refreshDevices() }, icon = Icons.Outlined.Refresh, modifier = Modifier.fillMaxWidth())
                     }
+                    Text("Для скачивания IPA подключать iPhone не нужно.", color = c.muted,
+                        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
                 }
             } else {
                 item { SectionHeader(stringResource(R.string.dev_podklyuchennye, s.devices.size)) }
@@ -148,8 +147,8 @@ fun DevicesScreen(vm: SignumViewModel) {
                         selected = s.selectedDevice?.udid == d.udid,
                         multiple = s.devices.size > 1,
                         onSelect = { vm.selectDevice(d) },
-                        onTrust = vm::trust,
-                        onAccess = vm::requestUsb,
+                        onTrust = { vm.selectDevice(d); vm.trust() },
+                        onAccess = { vm.selectDevice(d); vm.requestUsb() },
                         previewService = vm.engine.devices,
                     )
                 }
@@ -317,6 +316,7 @@ private fun DeviceCard(
         d.productVersion?.let { InfoRow(stringResource(R.string.dev_sistema), "iOS $it") }
         d.productType?.takeIf { it.isNotBlank() }?.let { InfoRow(stringResource(R.string.dev_model), it) }
         d.battery?.let { InfoRow(stringResource(R.string.dev_zaryad), "$it%") }
+        d.freeStorage?.let { InfoRow("Свободно", String.format(java.util.Locale.forLanguageTag("ru"), "%.1f ГБ", it / 1e9)) }
         InfoRow(stringResource(R.string.dev_podklyuchenie), if (d.connection == "usb") stringResource(R.string.dev_kabel) else d.connection)
         if (!d.paired) {
             Spacer(Modifier.height(10.dp))

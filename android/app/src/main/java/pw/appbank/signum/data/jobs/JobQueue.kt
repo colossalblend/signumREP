@@ -4,12 +4,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import pw.appbank.signum.data.api.Errors
+import pw.appbank.signum.data.api.DiagLog
 import pw.appbank.signum.data.models.ActionHistoryEntry
 import pw.appbank.signum.data.models.InstallJob
 import pw.appbank.signum.data.models.JobKind
@@ -18,6 +21,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 class JobCancelledException : Exception("Отменено")
+
+data class InstallDestination(val method: String, val udid: String?, val host: String)
 
 sealed class QueuedWork {
     data class CatalogInstall(
@@ -31,6 +36,7 @@ sealed class QueuedWork {
         val externalVersionId: String?,
         val install: Boolean,
         val directOwner: String? = null,
+        val destination: InstallDestination? = null,
     ) : QueuedWork()
 
     data class LocalIpa(
@@ -38,10 +44,12 @@ sealed class QueuedWork {
         val path: String,
         val sign: Boolean,
         val install: Boolean,
+        val destination: InstallDestination? = null,
     ) : QueuedWork()
 }
 
 class JobQueue(
+    private val destination: () -> InstallDestination? = { null },
     private val worker: suspend (QueuedWork, (Float, String, String) -> Unit) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -68,7 +76,11 @@ class JobQueue(
         scope.launch {
             while (true) {
                 _paused.first { !it }
-                val id = synchronized(lock) { if (pending.isEmpty()) null else pending.removeAt(0) }
+                val id = synchronized(lock) {
+                    if (_paused.value || pending.isEmpty()) null else pending.removeAt(0).also { next ->
+                        update(next) { it.copy(status = JobStatus.running, phase = "run", message = "Запуск…", error = null) }
+                    }
+                }
                 if (id == null) {
                     wake.receive()
                     continue
@@ -84,13 +96,19 @@ class JobQueue(
     }
 
     private suspend fun run(id: String, work: QueuedWork) {
-        update(id) { it.copy(status = JobStatus.running, phase = "run", message = "Запуск…", error = null) }
+        val started = System.nanoTime()
+        var stage = "run"
         try {
+            throwIfCancelled(id)
             worker(work) { pct, phase, msg ->
                 throwIfCancelled(id)
+                if (phase != stage) {
+                    stage = phase
+                    DiagLog.note("queue", "${jobs[id]?.kind} phase=$stage elapsedMs=${(System.nanoTime() - started) / 1_000_000}")
+                }
                 update(id) {
-                    if (it.status == JobStatus.cancelled) it
-                    else it.copy(percent = pct, phase = phase, message = msg, status = JobStatus.running)
+                    if (it.phase == "cancel") it
+                    else it.copy(percent = pct.coerceIn(it.percent, 100f), phase = phase, message = msg, status = JobStatus.running)
                 }
             }
             if (cancelledIds.contains(id)) {
@@ -100,20 +118,23 @@ class JobQueue(
                     it.copy(
                         status = JobStatus.done,
                         percent = 100f,
-                        message = if (it.phase == "done") it.message else "Готово",
-                        phase = "done",
+                        message = if (it.phase == "done" || it.phase == "shared") it.message else "Готово",
+                        phase = if (it.phase == "shared") "shared" else "done",
                     )
                 }
                 pushHistory(id, "done")
             }
         } catch (e: CancellationException) {
-            throw e
+            // Локальная отмена одного задания не должна останавливать весь worker.
+            currentCoroutineContext().ensureActive()
+            finishCancelled(id)
         } catch (e: Throwable) {
             // Throwable, а не Exception: OutOfMemoryError на большом IPA раньше
             // убивал рабочую корутину, и очередь молча вставала навсегда.
             if (e is JobCancelledException || cancelledIds.contains(id) || e.message == "Отменено") {
                 finishCancelled(id)
             } else {
+                DiagLog.note("queue", "${jobs[id]?.kind} failed phase=$stage cause=${e.javaClass.simpleName}")
                 val fail = Errors.localize(e.message ?: e.javaClass.simpleName.ifBlank { "Ошибка" })
                 update(id) {
                     it.copy(
@@ -129,10 +150,10 @@ class JobQueue(
         }
     }
 
-    private fun submit(job: InstallJob, work: QueuedWork) {
+    private fun submit(job: InstallJob, work: QueuedWork): Unit = synchronized(lock) {
+        pending.add(job.id)
         jobs[job.id] = job
         works[job.id] = work
-        synchronized(lock) { pending.add(job.id) }
         publish()
         wake.trySend(Unit)
     }
@@ -164,6 +185,7 @@ class JobQueue(
             job,
             QueuedWork.CatalogInstall(
                 id, title, adamId, bundleId, inStore, alreadyOwned, version, externalVersionId, install, directOwner,
+                if (install) destination() else null,
             ),
         )
         return id
@@ -182,16 +204,16 @@ class JobQueue(
             createdAt = System.currentTimeMillis(),
             kind = if (sign) JobKind.sign else JobKind.install,
         )
-        submit(job, QueuedWork.LocalIpa(id, path, sign, install))
+        submit(job, QueuedWork.LocalIpa(id, path, sign, install, if (install) destination() else null))
         return id
     }
 
-    fun cancel(id: String) {
+    fun cancel(id: String): Unit = synchronized(lock) {
         val cur = jobs[id] ?: return
         if (cur.status != JobStatus.queued && cur.status != JobStatus.running) return
         cancelledIds.add(id)
         if (cur.status == JobStatus.queued) {
-            synchronized(lock) { pending.remove(id) }
+            pending.remove(id)
             finishCancelled(id)
         } else {
             update(id) { it.copy(message = "Останавливаем…", phase = "cancel") }
@@ -199,8 +221,8 @@ class JobQueue(
     }
 
     /** «Отменить ожидающие»: всё, что ещё не началось. Идущее дело не трогаем. */
-    fun cancelPending() {
-        val ids = synchronized(lock) { pending.toList().also { pending.clear() } }
+    fun cancelPending(): Unit = synchronized(lock) {
+        val ids = pending.toList().also { pending.clear() }
         ids.forEach {
             cancelledIds.add(it)
             finishCancelled(it)
@@ -213,11 +235,12 @@ class JobQueue(
      * Номер дела сохраняем: файл загрузки привязан к нему, и докачка
      * продолжится с того места, где оборвалась.
      */
-    fun retry(id: String): Boolean {
+    fun retry(id: String): Boolean = synchronized(lock) {
         val cur = jobs[id] ?: return false
         if (cur.status != JobStatus.failed && cur.status != JobStatus.cancelled) return false
         if (works[id] == null) return false
         cancelledIds.remove(id)
+        if (id !in pending) pending.add(id)
         update(id) {
             it.copy(
                 status = JobStatus.queued,
@@ -228,10 +251,8 @@ class JobQueue(
                 retryable = false,
             )
         }
-        synchronized(lock) { if (id !in pending) pending.add(id) }
-        publish()
         wake.trySend(Unit)
-        return true
+        true
     }
 
     /** «Повторить все ошибки». Возвращает, сколько дел снова в очереди. */
@@ -256,7 +277,7 @@ class JobQueue(
         if (moved) publish()
     }
 
-    fun setPaused(value: Boolean) {
+    fun setPaused(value: Boolean): Unit = synchronized(lock) {
         if (_paused.value == value) return
         _paused.value = value
         // Подпись у ожидающих меняем вместе с флагом: так список заметно
@@ -269,6 +290,7 @@ class JobQueue(
             }
         }
         publish()
+        if (!value) wake.trySend(Unit)
     }
 
     /** Есть ли работа, ради которой процесс должен жить в фоне. */
@@ -277,6 +299,10 @@ class JobQueue(
             (!_paused.value && list.any { it.status == JobStatus.queued })
 
     fun isCancelled(id: String): Boolean = cancelledIds.contains(id)
+
+    fun usesLocalFile(path: String): Boolean = works.values.any { work ->
+        work is QueuedWork.LocalIpa && work.path == path && jobs[work.jobId]?.status != JobStatus.done
+    }
 
     fun throwIfCancelled(id: String) {
         if (cancelledIds.contains(id)) throw JobCancelledException()
@@ -310,7 +336,7 @@ class JobQueue(
 
     fun historySnapshot(): List<ActionHistoryEntry> = synchronized(lock) { history.toList() }
 
-    fun clearFinished() {
+    fun clearFinished(): Unit = synchronized(lock) {
         val removed = jobs.entries
             .filter { it.value.status != JobStatus.queued && it.value.status != JobStatus.running }
             .map { it.key }
@@ -334,7 +360,7 @@ class JobQueue(
         publish()
     }
 
-    private fun publish() {
+    private fun publish() = synchronized(lock) {
         _jobsFlow.value = snapshot()
     }
 

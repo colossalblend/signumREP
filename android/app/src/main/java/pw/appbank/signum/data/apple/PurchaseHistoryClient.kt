@@ -52,11 +52,14 @@ class PurchaseHistoryClient(
         return runCatching {
             val root = SignumJson.parseToJsonElement(json).jsonObject
             val apps = (root["apps"] as? JsonArray)?.mapNotNull { parseCached(it.jsonObject) } ?: emptyList()
+            val next = root["nextBatchId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             PurchaseHistoryResult(
                 email = email,
                 count = apps.size,
                 apps = apps,
                 fromCache = true,
+                hasMore = next != null,
+                nextBatchId = next,
                 sessionSaved = !store.loadHistoryCookies(email).isNullOrBlank(),
                 source = root["source"]?.jsonPrimitive?.contentOrNull ?: HISTORY_SOURCE_REPORTPROBLEM,
             )
@@ -92,8 +95,6 @@ class PurchaseHistoryClient(
                 )
             }
         }
-        val pw = password?.takeIf { it.isNotEmpty() } ?: store.loadPassword(mail)
-            ?: error("Пароль Apple ID не найден. Войдите снова.")
         val code = twoFactor?.filter { it.isDigit() }.orEmpty().take(6)
         if (pending == null || !pending!!.matches(mail)) {
             pending = loadPending(mail)
@@ -164,6 +165,8 @@ class PurchaseHistoryClient(
             }
         }
 
+        val pw = password?.takeIf { it.isNotEmpty() } ?: store.loadPassword(mail)
+            ?: error("Пароль Apple ID не найден. Войдите снова.")
         val session = IdmsaSession()
         // Доверие после прошлого кода: с ним Apple пускает без нового кода.
         val trust = loadTrust(mail)
@@ -250,9 +253,7 @@ class PurchaseHistoryClient(
         rapDsid = result.dsid
         rapXsrf = result.xsrf
         persistCookies(email, result.cookies)
-        if (result.apps.isNotEmpty() || loadCached(email) == null) {
-            persistCache(email, result.apps)
-        }
+        cachePage(email, result, if (loadMore) batchId else null)
         return PurchaseHistoryResult(
             email = email,
             count = result.apps.size,
@@ -286,9 +287,7 @@ class PurchaseHistoryClient(
         val merged = cookies.toMutableMap()
         merged.putAll(result.cookies)
         persistCookies(email, merged)
-        if (result.apps.isNotEmpty() || loadCached(email) == null) {
-            persistCache(email, result.apps)
-        }
+        cachePage(email, result, if (loadMore) batchId else null)
         return PurchaseHistoryResult(
             email = email,
             count = result.apps.size,
@@ -420,9 +419,19 @@ class PurchaseHistoryClient(
         )
     }
 
-    private fun persistCache(email: String, apps: List<PurchaseHistoryApp>, source: String = HISTORY_SOURCE_REPORTPROBLEM) {
+    private fun cachePage(email: String, page: RapPage, batchId: String?) {
+        if (batchId == null && page.apps.isEmpty() && loadCached(email) != null) return
+        val previous = batchId?.let { loadCached(email) }
+            ?.takeIf { it.source == HISTORY_SOURCE_REPORTPROBLEM && it.nextBatchId == batchId }
+        val apps = (previous?.apps.orEmpty() + page.apps).distinctBy { it.adamId }
+        persistCache(email, apps, nextBatchId = page.nextBatchId?.takeIf { it.isNotBlank() && it != batchId })
+    }
+
+    private fun persistCache(email: String, apps: List<PurchaseHistoryApp>, source: String = HISTORY_SOURCE_REPORTPROBLEM, nextBatchId: String? = null) {
         val json = buildString {
-            append("{\"source\":").append(jsonStr(source)).append(",\"apps\":[")
+            append("{\"source\":").append(jsonStr(source))
+            nextBatchId?.let { append(",\"nextBatchId\":").append(jsonStr(it)) }
+            append(",\"apps\":[")
             apps.forEachIndexed { i, a ->
                 if (i > 0) append(',')
                 append("{\"adamId\":").append(jsonStr(a.adamId))
@@ -439,7 +448,7 @@ class PurchaseHistoryClient(
         store.storeHistoryCache(email, json)
     }
 
-    private fun jsonStr(s: String) = "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+    private fun jsonStr(s: String) = JSONObject.quote(s)
 
     private class PendingAuth(
         val email: String,

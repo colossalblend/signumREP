@@ -25,10 +25,9 @@ class UsbLink(private val usb: ClaimedAppleUsb, private val checkActive: (() -> 
     override fun write(packet: ByteArray) {
         checkActive?.invoke()
         val sent = usb.connection.bulkTransfer(usb.bulkOut, packet, packet.size, if (checkActive == null) 4_000 else 200)
-        if (checkActive != null && sent != packet.size) error("USB: incomplete preview write")
-        if (sent < 0) error("USB: не удалось отправить пакет")
-        // Хост-контроллер требует zero-length packet после кадра, кратного 512.
-        if (packet.isNotEmpty() && packet.size % 512 == 0) {
+        if (sent != packet.size) throw UsbResetException("пакет передан не полностью")
+        // Зависит от скорости шины и конечной точки: 64, 512 или 1024 байта.
+        if (packet.isNotEmpty() && packet.size % usb.bulkOut.maxPacketSize.coerceAtLeast(1) == 0) {
             usb.connection.bulkTransfer(usb.bulkOut, ByteArray(0), 0, 200)
         }
     }
@@ -64,7 +63,9 @@ class TcpLink(
     override fun read(into: ByteArray, timeoutMs: Int): Int {
         socket.soTimeout = timeoutMs.coerceAtLeast(1)
         return try {
-            socket.getInputStream().read(into)
+            socket.getInputStream().read(into).also {
+                if (it < 0) throw java.io.EOFException("iPhone закрыл соединение по Wi-Fi.")
+            }
         } catch (e: SocketTimeoutException) {
             -1
         }

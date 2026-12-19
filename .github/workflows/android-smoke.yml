@@ -35,19 +35,17 @@ permissions:
 
 jobs:
   smoke:
-    name: Emulator API ${{ matrix.api }} (x86_64 + ARM translation)
+    name: Emulator API ${{ matrix.api }} (native x86_64)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # Ниже 30 у образов x86_64 нет трансляции ARM, а APK только arm64-v8a.
         api: [30, 34, 35]
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # При запуске по push — последний удачный Build Android на этой ветке.
       BUILD_RUN_ID: ${{ github.event.inputs.build_run_id }}
       EVENTS: ${{ github.event.inputs.events || '4000' }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -56,18 +54,27 @@ jobs:
         if: ${{ inputs.same_run }}
         uses: actions/download-artifact@v4
         with:
-          pattern: signum-android-*
-          merge-multiple: true
+          name: signum-android-release
+          path: apk
+
+      - name: Download R8 mapping (this run)
+        if: ${{ inputs.same_run }}
+        uses: actions/download-artifact@v4
+        with:
+          name: signum-android-mapping
           path: apk
 
       - name: Download release APK
         if: ${{ !inputs.same_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           run_id="$BUILD_RUN_ID"
           if [ -z "$run_id" ]; then
             run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-android.yml/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=1" --jq '.workflow_runs[0].id')"
           fi
+          [[ $run_id =~ ^[0-9]+$ ]] || { echo '::error::Missing or invalid build run ID'; exit 1; }
           echo "APK from Build Android run $run_id"
           gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n signum-android-release -D apk
           # Карта R8 для обратной трассировки (есть у сборок после её добавления).
@@ -76,8 +83,11 @@ jobs:
 
       - name: Pick APK
         run: |
-          ls -l apk
-          echo "APK=$(ls apk/*.apk | head -n 1)" >> "$GITHUB_ENV"
+          shopt -s nullglob
+          apks=(apk/*.apk)
+          (( ${#apks[@]} == 1 )) && [[ -s ${apks[0]} ]] || { echo '::error::Expected one release APK'; exit 1; }
+          [[ $EVENTS =~ ^[1-9][0-9]*$ ]] || { echo '::error::Invalid monkey event count'; exit 1; }
+          echo "APK=${apks[0]}" >> "$GITHUB_ENV"
 
       - name: Enable KVM
         run: |
@@ -87,6 +97,7 @@ jobs:
 
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 85
         with:
           api-level: ${{ matrix.api }}
           target: google_apis
@@ -109,10 +120,15 @@ jobs:
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             head -c 60000 out/crashes.txt >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Падений не найдено." >> "$GITHUB_STEP_SUMMARY"
           fi
-          cat out/status.txt 2>/dev/null
+          if [ -s out/status.txt ]; then
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tee -a "$GITHUB_STEP_SUMMARY" < out/status.txt
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Smoke не записал статус.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cat out/ipatool-help.txt out/fgs.txt 2>/dev/null || true
           # То же в журнал запуска: артефакт не всегда можно скачать.
           echo "===== scenario.txt ====="
           cat out/scenario.txt 2>/dev/null || true
@@ -132,20 +148,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Fail on crash
+      - name: Require completed smoke checks and no crashes
         if: always()
         run: |
           if [ -s out/crashes.txt ]; then
             echo "::error::Приложение упало, трассировка в сводке и в android-smoke-logs"
             exit 1
           fi
-          grep -q "^install=ok" out/status.txt || { echo "::error::APK не установился"; exit 1; }
-          if grep -q "^scenario dead_steps=" out/status.txt && ! grep -q "^scenario dead_steps=none" out/status.txt; then
-            echo "::error::Signum умер во время сценария: $(grep '^scenario' out/status.txt)"; exit 1
-          fi
-          if grep -q "^queue_service=app_dead" out/status.txt; then
-            echo "::error::Signum упал при запуске службы очереди установок"; exit 1
-          fi
+          failed=0
+          for check in install=ok ipatool=ok launch=alive queue_service=alive 'scenario dead_steps=none' monkey_{11,22,33,44,55}=ok crash_lines=0; do
+            if ! grep -Fxq "$check" out/status.txt; then
+              echo "::error::Smoke: ожидалось $check (см. android-smoke-logs)"
+              failed=1
+            fi
+          done
+          exit "$failed"
     defaults:
       run:
         shell: bash

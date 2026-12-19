@@ -2,8 +2,8 @@
 """Сценарный тест Signum для Android на эмуляторе (через adb + uiautomator).
 
 Проходит по приложению как человек: обучение, все вкладки, каталог, поиск в
-App Store, вход в Apple ID с несуществующим аккаунтом (ждём внятный отказ
-Apple, а не зависание и не падение), настройки. На каждом шаге пишет, какие
+App Store, ввод и отмена Apple ID без отправки данных в Apple, настройки.
+На каждом шаге пишет, какие
 тексты видны на экране, снимает экран и проверяет, что процесс жив.
 
 Результат: out/scenario.txt (читаемый журнал), out/scenario.json (шаги),
@@ -297,7 +297,7 @@ restart()
 tap_label("Каталог", exact=True)
 nodes = wait_until(lambda ns: len(texts(ns)) > 25, 30)
 # Карточка — по её признакам: строка версии «v… · iOS» или бейдж.
-marker = next((n for n in nodes if re.match(r"v[\d.]+ · iOS", n["text"]) or n["text"] in ("ИЗ ПОКУПОК", "НОВОЕ")), None)
+marker = next((n for n in nodes if re.match(r"v\d", n["text"]) or n["text"].upper() in ("ИЗ ПОКУПОК", "НОВОЕ")), None)
 if marker:
     tap(*center(marker["bounds"]))
     time.sleep(5)
@@ -312,7 +312,17 @@ for tab in ("Аккаунт", "Установки", "Очередь", "iPhone", 
         time.sleep(3)
         step(f"06-tab-{tab}")
 
-# 6. Вход в Apple ID с несуществующим аккаунтом: ждём ответ Apple.
+# Signum по умолчанию использует тёмную тему независимо от системной.
+if tap_label("Светлая", exact=True):
+    time.sleep(2)
+    step("06-light-settings")
+    if tap_label("Каталог", exact=True):
+        time.sleep(3)
+        step("06-light-catalog")
+else:
+    log("Светлая тема: переключатель не найден, снимки пропущены")
+
+# 6. Проверяем форму и сброс полей. Сам протокол с 2FA проверяет NativeEngineFlowTest.
 tap_label("Аккаунт", exact=True)
 time.sleep(2)
 nodes = dump()
@@ -324,30 +334,25 @@ fields = edits(nodes)
 if len(fields) >= 2:
     tap(*center(fields[0]["bounds"]))
     time.sleep(0.5)
-    type_text("signum.smoke.nonexistent.user@icloud.com")
+    type_text("smoke@example.invalid")
+    hide_keyboard()
+    fields = edits(dump())
     tap(*center(fields[1]["bounds"]))
     time.sleep(0.5)
-    type_text("WrongPassword123")
+    type_text("FixtureOnly")
     hide_keyboard()
-    started = time.time()
-    tap_label("Войти", exact=True)
-    time.sleep(3)
-    step("07-login-sent")
-    layout("вход отправлен")
-    # Ждём, пока кнопка перестанет крутиться: на экране появится сообщение.
-    hints = ("невер", "Невер", "не удалось", "Не удалось", "пароль", "Apple ID", "ошиб", "Ошиб",
-             "заблок", "код", "Код", "сеть", "Сеть", "время", "anisette", "недоступ", "HTTP")
-    def answered(ns):
-        ts = texts(ns)
-        return any(any(h in t for h in hints) and len(t) > 25 for t in ts)
-    nodes = wait_until(answered, 120, every=4)
-    took = int(time.time() - started)
-    step("08-login-result", f"через {took} с")
-    swipe_up()
-    step("08b-login-result-scrolled")
-    layout("после входа")
+    form = step("07-login-form")
+    if not find(form, "Отмена", exact=True):
+        swipe_up()
+    if not tap_label("Отмена", exact=True):
+        raise RuntimeError("Кнопка отмены входа не найдена")
+    wait_until(lambda ns: not find(ns, "Отмена", exact=True) and len(edits(ns)) >= 2, 10, every=1)
+    cleared = step("08-login-cancelled")
+    if find(cleared, "Отмена", exact=True) or len(edits(cleared)) < 2:
+        raise RuntimeError("Форма входа не сбросилась после отмены")
 else:
-    step("07-login-sent", f"полей ввода найдено: {len(fields)}")
+    step("07-login-missing", f"полей ввода найдено: {len(fields)}")
+    raise RuntimeError("Нет формы входа Apple ID")
 
 # Журнал Signum (DiagLog): что приложение делало при каталоге, поиске и входе.
 # Нужен root (эмулятор userdebug); при выходе из приложения файл отправляется

@@ -339,7 +339,7 @@ internal class CommerceSession(private val cookies: MutableMap<String, String>) 
                 ".NWIMDTslEElpGnFqe_in3257-gsnrSGONKs1fK6sPHkVyrOoBRqUoOtk25GtsT3urf3r-tvlPOGF6OLAB0_bzw"
 
         internal const val SESSION_MESSAGE =
-            "Вход в Apple ID устарел. Откройте «Аккаунт», войдите заново и повторите смену страны."
+            "Для смены страны нужна сессия полной истории покупок. В разделе «Аккаунт» нажмите «Обновить», подтвердите вход, если Apple попросит, и повторите попытку."
 
         private val JSON_MEDIA = "application/json".toMediaType()
 

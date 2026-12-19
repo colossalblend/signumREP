@@ -7,6 +7,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import pw.appbank.signum.data.api.Errors
@@ -28,6 +29,7 @@ import pw.appbank.signum.data.device.IpaInstaller
 import pw.appbank.signum.data.device.InstallMethod
 import pw.appbank.signum.data.device.InstallServer
 import pw.appbank.signum.data.jobs.JobQueue
+import pw.appbank.signum.data.jobs.InstallDestination
 import pw.appbank.signum.data.jobs.CatalogDownloadFiles
 import pw.appbank.signum.data.jobs.QueuedWork
 import pw.appbank.signum.data.models.AccountRestoreScan
@@ -77,7 +79,10 @@ class SignumEngine(context: Context) {
     private val _settings = MutableStateFlow(this.settings.load())
     val settingsFlow: StateFlow<AppSettings> = _settings
 
-    val jobs = JobQueue { work, progress ->
+    val jobs = JobQueue(destination = {
+        val s = _settings.value
+        InstallDestination(s.installMethod, s.selectedDeviceUdid, s.wifiHost.trim())
+    }) { work, progress ->
         when (work) {
             is QueuedWork.CatalogInstall -> runCatalog(work, progress)
             is QueuedWork.LocalIpa -> runLocal(work, progress)
@@ -147,13 +152,15 @@ class SignumEngine(context: Context) {
         // Относительную ссылку пробуем на основном сервере, затем на запасном
         // (как api_download_urls на ПК). Абсолютная ссылка на свой сервер
         // остаётся первой. Чужие узлы по-прежнему отклоняются.
-        val urls = API_BASES.mapNotNull { base -> base.trimEnd('/').toHttpUrl().resolve(raw) }
+        val urls = API_BASES.mapNotNull { base -> (base.trimEnd('/') + "/").toHttpUrl().resolve(raw) }
             .distinct()
         if (urls.isEmpty()) error(str(R.string.eng_ne_udalos_razobrat_ssylku))
-        if (urls.any { !Hx.isApiHost(it.host) }) error(str(R.string.eng_obnovlenie_predlagayut_s_chuzhogo))
+        if (urls.any { !it.isHttps || it.port != 443 || !Hx.isApiHost(it.host) }) error(str(R.string.eng_obnovlenie_predlagayut_s_chuzhogo))
 
-        val target = java.io.File(settings.updatesDir(), "Signum-${info.version ?: "new"}-${info.build ?: "new"}.apk")
+        val name = "Signum-${info.version ?: "new"}-${info.build ?: "new"}".replace(Regex("[^a-zA-Z0-9._-]"), "_").take(100)
+        val target = java.io.File(settings.updatesDir(), "$name.apk")
         val client = Http.api.newBuilder()
+            .followRedirects(false)
             .callTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
@@ -291,10 +298,10 @@ class SignumEngine(context: Context) {
         withContext(Dispatchers.IO) { store.developerApps(artistId) }
 
     suspend fun listVersionIds(adamId: String, force: Boolean = false): List<String> =
-        withContext(Dispatchers.IO) { native.listVersionIds(activeEmailOrFail(), adamId, force) }
+        runInterruptible(Dispatchers.IO) { native.listVersionIds(activeEmailOrFail(), adamId, force) }
 
-    suspend fun versionDisplay(adamId: String, externalVersionId: String): String =
-        withContext(Dispatchers.IO) { store.versionDisplay(adamId, externalVersionId) }
+    suspend fun versionMetadata(adamId: String, externalVersionId: String) =
+        runInterruptible(Dispatchers.IO) { store.versionMetadata(adamId, externalVersionId) }
 
     suspend fun fetchHistory(
         code: String?,
@@ -303,13 +310,13 @@ class SignumEngine(context: Context) {
         force: Boolean,
     ): PurchaseHistoryResult = withContext(Dispatchers.IO) {
         val email = settings.activeEmail() ?: error(str(R.string.vm_snachala_voydite_v_apple_2))
-        history.fetch(email, settings.loadPassword(email), code, loadMore, batchId, force)
+        runInterruptible { history.fetch(email, settings.loadPassword(email), code, loadMore, batchId, force) }
     }
 
     /** «Попробовать без кода»: история через сессию App Store, без reportaproblem и 2FA. */
     suspend fun fetchHistoryViaLibrary(): PurchaseHistoryResult = withContext(Dispatchers.IO) {
         val email = settings.activeEmail() ?: error(str(R.string.vm_snachala_voydite_v_apple_2))
-        val apps = NativePurchaseHistory.parse(native.listPurchases(email))
+        val apps = NativePurchaseHistory.parse(runInterruptible { native.listPurchases(email) })
         if (apps.isEmpty()) error(str(R.string.eng_cherez_biblioteku_pokupok_ne))
         val enriched = NativePurchaseHistory.enrich(apps)
         check(settings.activeEmail() == email) { str(R.string.eng_apple_id_izmenilsya_povtorite) }
@@ -321,18 +328,7 @@ class SignumEngine(context: Context) {
         return history.loadCached(email)
     }
 
-    suspend fun listDevices(): List<DeviceInfo> = withContext(Dispatchers.IO) {
-        val listed = devices.listDevices()
-        if (listed.isNotEmpty()) return@withContext listed
-        devices.attached().map {
-            DeviceInfo(
-                udid = it.serial ?: it.deviceName,
-                deviceName = it.name,
-                connection = "usb",
-                paired = it.hasPermission,
-            )
-        }
-    }
+    suspend fun listDevices(): List<DeviceInfo> = withContext(Dispatchers.IO) { devices.listDevices() }
 
     suspend fun trustDevice(): String = withContext(Dispatchers.IO) { devices.trust() }
 
@@ -452,8 +448,10 @@ class SignumEngine(context: Context) {
             )
         }
         val owned = probeOwnedCatalogVersions(versions, force)
-        val installed = suspendRunCatching { devices.installedApps() }.getOrDefault(emptyList())
-            .filter { !it.isPlaceholder }.associateBy { it.bundleId }
+        val installed = if (owned.isEmpty() || devices.attached().none { it.hasPermission }) emptyMap() else {
+            suspendRunCatching { devices.installedApps() }.getOrDefault(emptyList())
+                .filter { !it.isPlaceholder }.associateBy { it.bundleId }
+        }
         val excludeId = exclude?.identity.orEmpty()
         val items = owned
             .filter { it.identity != excludeId }
@@ -482,7 +480,7 @@ class SignumEngine(context: Context) {
             ensureActive()
             if (!version.hasIdentity) return@filter false
             val adam = store.resolveAdamId(version.appStoreId, version.bundleId) ?: return@filter false
-            owned.getOrPut(adam) { native.listVersionIds(owner, adam, force).isNotEmpty() }
+            owned.getOrPut(adam) { runInterruptible { native.listVersionIds(owner, adam, force).isNotEmpty() } }
         }
     }
 
@@ -593,25 +591,37 @@ class SignumEngine(context: Context) {
         progress: (Float, String, String) -> Unit,
     ) {
         val adam = work.adamId?.trim().orEmpty()
-        val owner = work.directOwner ?: activeEmailOrFail()
+        val owner = work.directOwner?.takeIf { it.isNotBlank() } ?: error(str(R.string.eng_snachala_voydite_v_apple))
         val target = adam.ifEmpty { work.bundleId?.trim().orEmpty() }
         if (target.isEmpty()) error(str(R.string.eng_ne_udalos_opredelit_prilozhenie))
         if (!work.install && !settings.canExportToDownloads()) {
             error(str(R.string.eng_vyberite_dostupnuyu_papku_skachivaniya))
         }
-        val dest = CatalogDownloadFiles.output(settings.cacheDir(), work.jobId)
+        val output = CatalogDownloadFiles.output(settings.cacheDir(), work.jobId)
+        // Только проверенный файл этой задачи можно повторно установить или экспортировать.
+        val dest = File(output.parentFile, "verified.ipa")
+        val checkCancelled = { jobs.throwIfCancelled(work.jobId) }
         progress(5f, "auth", str(R.string.eng_vhod_v_app_store))
-        native.download(
-            owner, target, dest, work.externalVersionId,
-            checkCancelled = { jobs.throwIfCancelled(work.jobId) },
-            verifyOwner = true,
-        ) { pct, msg -> progress(pct, "download", msg) }
+        if (!native.canReuseDownload(owner, target, dest, work.externalVersionId, checkCancelled)) {
+            if (dest.exists()) check(dest.delete()) { "Не удалось заменить IPA." }
+            try {
+                native.download(
+                    owner, target, output, work.externalVersionId,
+                    checkCancelled = checkCancelled,
+                    verifyOwner = true,
+                    allowPurchase = work.inStore && !work.alreadyOwned,
+                ) { pct, msg -> progress(pct, "download", msg) }
+                progress(70f, "verify", "Проверяем содержимое IPA…")
+                IpaTweaks.repack(output, checkCancelled)
+                IpaTweaks.verify(output, checkCancelled)
+                check(output.renameTo(dest)) { "Не удалось сохранить IPA." }
+            } finally {
+                CatalogDownloadFiles.cleanup(output, keepPartials = true)
+            }
+        }
         jobs.throwIfCancelled(work.jobId)
         if (!work.install) {
-            // Файл от App Store склеен дозаписью: без пересборки iPhone откажется
-            // ставить его по ссылке.
-            progress(96f, "download", str(R.string.eng_peresobiraem_fayl))
-            IpaTweaks.repack(dest)
+            progress(95f, "export", "Сохраняем IPA…")
             jobs.throwIfCancelled(work.jobId)
             // Имя по названию и версии, а не по числовому adamId: файл уезжает
             // в папку пользователя, где «6763622616.ipa» ничего не значит.
@@ -619,8 +629,8 @@ class SignumEngine(context: Context) {
                 work.title.trim().takeIf { it.isNotEmpty() },
                 IpaTweaks.metadata(dest).version?.trim()?.takeIf { it.isNotEmpty() },
             ).joinToString(" ").ifBlank { adam }
-            val saved = settings.exportToDownloads(dest, pretty)
-            native.dropPartials(dest)
+            val saved = settings.exportToDownloads(dest, pretty, checkCancelled)
+            native.dropPartials(output)
             CatalogDownloadFiles.cleanup(dest, keepPartials = false)
             progress(
                 100f,
@@ -630,9 +640,10 @@ class SignumEngine(context: Context) {
             return
         }
         progress(71f, "device", str(R.string.eng_podklyuchaem_iphone))
-        installOnPhone(dest, work.title) { pct, stage, msg -> progress(pct, stage, msg) }
-        if (settings.load().installMethod != "server") {
-            native.dropPartials(dest)
+        val destination = checkNotNull(work.destination) { "Выберите способ установки." }
+        installOnPhone(dest, work.title, destination, progress)
+        if (destination.method != "server") {
+            native.dropPartials(output)
             CatalogDownloadFiles.cleanup(dest, keepPartials = false)
         }
     }
@@ -644,16 +655,16 @@ class SignumEngine(context: Context) {
     private fun installOnPhone(
         ipa: File,
         title: String,
+        destination: InstallDestination,
         onProgress: (Float, String, String) -> Unit,
     ) {
-        val s = settings.load()
-        when (s.installMethod) {
+        when (destination.method) {
             "wifi" -> {
-                val host = s.wifiHost.trim()
+                val host = destination.host
                 if (host.isEmpty()) {
                     error(str(R.string.eng_ukazhite_ip_iphone_v))
                 }
-                installer.install(ipa, InstallMethod.WifiDevice(host)) { pct, msg ->
+                installer.install(ipa, InstallMethod.WifiDevice(host), destination.udid) { pct, msg ->
                     onProgress(pct, "install", msg)
                 }
             }
@@ -668,19 +679,23 @@ class SignumEngine(context: Context) {
                 _wifiServer.value = serving
                 onProgress(
                     100f,
-                    "done",
-                    str(R.string.eng_wi_fi_server_otkroyte, serving.url),
+                    "shared",
+                    "Ссылка подготовлена. Откройте QR-код на iPhone и проверьте установку на устройстве.",
                 )
             }
-            else -> installer.install(ipa) { pct, msg ->
+            else -> installer.install(ipa, expectedUdid = destination.udid) { pct, msg ->
                 onProgress(pct, "install", msg)
             }
         }
     }
 
     fun stopInstallServer() {
+        val shared = installServer.current?.ipa
         installServer.stop()
         _wifiServer.value = null
+        if (shared != null && shared.name == "verified.ipa" && shared.parentFile?.parentFile == File(settings.cacheDir(), "temp")) {
+            CatalogDownloadFiles.cleanup(shared, keepPartials = false)
+        }
     }
 
     private fun runLocal(
@@ -698,8 +713,10 @@ class SignumEngine(context: Context) {
             progress(40f, "sign", str(R.string.eng_fayl_gotov_stavim_na))
         }
         if (work.install) {
+            progress(50f, "verify", "Проверяем содержимое IPA…")
+            IpaTweaks.verify(ipa) { jobs.throwIfCancelled(work.jobId) }
             progress(55f, "install", str(R.string.eng_ustanovka))
-            installOnPhone(ipa, src.nameWithoutExtension) { pct, stage, msg -> progress(pct, stage, msg) }
+            installOnPhone(ipa, src.nameWithoutExtension, checkNotNull(work.destination), progress)
         }
     }
 

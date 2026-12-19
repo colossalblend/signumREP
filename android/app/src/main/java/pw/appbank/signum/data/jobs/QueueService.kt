@@ -165,6 +165,7 @@ class QueueService : Service() {
         val export = job.kind == JobKind.export
         val title = job.title.trim()
         val text = when {
+            success && job.phase == "shared" -> "$title: ссылка для передачи по Wi-Fi готова"
             success && export -> getString(R.string.qs_fayl_sohranen, title)
             success -> getString(R.string.qs_ustanovleno_na_iphone, title)
             export -> getString(R.string.qs_zagruzka_fayla_ne_udalas, title)

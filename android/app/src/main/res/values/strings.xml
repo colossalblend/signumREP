@@ -265,9 +265,9 @@
     <string name="set_skachannye_i_podgotovlennye_ipa">Скачанные и подготовленные IPA. Файлы дел, которые сейчас в очереди, не удаляются.</string>
     <string name="set_zapis_dlya_podderzhki">Запись для поддержки</string>
     <string name="set_otpravlyat_zhurnal_raboty">Отправлять журнал работы</string>
-    <string name="set_zapis_idet_vse_vremya">Запись идёт всё время работы Signum и уходит разработчику, когда вы её закрываете — по ней находят ошибки, которые иначе видны только у вас. Личное вырезается до отправки: Apple ID, имя, пароли, коды из SMS и токены.</string>
+    <string name="set_zapis_idet_vse_vremya">При уходе в фон Signum отправляет разработчику коды событий и ошибок без содержимого запросов и ответов. Если отправка не удалась, Signum повторит её при следующем запуске.</string>
     <string name="set_zapisyvat_pryamo_seychas">Записывать прямо сейчас</string>
-    <string name="set_vklyuchite_povtorite_problemu_i">Включите, повторите проблему и отправьте отчёт.</string>
+    <string name="set_vklyuchite_povtorite_problemu_i">Включите ручную запись, повторите проблему и нажмите «Отправить отчёт». Эта запись не отправляется автоматически.</string>
     <string name="set_otpravit_otchet">Отправить отчёт</string>
     <string name="set_ochistit_zapis">Очистить запись</string>
     <string name="set_o_prilozhenii">О приложении</string>

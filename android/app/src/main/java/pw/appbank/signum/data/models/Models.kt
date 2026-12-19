@@ -193,6 +193,7 @@ data class DeviceInfo(
     val battery: Int? = null,
     val connection: String = "usb",
     val paired: Boolean = false,
+    val freeStorage: Long? = null,
 )
 
 data class InstalledApp(

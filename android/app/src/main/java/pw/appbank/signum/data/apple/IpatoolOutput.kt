@@ -212,13 +212,12 @@ object IpatoolOutput {
     }
 
     /**
-     * Актуальная сборка первой, затем остальные в
-     * порядке Apple. ipatool выводит только массив softwareVersionExternalIdentifiers
+     * Сначала актуальная сборка, затем предыдущие. ipatool выводит только массив softwareVersionExternalIdentifiers
      * (по возрастанию — от старой к новой), отдельно актуальную сборку не печатает,
      * поэтому актуальной считаем последнюю.
      */
     fun latestFirst(ids: List<String>): List<String> =
-        if (ids.size < 2) ids else listOf(ids.last()) + ids.dropLast(1)
+        ids.asReversed()
 
     data class VersionMeta(
         val externalVersionId: String,

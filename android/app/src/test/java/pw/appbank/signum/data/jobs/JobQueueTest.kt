@@ -14,6 +14,34 @@ class JobQueueTest {
 
     private fun local(queue: JobQueue, name: String) = queue.enqueueLocal("/tmp/$name.ipa", name, false, true)
 
+    @Test fun queuedInstallKeepsChosenDeviceAndMethodThroughRetry() = runBlocking {
+        val first = InstallDestination("usb", "first", "")
+        var selected = first
+        val seen = mutableListOf<InstallDestination?>()
+        val queue = JobQueue(destination = { selected }) { work, _ ->
+            seen += (work as QueuedWork.CatalogInstall).destination
+            if (seen.size == 1) error("SIGNUM_2FA_REQUIRED:test")
+        }
+        queue.setPaused(true)
+        val id = queue.enqueueCatalog("Demo", "389801252", "com.example", true, true, null, null, true, "demo@example.org")
+        selected = InstallDestination("server", "other", "")
+        queue.setPaused(false)
+        withTimeout(5_000) { queue.jobsFlow.first { it.single().status == JobStatus.failed } }
+        assertTrue(queue.retry(id))
+        withTimeout(5_000) { queue.jobsFlow.first { it.single().status == JobStatus.done } }
+        assertEquals(listOf(first, first), seen)
+    }
+
+    @Test fun cancellingOneTransferDoesNotTerminateQueue() = runBlocking {
+        val queue = JobQueue { work, _ ->
+            if ((work as QueuedWork.LocalIpa).path.endsWith("a.ipa")) throw kotlinx.coroutines.CancellationException()
+        }
+        local(queue, "a")
+        local(queue, "b")
+        withTimeout(5_000) { queue.jobsFlow.first { list -> list.any { it.status == JobStatus.done } } }
+        assertEquals(mapOf("a" to JobStatus.cancelled, "b" to JobStatus.done), queue.snapshot().associate { it.title to it.status })
+    }
+
     @Test
     fun runsInOrderAndRespectsMove() = runBlocking {
         val gate = CompletableDeferred<Unit>()

@@ -92,16 +92,18 @@ class SignumApi {
     }
 
     fun checkOta(): OtaUpdateInfo {
-        val root = runCatching { get("ota.php") }.getOrNull() ?: return OtaUpdateInfo()
+        val root = get("ota.php")
         val latest = root.str("version") ?: root.str("latest_version")
         val build = root.str("build")
         val url = root.str("download_url") ?: root.str("url")
         val notes = root.str("notes") ?: root.str("message")
-        val has = latest != null && latest != APP_VERSION
+        val has = if ("has_update" in root) root.bool("has_update") else latest != null &&
+            (CatalogResolve.compareIos(latest, APP_VERSION) > 0 ||
+                (latest == APP_VERSION && (build?.toLongOrNull() ?: 0L) > APP_BUILD.toLong()))
         // Как на ПК: нет поля — значит версия поддерживается.
         val supported = (root["client_supported"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: true
         return OtaUpdateInfo(
-            hasUpdate = has || root.bool("has_update") || !supported,
+            hasUpdate = has || !supported,
             version = latest,
             build = build,
             downloadUrl = url,
@@ -280,7 +282,6 @@ class SignumApi {
             val error = SignumApiException("Сервис вернул некорректные данные")
             return if (resp.isSuccessful || resp.code >= 500) ApiOutcome.Retry(error) else ApiOutcome.Fail(error)
         }
-        if (resp.isSuccessful) return ApiOutcome.Ok(root)
         val err = root.str("error").orEmpty()
         if (resp.code == 426 || err == "client_outdated") {
             val message = root.str("message") ?: "Приложение недоступно. Обновите Signum."
@@ -290,6 +291,7 @@ class SignumApi {
             )
             return ApiOutcome.Fail(SignumApiException(message))
         }
+        if (resp.isSuccessful && root.bool("ok", true)) return ApiOutcome.Ok(root)
         val error = SignumApiException(
             root.str("message")
                 ?: root.str("error")

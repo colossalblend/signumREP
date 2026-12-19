@@ -24,29 +24,22 @@ object Http {
      */
     private val applePool = ConnectionPool(5, 5, TimeUnit.MINUTES)
 
-    /**
-     * Строка в запись для поддержки на каждый запрос.
-     *
-     * Тела не читаем: у ответа оно одноразовое, и вычитать его здесь значит
-     * отобрать у вызывающего кода. Берём длину из заголовка и первые байты
-     * только у своего API — у Apple там подписи и токены.
-     */
+    // Собственная отправка журнала не должна порождать следующую запись.
     private val diagInterceptor = Interceptor { chain ->
         val req = chain.request()
-        if (!DiagLog.isActive()) return@Interceptor chain.proceed(req)
+        if (!DiagLog.isRecording() || req.url.pathSegments.lastOrNull() == "logs.php") {
+            return@Interceptor chain.proceed(req)
+        }
         val started = System.currentTimeMillis()
         try {
             val resp = chain.proceed(req)
-            val len = resp.header("Content-Length")?.toLongOrNull()
-                ?: resp.body?.contentLength()?.takeIf { it >= 0 } ?: -1L
-            DiagLog.http(req.method, req.url.toString(), resp.code, len, null)
+            DiagLog.event(DiagEvent.http(resp.code))
             resp
-        } catch (e: Throwable) {
-            DiagLog.httpFail(req.method, req.url.toString(), e.message ?: e.javaClass.simpleName)
+        } catch (e: IOException) {
+            DiagLog.event(DiagEvent.HTTP_FAILED)
             throw e
         } finally {
-            val ms = System.currentTimeMillis() - started
-            if (ms > 10_000) DiagLog.note("http", "медленно ${ms} мс ${req.url}")
+            if (System.currentTimeMillis() - started > 10_000) DiagLog.event(DiagEvent.HTTP_SLOW)
         }
     }
 
@@ -70,24 +63,22 @@ object Http {
      */
     private fun proceedWithRetry(chain: Interceptor.Chain): Response {
         val req = chain.request()
+        if (req.url.pathSegments.lastOrNull() == "logs.php") return chain.proceed(req)
         for (attempt in 1..RetryPolicy.MAX_RETRIES) {
             val wait: Long = try {
                 val resp = chain.proceed(req)
                 if (!RetryPolicy.shouldRetryResponse(req.method, resp.code, attempt)) return resp
-                val code = resp.code
                 val ms = RetryPolicy.delayMs(attempt, RetryPolicy.parseRetryAfterMs(resp.header("Retry-After")))
                 // Тело ответа одноразовое и держит соединение: без close()
                 // несколько повторов дают «leaked connection» в логе OkHttp.
                 resp.close()
-                DiagLog.note("http", "повтор $code через $ms мс: ${req.url}")
                 ms
             } catch (e: IOException) {
                 if (chain.call().isCanceled()) throw e
                 if (!RetryPolicy.shouldRetryFailure(req.method, e, attempt)) throw e
-                val ms = RetryPolicy.delayMs(attempt)
-                DiagLog.note("http", "повтор после ${e.javaClass.simpleName} через $ms мс: ${req.url}")
-                ms
+                RetryPolicy.delayMs(attempt)
             }
+            DiagLog.event(DiagEvent.HTTP_RETRY)
             pause(wait)
             // Человек ушёл с экрана, вызов отменён: повторять уже некому.
             if (chain.call().isCanceled()) throw IOException("Запрос к Apple отменён.")

@@ -18,7 +18,8 @@ internal object UpdateDownloader {
         var lastError: IOException? = null
         repeat(3) {
             try {
-                var done = partial.length()
+                // Без контрольной суммы продолжать можно только с тем же сильным ETag.
+                var done = if (expected.isNotEmpty() || etag != null) partial.length() else 0L
                 val request = Request.Builder().url(url).header("Accept-Encoding", "identity")
                     .header("Cache-Control", "no-cache").apply {
                         if (done > 0) {
@@ -28,21 +29,33 @@ internal object UpdateDownloader {
                     }.build()
                 client.newCall(request).execute().use { response ->
                     check(response.request.url.host == url.host) { "Не удалось проверить адрес обновления." }
-                    if (response.code == 416 && expected.isNotEmpty()
-                        && response.header("Content-Range") == "bytes */$done") {
-                        return finish(partial, target, expected, progress)
+                    if (response.code == 416 && done > 0) {
+                        if (expected.isNotEmpty() && response.header("Content-Range") == "bytes */$done") {
+                            return finish(partial, target, expected, progress)
+                        }
+                        // Устаревший фрагмент длиннее нового APK: не повторяем тот же Range.
+                        partial.delete()
+                        etag = null
+                        throw IOException("Не удалось продолжить загрузку обновления.")
                     }
                     if (!response.isSuccessful) throw IOException("Не удалось скачать обновление (${response.code}).")
                     val body = response.body ?: throw IOException("Пустой ответ сервера.")
                     val resumed = response.code == 206
                     val range = response.header("Content-Range")?.let { Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(it) }
-                    if (resumed && (range == null || range.groupValues[1].toLongOrNull() != done)) {
+                    val end = range?.groupValues?.get(2)?.toLongOrNull()
+                    val fullSize = range?.groupValues?.get(3)?.toLongOrNull()
+                    val replyTag = response.header("ETag")?.takeIf { it.startsWith('"') && it.endsWith('"') }
+                    if (resumed && (range == null || range.groupValues[1].toLongOrNull() != done ||
+                            end == null || fullSize == null || end < done || end >= fullSize ||
+                            (body.contentLength() >= 0 && body.contentLength() != end - done + 1) ||
+                            (expected.isEmpty() && done > 0 && etag != replyTag))) {
                         partial.delete()
+                        etag = null
                         throw IOException("Не удалось продолжить загрузку обновления.")
                     }
                     if (!resumed) done = 0
-                    val total = if (resumed) range!!.groupValues[3].toLong() else body.contentLength()
-                    etag = response.header("ETag")
+                    val total = if (resumed) checkNotNull(fullSize) else body.contentLength()
+                    etag = replyTag
                     FileOutputStream(partial, resumed).use { output ->
                         body.byteStream().use { input ->
                             val buffer = ByteArray(64 * 1024)
@@ -84,8 +97,8 @@ internal object UpdateDownloader {
                 error("Обновление скачалось повреждённым. Повторите загрузку.")
             }
         }
-        target.delete()
-        check(partial.renameTo(target)) { "Не удалось сохранить обновление. Повторите загрузку." }
+        java.nio.file.Files.move(partial.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         progress(100f)
         return target
     }

@@ -20,6 +20,10 @@ object Errors {
             return message.removePrefix("SIGNUM_LOGIN_OPAQUE:").trim()
         }
         return when {
+            "enospc" in lower || "no space left" in lower -> "На Android недостаточно места для IPA. Освободите место и повторите задачу."
+            "apiinternalerror" in lower && "iOS" in message -> message
+            "invalid entry crc" in lower || "invalid zip" in lower || "zip end header" in lower || "invalid distance" in lower ->
+                "Архив IPA повреждён. Скачайте файл заново."
             "anisette" in lower || "x-apple-i-md" in lower ->
                 "Не удалось подготовить вход в Apple ID. Проверьте интернет и повторите."
             "certificate pinning" in lower || "sslpeerunverified" in lower || "pin mismatch" in lower ->

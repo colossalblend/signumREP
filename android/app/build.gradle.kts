@@ -14,11 +14,13 @@ android {
     defaultConfig {
         applicationId = "com.appbank.signum"
         minSdk = 26
+        // Avoid advertising dependency-only ABIs without a matching ipatool.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         // targetSdk поднимать только после прогона на устройстве: новые
         // ограничения платформы задевают установку по USB/Wi-Fi и запуск
         // libipatool.so.
         targetSdk = 36
-        versionCode = 46
+        versionCode = 47
         versionName = "1.2.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -126,6 +128,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.dd.plist)
     implementation(libs.zxing.core)
+    implementation(libs.zip4j)
     implementation(libs.bouncycastle.prov)
     implementation(libs.bouncycastle.pkix)
     implementation(libs.bouncycastle.tls)

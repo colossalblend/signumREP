@@ -75,7 +75,7 @@ class SettingsStore(context: Context) {
             putBoolean("lite_disable_shadows", settings.liteDisableShadows)
             putBoolean("lite_flat_backgrounds", settings.liteFlatBackgrounds)
             putString("selected_device_udid", settings.selectedDeviceUdid)
-            putString("downloads_dir", settings.downloadsDir)
+            // Only setDownloadsTree owns the SAF grant. A stale UI snapshot must not undo the picker.
             putString("exports_dir", settings.exportsDir)
             putStringSet("favorite_app_ids", settings.favoriteAppIds.toSet())
             putBoolean("proxy_enabled", settings.proxyEnabled)
@@ -229,6 +229,7 @@ class SettingsStore(context: Context) {
         prefs.edit {
             putStringSet("accounts", set)
             remove("added_$key")
+            remove("hist_cache_$key")
         }
         secrets.edit {
             remove("pw_$key")
@@ -239,6 +240,7 @@ class SettingsStore(context: Context) {
             remove("session_store_$key")
             remove("rap_$key")
             remove("rap_pending_$key")
+            remove("rap_trust_$key")
             remove("region_$key")
         }
         if (activeEmail() == key) setActiveEmail(set.firstOrNull())
@@ -323,7 +325,7 @@ class SettingsStore(context: Context) {
     }
 
     /** Publish only a complete IPA. The caller removes temp after success. */
-    fun exportToDownloads(file: java.io.File, displayName: String = file.name): String {
+    fun exportToDownloads(file: java.io.File, displayName: String = file.name, checkCancelled: () -> Unit = {}): String {
         val name = safeFileName(displayName)
         val tree = downloadsTree()
         if (tree == null && !prefs.getString("downloads_dir", "").isNullOrBlank()) {
@@ -338,7 +340,7 @@ class SettingsStore(context: Context) {
             val doc = dir.createFile("application/octet-stream", uniqueName)
                 ?: error("Не удалось создать файл в выбранной папке.")
             try {
-                copyExport(file, doc.uri)
+                copyExport(file, doc.uri, checkCancelled)
                 return "${downloadsTreeLabel()}/${doc.name ?: uniqueName}"
             } catch (e: Exception) {
                 runCatching { doc.delete() }
@@ -357,7 +359,7 @@ class SettingsStore(context: Context) {
         val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: error("Не удалось создать файл в Downloads/Signum.")
         try {
-            copyExport(file, uri)
+            copyExport(file, uri, checkCancelled)
             val complete = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             check(app.contentResolver.update(uri, complete, null, null) > 0) {
                 "Не удалось завершить сохранение IPA."
@@ -373,13 +375,24 @@ class SettingsStore(context: Context) {
         }
     }
 
-    private fun copyExport(file: java.io.File, uri: Uri) {
+    private fun copyExport(file: java.io.File, uri: Uri, checkCancelled: () -> Unit) {
         val expected = file.length()
         app.contentResolver.openOutputStream(uri, "w")?.use { out ->
-            val copied = file.inputStream().use { it.copyTo(out) }
+            var copied = 0L
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    checkCancelled()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    copied += n
+                }
+            }
             check(copied == expected) { "Файл приложения сохранился не полностью." }
             out.flush()
         } ?: error("Не удалось открыть файл для записи.")
+        checkCancelled()
     }
 
     /** Имя вида «СберМобайл 1.0.1.ipa» без символов, недопустимых в файловой системе. */

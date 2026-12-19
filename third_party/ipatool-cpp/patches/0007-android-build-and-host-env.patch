@@ -20,18 +20,18 @@ in the Linux branch, which Android compiles; PASSWORD/2FA_STDIN in main.cpp):
   IPATOOL_2FA_STDIN=1 2FA code read from the stdin pipe in the same session
 protect.cpp: explicit_bzero exists in bionic only from API 28.
 ---
- android/CMakeLists.txt | 253 ++++++++++++++++++++++++++++++++++++++++
+ android/CMakeLists.txt | 258 ++++++++++++++++++++++++++++++++++++++++
  device_mac.cpp         | 39 +++++++++++++++++++++++++++++++++++++++
  hwid.cpp               | 7 +++++++
  main.cpp               | 17 +++++++++++++++--
  protect.cpp            | 5 +++++
- 5 files changed, 319 insertions(+), 2 deletions(-)
+ 5 files changed, 324 insertions(+), 2 deletions(-)
 
 diff --git a/android/CMakeLists.txt b/android/CMakeLists.txt
 new file mode 100644
 --- /dev/null
 +++ b/android/CMakeLists.txt
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,258 @@
 +# [Signum] Android build of ipatool-cpp (NDK r27+, API 26+).
 +#
 +# A separate project on purpose: the top-level CMakeLists.txt is tuned for the

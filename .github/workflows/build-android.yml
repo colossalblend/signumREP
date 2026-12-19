@@ -6,10 +6,16 @@ name: Build Android
     branches:
       - main
       - "claude/**"
+      - work/desktop-android
     paths:
       - "android/**"
       - "assets/startup/**"
+      - "assets/signum-icon.png"
+      - "scripts/render-android-mark.py"
       - ".github/workflows/build-android.yml"
+      - ".github/workflows/android-smoke.yml"
+      - "scripts/android-smoke.sh"
+      - "scripts/android-ui-scenario.py"
       # Нативный движок ipatool-cpp входит в APK (libipatool.so).
       - "third_party/ipatool-cpp/**"
       - "!third_party/ipatool-cpp/**/*.md"
@@ -20,7 +26,15 @@ name: Build Android
     paths:
       - "android/**"
       - "assets/startup/**"
+      - "assets/signum-icon.png"
+      - "scripts/render-android-mark.py"
       - ".github/workflows/build-android.yml"
+      - ".github/workflows/android-smoke.yml"
+      - "scripts/android-smoke.sh"
+      - "scripts/android-ui-scenario.py"
+      - "third_party/ipatool-cpp/**"
+      - "!third_party/ipatool-cpp/**/*.md"
+      - "scripts/build-ipatool-cpp.sh"
 
 permissions:
   contents: read
@@ -44,6 +58,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Render Android artwork
+        working-directory: .
+        run: |
+          python3 -m venv "$RUNNER_TEMP/artwork-env"
+          source "$RUNNER_TEMP/artwork-env/bin/activate"
+          python3 -m pip install Pillow numpy
+          python3 scripts/render-android-mark.py
+          test -s assets/startup/signum-intro.webp
+          test -s android/app/src/main/res/drawable/signum_icon.png
+
+      - name: Upload artwork previews
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-artwork
+          path: build/android-artwork/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Setup JDK 21
         uses: actions/setup-java@v5
         with:
@@ -62,7 +94,7 @@ jobs:
       # рецепт, что в build-ipatool-cpp.yml. Кладётся исполняемым файлом
       # jniLibs/<ABI>/libipatool.so; в git бинарей нет. Обе ABI нужны для
       # физических arm64 устройств и x86_64 эмуляторов/планшетов.
-      - name: Build native ipatool engine (NDK, arm64-v8a)
+      - name: Build native ipatool engine (NDK, arm64-v8a + x86_64)
         working-directory: .
         run: |
           sudo apt-get update
@@ -90,44 +122,73 @@ jobs:
       - name: Unit tests
         run: bash ./gradlew --no-daemon :app:testDebugUnitTest
 
+      - name: Record Android regression results
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert suites, 'No Android JVM test results'
+          summary = {k:sum(int(s.attrib[k]) for s in suites) for k in ('tests', 'failures', 'errors', 'skipped')}
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              print('JVM:', summary, file=out)
+          for name in ['IpaDeliveryTest', 'NativeEngineFlowTest', 'InstallServerTest', 'InstallFailureTest', 'JobQueueTest', 'DiagFilterTest']:
+              suite = next(s for s in suites if s.attrib['name'].endswith('.' + name))
+              print(name, suite.attrib['tests'], 'tests')
+              assert int(suite.attrib['tests']) and not int(suite.attrib['skipped'])
+          PY
+
       - name: Build signed release APK
         run: bash ./gradlew --no-daemon :app:assembleRelease
 
       - name: Verify the APK is signed and release-typed
         run: |
           set -euo pipefail
-          apk="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-          test -n "$apk"
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          (( ${#apks[@]} == 1 )) || { echo '::error::Expected one universal APK'; exit 1; }
+          apk="${apks[0]}"
           echo "APK: $apk ($(stat -c%s "$apk") bytes)"
-          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose --min-sdk-version 23 "$apk" | tee "$RUNNER_TEMP/apk-signatures.txt"
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose --print-certs --min-sdk-version 23 "$apk" | tee "$RUNNER_TEMP/apk-signatures.txt"
           grep -Eq '^Verified using v1 scheme .*: true' "$RUNNER_TEMP/apk-signatures.txt"
-          grep -Eq '^Verified using v[23] scheme .*: true' "$RUNNER_TEMP/apk-signatures.txt"
+          grep -Eq '^Verified using v2 scheme .*: true' "$RUNNER_TEMP/apk-signatures.txt"
+          grep -Eq '^Verified using v3 scheme .*: true' "$RUNNER_TEMP/apk-signatures.txt"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
           unzip -p "$apk" assets/signum-intro.webp | cmp - ../assets/startup/signum-intro.webp
-          grep -Fxq 'lib/arm64-v8a/libipatool.so' "$RUNNER_TEMP/apk-entries.txt"
-          grep -Fxq 'lib/x86_64/libipatool.so' "$RUNNER_TEMP/apk-entries.txt"
+          awk -F/ '$1=="lib" {print $2}' "$RUNNER_TEMP/apk-entries.txt" | LC_ALL=C sort -u | diff -u <(printf '%s\n' arm64-v8a x86_64) -
           if grep -Eq '(^assets/sap/|/libsapsigner\.so$)' "$RUNNER_TEMP/apk-entries.txt"; then
             echo '::error::Legacy Store engine was packaged'; exit 1
           fi
-          unzip -p "$apk" lib/arm64-v8a/libipatool.so > "$RUNNER_TEMP/ipatool"
-          readelf -h "$RUNNER_TEMP/ipatool" | grep -E 'Machine:.*AArch64'
-          unzip -p "$apk" lib/x86_64/libipatool.so > "$RUNNER_TEMP/ipatool-x86_64"
-          readelf -h "$RUNNER_TEMP/ipatool-x86_64" | grep -E 'Machine:.*X86-64'
-          for marker in IPATOOL_2FA_STDIN IPATOOL_MACHINE_ID IPATOOL_PASSWORD list-purchases get-version-metadata; do
-            grep -aFq "$marker" "$RUNNER_TEMP/ipatool"
+          for abi in arm64-v8a x86_64; do
+            echo "Checking ipatool: $abi"
+            engine="$RUNNER_TEMP/ipatool-$abi"
+            unzip -p "$apk" "lib/$abi/libipatool.so" > "$engine"
+            machine=AArch64
+            if [[ $abi == x86_64 ]]; then machine=X86-64; fi
+            readelf -h "$engine" | grep -E "Machine:.*$machine"
+            readelf -lW "$engine" | grep -F '/system/bin/linker64'
+            readelf -lW "$engine" | awk '$1 == "LOAD" { n++; if ($NF !~ /^0x(4000|8000|10000)$/) exit 1 } END { if (!n) exit 1 }'
+            readelf -d "$engine" | grep NEEDED > "$engine.needed"
+            if grep -vE '\[(libz|libdl|libm|libc)\.so\]' "$engine.needed"; then
+              echo "::error::Unexpected dependency for $abi"; exit 1
+            fi
+            for marker in IPATOOL_2FA_STDIN IPATOOL_MACHINE_ID IPATOOL_PASSWORD list-purchases get-version-metadata; do
+              grep -aFq "$marker" "$engine" || { echo "::error::$abi missing $marker"; exit 1; }
+            done
           done
           # The debuggable flag must be off, otherwise the app is a debug build.
-          if "$ANDROID_HOME/build-tools/36.1.0/aapt" dump badging "$apk" | grep '^application-debuggable' ; then
+          "$ANDROID_HOME/build-tools/36.1.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then
             echo "::error::APK manifest is debuggable"; exit 1
           fi
 
-      - name: Rename artefact to the release name
-        run: |
-          version="$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)"
-          code="$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts)"
-          apk="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          package="$(grep "^package: name='com\.appbank\.signum' " "$RUNNER_TEMP/badging.txt")"
+          version="$(grep -oP "versionName='\K[0-9.]+(?=')" <<< "$package")"
+          code="$(grep -oP "versionCode='\K[0-9]+(?=')" <<< "$package")"
           mkdir -p out
           cp "$apk" "out/${version}-${code}.apk"
+          sha256sum "out/${version}-${code}.apk" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "ARTIFACT=android/out/${version}-${code}.apk" >> "$GITHUB_ENV"
           ls -l out
 
@@ -135,7 +196,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: signum-android-release
-          path: android/out/*.apk
+          path: ${{ env.ARTIFACT }}
           if-no-files-found: error
           retention-days: 14
 
@@ -146,7 +207,7 @@ jobs:
         with:
           name: signum-android-mapping
           path: android/app/build/outputs/mapping/release/mapping.txt
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
 
   # Тот же APK — на эмулятор Android 14: установка, запуск, служба очереди,

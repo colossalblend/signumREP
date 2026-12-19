@@ -163,8 +163,8 @@ class IpatoolOutputTest {
         val v = IpatoolOutput.versions(out)
         assertEquals("com.example.app", v.bundleId)
         assertEquals(listOf("812345", "812400", "812977"), v.ids)
-        // Порядок Kotlin-клиента: актуальная (последняя у Apple) первой.
-        assertEquals(listOf("812977", "812345", "812400"), IpatoolOutput.latestFirst(v.ids))
+        // Подбор совместимости требует порядок от новой сборки к старой.
+        assertEquals(listOf("812977", "812400", "812345"), IpatoolOutput.latestFirst(v.ids))
     }
 
     @Test
@@ -202,6 +202,16 @@ class IpatoolOutputTest {
         val d = IpatoolOutput.download("""{"output":"/data/user/0/x/cache/download.ipa","purchased":true,"success":true}""")
         assertEquals("/data/user/0/x/cache/download.ipa", d.output)
         assertTrue(d.purchased)
+    }
+
+    @Test
+    fun resumeOffsetDoesNotInflateSpeedOrEta() {
+        val meter = DownloadMeter()
+        val mb = 1024L * 1024L
+        assertFalse(meter.label(40 * mb, 50 * mb, 0).contains("/с"))
+        val after = meter.label(42 * mb, 50 * mb, 2_000_000_000)
+        assertTrue("42 из 50" in after && "МБ/с" in after && "≈8 с" in after)
+        assertFalse(meter.label(0, null, 3_000_000_000).contains("/с"))
     }
 
     @Test

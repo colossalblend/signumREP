@@ -68,6 +68,7 @@ import pw.appbank.signum.ui.components.StatusChip
 import pw.appbank.signum.ui.components.TextAction
 import pw.appbank.signum.ui.theme.SignumColors
 import pw.appbank.signum.ui.theme.signumColors
+import pw.appbank.signum.ui.theme.LocalReduceMotion
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -87,7 +88,7 @@ fun InstallsScreen(vm: SignumViewModel) {
     val updates = remember(s.catalog, s.installed) { vm.availableUpdates().distinctBy { it.first.id } }
     val c = signumColors
     val copy = rememberCopyText()
-    val reduceMotion = s.settings.motionReduced
+    val reduceMotion = LocalReduceMotion.current
     var filter by rememberSaveable { mutableStateOf("all") }
 
     val active = jobs.count { it.status == JobStatus.queued || it.status == JobStatus.running }
@@ -326,7 +327,7 @@ private fun JobCard(
                 )
                 Spacer(Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusChip(statusLabel(job.status, job.kind), statusColor)
+                    StatusChip(if (job.phase == "shared") "Ссылка готова" else statusLabel(job.status, job.kind), statusColor)
                     Spacer(Modifier.width(6.dp))
                     Text(job.subtitle, color = c.muted, fontSize = 11.sp, maxLines = 1)
                 }
@@ -441,11 +442,14 @@ private fun historyStatus(status: String, kind: String): String = when (status) 
 private fun errorHint(message: String): String {
     val value = message.lowercase()
     val next = when {
-        "iphone" in value || "устройств" in value || "подключ" in value -> stringResource(R.string.inst_razblokiruyte_iphone_proverte_kabel)
+        "apiinternalerror" in value -> "Настройки → Запись для поддержки → Отправить отчёт."
+        "подпись" in value || "источник ipa" in value -> "Проверьте подпись файла и срок действия сертификата."
+        "мест" in value && "iphone" in value -> "Освободите место в хранилище iPhone."
         "apple id" in value || "сесс" in value || "войдите" in value || "2fa" in value -> stringResource(R.string.inst_otkroyte_akkaunt_obnovite_vhod)
         "мест" in value || "space" in value || "disk" in value -> stringResource(R.string.inst_osvobodite_mesto_na_telefone)
         "сеть" in value || "network" in value || "timeout" in value || "интернет" in value -> stringResource(R.string.inst_proverte_internet_i_povtorite)
         "верси" in value || "ios" in value || "совместим" in value -> stringResource(R.string.inst_proverte_minimalnuyu_versiyu_ios)
+        "iphone" in value || "устройств" in value || "подключ" in value -> stringResource(R.string.inst_razblokiruyte_iphone_proverte_kabel)
         else -> stringResource(R.string.inst_povtorite_zadachu_esli_oshibka)
     }
     return stringResource(R.string.inst_chto_sdelat, next)

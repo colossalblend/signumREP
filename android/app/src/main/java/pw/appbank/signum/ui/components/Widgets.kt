@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,7 +35,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,6 +43,8 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Search
@@ -97,6 +99,8 @@ import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
 import pw.appbank.signum.data.api.suspendRunCatching
 import pw.appbank.signum.ui.theme.signumColors
+import pw.appbank.signum.ui.theme.LocalReduceMotion
+import pw.appbank.signum.ui.theme.LocalStaticLoaders
 import androidx.compose.ui.res.stringResource
 import com.appbank.signum.R
 
@@ -127,11 +131,12 @@ fun Panel(
 ) {
     val c = signumColors
     val shape = CardShape
+    val reduced = LocalReduceMotion.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && onClick != null) 0.975f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 900f),
+        targetValue = if (!reduced && pressed && onClick != null) 0.985f else 1f,
+        animationSpec = if (reduced) snap() else spring(dampingRatio = 0.9f, stiffness = 900f),
         label = "panel-press",
     )
     Column(
@@ -147,7 +152,7 @@ fun Panel(
                     Modifier.shadow(1.dp, shape, ambientColor = Color(0x140F172A), spotColor = Color(0x140F172A))
                 },
             )
-            .animateContentSize()
+            .then(if (reduced) Modifier else Modifier.animateContentSize(tween(200)))
             .clip(shape)
             .background(c.surface)
             .border(1.dp, c.border, shape)
@@ -220,7 +225,7 @@ fun PrimaryButton(
         modifier
             .heightIn(min = ButtonMinHeight)
             .clip(ControlShape)
-            .background(c.brandBrush, ControlShape, alpha = if (active) 1f else 0.45f)
+            .then(if (active || loading) Modifier.background(c.brandBrush) else Modifier.background(c.track))
             .clickable(enabled = active, role = Role.Button) {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                 onClick()
@@ -229,14 +234,28 @@ fun PrimaryButton(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ButtonContent(text, icon, loading, c.onBrand.copy(alpha = if (active || loading) 1f else 0.8f))
+        ButtonContent(text, icon, loading, if (active || loading) c.onBrand else c.muted)
+    }
+}
+
+@Composable
+fun LoadingIndicator(modifier: Modifier = Modifier, color: Color = signumColors.brandSoft, strokeWidth: Dp = 2.dp) {
+    if (LocalStaticLoaders.current) {
+        Icon(
+            Icons.Outlined.HourglassEmpty,
+            contentDescription = stringResource(R.string.vm_zagruzka),
+            tint = color,
+            modifier = modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
+        )
+    } else {
+        CircularProgressIndicator(modifier, color = color, strokeWidth = strokeWidth)
     }
 }
 
 @Composable
 private fun ButtonContent(text: String, icon: ImageVector?, loading: Boolean, tint: Color) {
     if (loading) {
-        CircularProgressIndicator(Modifier.size(16.dp), color = tint, strokeWidth = 2.dp)
+        LoadingIndicator(Modifier.size(18.dp), color = tint)
         Spacer(Modifier.size(8.dp))
     } else if (icon != null) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
@@ -267,7 +286,7 @@ fun SecondaryButton(
         enabled = enabled && !loading,
         modifier = modifier.heightIn(min = ButtonMinHeight),
         shape = ControlShape,
-        border = androidx.compose.foundation.BorderStroke(1.dp, c.border),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (enabled) c.controlOutline else c.border),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = c.inset.copy(alpha = if (c.isDark) 0.6f else 1f),
             contentColor = c.text,
@@ -275,7 +294,7 @@ fun SecondaryButton(
             disabledContentColor = c.muted.copy(0.6f),
         ),
     ) {
-        ButtonContent(text, icon, loading, if (enabled && !loading) c.text else c.muted)
+        ButtonContent(text, icon, loading, if (enabled || loading) c.text else c.muted)
     }
 }
 
@@ -306,7 +325,7 @@ fun DangerButton(
             disabledContentColor = c.danger.copy(0.4f),
         ),
     ) {
-        ButtonContent(text, icon, loading, c.danger)
+        ButtonContent(text, icon, loading, if (enabled || loading) c.danger else c.muted)
     }
 }
 
@@ -368,7 +387,7 @@ fun SegmentedControl(
             .clip(shape)
             .background(c.inset)
             .border(1.dp, c.border, shape)
-            .padding(3.dp)
+            .padding(4.dp)
             .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -377,8 +396,8 @@ fun SegmentedControl(
             Box(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 42.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (active) c.brand else Color.Transparent)
                     .selectable(selected = active, role = Role.RadioButton) {
                         if (!active) {
@@ -431,7 +450,7 @@ fun FilterPills(
                     .minimumInteractiveComponentSize()
                     .heightIn(min = 34.dp)
                     .clip(shape)
-                    .background(if (active) c.brand.copy(alpha = 0.16f) else c.inset)
+                    .background(if (active) c.selection else c.inset)
                     .border(1.dp, if (active) c.brand.copy(alpha = 0.45f) else c.border, shape)
                     .selectable(selected = active, role = Role.Tab) {
                         if (!active) {
@@ -546,11 +565,11 @@ fun SignumField(
             focusedTextColor = c.text,
             unfocusedTextColor = c.text,
             disabledTextColor = c.muted,
-            focusedBorderColor = c.brand.copy(0.8f),
-            unfocusedBorderColor = c.border,
+            focusedBorderColor = c.brandSoft,
+            unfocusedBorderColor = c.controlOutline,
             disabledBorderColor = c.border,
             errorBorderColor = c.danger,
-            cursorColor = c.brand,
+            cursorColor = c.brandSoft,
             focusedLabelColor = c.brandSoft,
             unfocusedLabelColor = c.muted,
             focusedLeadingIconColor = c.brandSoft,
@@ -599,23 +618,20 @@ fun SearchField(
 
 @Composable
 fun PromoBanner(title: String, text: String, amber: Boolean = false, action: @Composable (() -> Unit)? = null) {
-    val brush = if (amber) {
-        Brush.linearGradient(listOf(Color(0xFFF5B72F), Color(0xFFDF7D14)))
-    } else {
-        Brush.linearGradient(listOf(Color(0xFF1686FF), Color(0xFF1556D7)))
-    }
+    val c = signumColors
+    val brush = if (amber) c.amberBrush else c.blueBrush
     Box(
         Modifier
             .fillMaxWidth()
             .clip(CardShape)
             .background(brush)
-            .padding(18.dp),
+            .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                 Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
-                Text(text, color = Color.White.copy(0.86f), style = MaterialTheme.typography.bodySmall)
+                Text(text, color = Color.White, style = MaterialTheme.typography.bodySmall)
             }
             action?.invoke()
         }
@@ -644,7 +660,8 @@ fun Notice(
         NoticeTone.Success -> c.success
     }
     val icon = when (tone) {
-        NoticeTone.Info, NoticeTone.Success -> Icons.Outlined.Info
+        NoticeTone.Info -> Icons.Outlined.Info
+        NoticeTone.Success -> Icons.Outlined.CheckCircle
         NoticeTone.Warning -> Icons.Outlined.WarningAmber
         NoticeTone.Danger -> Icons.Outlined.ErrorOutline
     }
@@ -655,7 +672,10 @@ fun Notice(
             .clip(shape)
             .background(accent.copy(alpha = 0.09f))
             .border(1.dp, accent.copy(alpha = 0.3f), shape)
-            .padding(14.dp),
+            .semantics(mergeDescendants = true) {
+                if (tone == NoticeTone.Danger) liveRegion = LiveRegionMode.Polite
+            }
+            .padding(16.dp),
     ) {
         Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
@@ -694,8 +714,9 @@ fun EmptyState(
             Box(
                 Modifier
                     .size(64.dp)
-                    .clip(CircleShape)
-                    .background(c.brand.copy(alpha = 0.12f)),
+                    .clip(CardShape)
+                    .background(Brush.linearGradient(listOf(c.selection, c.inset)))
+                    .border(1.dp, c.selection, CardShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(icon, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(28.dp))
@@ -707,6 +728,7 @@ fun EmptyState(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { heading() },
             )
             Spacer(Modifier.height(8.dp))
             Text(
@@ -739,7 +761,7 @@ fun SkeletonBlock(
     val c = signumColors
     val base = c.track
     val highlight = if (c.isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.55f)
-    if (reduceMotion) {
+    if (reduceMotion || LocalStaticLoaders.current) {
         Box(
             modifier
                 .height(height)
@@ -812,7 +834,9 @@ fun StatusChip(text: String, color: Color, modifier: Modifier = Modifier) {
 @Composable
 fun ProgressBar(progress: Float, modifier: Modifier = Modifier, color: Color? = null) {
     val c = signumColors
-    val animated by animateFloatAsState(progress.coerceIn(0f, 1f), tween(300), label = "progress")
+    val animated by animateFloatAsState(
+        progress.coerceIn(0f, 1f), if (LocalReduceMotion.current) snap() else tween(220), label = "progress",
+    )
     val brush = color?.let { androidx.compose.ui.graphics.SolidColor(it) } ?: c.brandBrush
     val track = c.track
     Box(
@@ -963,7 +987,7 @@ fun SelectField(
             .heightIn(min = 52.dp)
             .clip(shape)
             .background(c.inset)
-            .border(1.dp, c.border, shape)
+            .border(1.dp, if (enabled) c.controlOutline else c.border, shape)
             .clickable(enabled = enabled, role = Role.DropdownList, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1153,7 +1177,7 @@ fun StatusLine(text: String, error: Boolean = false) {
             .clip(shape)
             .background(if (error) c.danger.copy(alpha = 0.1f) else c.inset)
             .border(1.dp, if (error) c.danger.copy(alpha = 0.35f) else c.border, shape)
-            .semantics {
+            .semantics(mergeDescendants = true) {
                 liveRegion = if (error) LiveRegionMode.Assertive else LiveRegionMode.Polite
             }
             .padding(horizontal = 12.dp, vertical = 10.dp),

@@ -76,9 +76,7 @@ object AppleUsb {
     fun resolve(context: Context, hint: UsbDevice): UsbDevice {
         val list = listAppleDevices(context)
         return list.find { it.deviceId == hint.deviceId }
-            ?: list.find { it.vendorId == hint.vendorId && it.productId == hint.productId }
-            ?: list.firstOrNull()
-            ?: hint
+            ?: throw UsbResetException("iPhone отключён")
     }
 
     fun claim(context: Context, device: UsbDevice, preview: Boolean = false): ClaimedAppleUsb {

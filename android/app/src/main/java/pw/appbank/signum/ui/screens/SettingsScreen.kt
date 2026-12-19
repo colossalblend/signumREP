@@ -256,6 +256,7 @@ fun SettingsScreen(
                 when {
                     full.regionBusy -> stringResource(R.string.set_proveryaem)
                     full.regionName.isNotBlank() -> stringResource(R.string.set_seychas, full.regionName)
+                    full.auth.authenticated -> "Страна пока не определена"
                     else -> stringResource(R.string.set_voydite_v_apple_id)
                 },
                 color = c.muted,
@@ -333,6 +334,12 @@ fun SettingsScreen(
                 icon = Icons.Outlined.FolderOpen,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (android.os.Build.VERSION.SDK_INT >= 29 && (folderLabel.isNotBlank() || !canExport)) {
+                pw.appbank.signum.ui.components.TextAction("Вернуть Downloads/Signum", onClick = {
+                    vm.engine.settings.setDownloadsTree(null)
+                    folderRevision++
+                })
+            }
         }
 
         Panel {

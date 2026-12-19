@@ -44,13 +44,7 @@ class SignumApp : Application() {
 
             override fun onActivityStopped(activity: android.app.Activity) {
                 visible--
-                if (visible > 0) return
-                // В отдельном потоке: отправка ходит в сеть, а зовут нас с
-                // главного, и Android за это убивает приложение.
-                Thread({ DiagLog.sendOnExit() }, "signum-diag-send").apply {
-                    isDaemon = true
-                    start()
-                }
+                if (visible == 0 && !activity.isChangingConfigurations) DiagLog.sendOnExit()
             }
 
             override fun onActivityCreated(activity: android.app.Activity, bundle: android.os.Bundle?) {}

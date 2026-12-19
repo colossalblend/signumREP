@@ -1,273 +1,371 @@
 package pw.appbank.signum.data.api
 
 import android.content.Context
-import android.util.Log
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+import pw.appbank.signum.data.models.API_BASES
 import pw.appbank.signum.data.models.APP_BUILD
 import pw.appbank.signum.data.models.APP_VERSION
-import pw.appbank.signum.data.models.API_BASES
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
-/**
- * Запись для поддержки.
- *
- * На ПК такая запись есть давно, и все находки последних дней — устаревший
- * движок на маке, двойной запрос на вход, истёкший вход — пришли именно из
- * присланных журналов. На Android её не было вовсе, и жалобы приходилось
- * разбирать вслепую.
- *
- * Пишем в файл, а не в память: человек включает запись, воспроизводит беду,
- * и приложение за это время вполне может быть выгружено системой.
- */
-object DiagLog {
-    private const val MAX_BYTES = 900_000L
-    private const val PREF = "diag_recording"
+/** Из произвольного текста в журнал можно перенести только заранее известное событие. */
+internal enum class DiagEvent {
+    SESSION_START, CRASH, ENGINE_START, CACHE_WRITE_FAILED, UPDATE_RETRY, UPDATE_DOWNLOADED,
+    OPEN_APP, OPEN_RESULT, DOWNLOAD_SELECTED, DEVICE_TRUST, DEVICE_APPS, ACCOUNT_SWITCH, SIGN_OUT,
+    STORE_AUTH, STORE_SEARCH, STORE_PURCHASE, STORE_PURCHASES, STORE_VERSIONS, STORE_METADATA, STORE_DOWNLOAD,
+    HTTP_OK, HTTP_REDIRECT, HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_RATE_LIMITED,
+    HTTP_CLIENT_ERROR, HTTP_SERVER_ERROR, HTTP_FAILED, HTTP_SLOW, HTTP_RETRY,
+    KEYRING_ITEM_MISSING, KEYRING_DECRYPT_FAILED, NOT_LOGGED_IN, PASSWORD_TOKEN_EXPIRED,
+    SAP_SIGNER_FAILED, ANISETTE_UNAVAILABLE, BAD_PASSWORD, NOT_PURCHASED, STOREFRONT_MISMATCH,
+    DEVICE_NOT_FOUND, DEVICE_TRUST_FAILED, APP_VERIFICATION_FAILED, NETWORK_TIMEOUT,
+    NETWORK_UNREACHABLE, SEARCH_FAILED, UNCLASSIFIED,
+    INSTALL_API_INTERNAL, INSTALL_DEVICE_FULL, INSTALL_INCOMPATIBLE, INSTALL_PACKAGE_INVALID,
+    PAIR_VALIDATED, PAIR_TLS_ALERT, USB_PERMISSION_FAILED, USB_HANDSHAKE;
 
-    private const val PREF_AUTO = "diag_auto"
-
-    @Volatile private var app: Context? = null
-    @Volatile private var active = false
-    @Volatile private var autoSession = false
-    private val lock = Any()
-    @Volatile private var crashHandlerInstalled = false
-
-    /** Разрешена ли самостоятельная запись. По умолчанию — да. */
-    fun autoEnabled(): Boolean = prefs()?.getBoolean(PREF_AUTO, true) ?: true
-
-    fun setAutoEnabled(on: Boolean) {
-        prefs()?.edit()?.putBoolean(PREF_AUTO, on)?.apply()
-        if (!on && autoSession) {
-            // Человек снял разрешение посреди сессии — дописывать и отправлять
-            // уже нечего.
-            synchronized(lock) {
-                active = false
-                autoSession = false
-                file()?.delete()
-            }
+    companion object {
+        fun http(code: Int): DiagEvent = when (code) {
+            in 200..299 -> HTTP_OK
+            in 300..399 -> HTTP_REDIRECT
+            401 -> HTTP_UNAUTHORIZED
+            403 -> HTTP_FORBIDDEN
+            404 -> HTTP_NOT_FOUND
+            429 -> HTTP_RATE_LIMITED
+            in 400..499 -> HTTP_CLIENT_ERROR
+            in 500..599 -> HTTP_SERVER_ERROR
+            else -> HTTP_FAILED
         }
+    }
+}
+
+internal object DiagFilter {
+    private val codes = DiagEvent.entries.map { it.name }.toSet()
+    private const val JOB = "(install|export|sign)"
+    private const val PHASE = "(run|auth|download|verify|export|device|sign|install|shared|done)"
+    private val phase = Regex("$JOB phase=$PHASE")
+    private val elapsed = Regex("[0-9]{1,12}")
+    private val failed = Regex("$JOB failed phase=$PHASE cause=" +
+        "(IllegalStateException|IllegalArgumentException|IOException|SocketTimeoutException|TimeoutException|UsbResetException|IpatoolException|OutOfMemoryError)")
+    private val install = Regex("stage=(Install|CreatingStagingDirectory|ExtractingPackage|InspectingPackage|" +
+        "PreflightingApplication|VerifyingApplication|CreatingContainer|InstallingEmbeddedProfile|InstallingApplication|" +
+        "PostflightingApplication|SandboxingApplication|GeneratingApplicationMap|Complete) " +
+        "error=(APIInternalError|NotEnoughSpace|InsufficientStorage|DeviceOSVersionTooLow|IncompatibleOSVersion|" +
+        "MissingDeviceCapabilities|IncorrectArchitecture|PackageExtractionFailed|PackageInspectionFailed|" +
+        "MissingBundleExecutable|InvalidInfoPlist|ApplicationVerificationFailed|InvalidSignature|DeviceLocked|" +
+        "InstallProhibited|InstallDenied|ApplicationAlreadyInstalled|BundleIDConflict|MismatchedApplicationIdentifierEntitlement)")
+
+    // Проверяем и при восстановлении: в старых версиях файл содержал URL и произвольный текст.
+    fun allowed(event: String): Boolean = event.length <= 128 && (event in codes || phase.matches(event) ||
+        failed.matches(event) || install.matches(event))
+
+    fun note(tag: String, message: String): String? {
+        if (tag == "queue") {
+            if (failed.matches(message)) return message
+            if (!elapsed.matches(message.substringAfter(" elapsedMs=", ""))) return null
+            return message.substringBefore(" elapsedMs=").takeIf(phase::matches)
+        }
+        if (tag == "install") return message.takeIf(install::matches)
+        return when (tag) {
+            "ipatool" -> when (message) {
+                "запуск: auth" -> DiagEvent.STORE_AUTH
+                "запуск: search" -> DiagEvent.STORE_SEARCH
+                "запуск: purchase" -> DiagEvent.STORE_PURCHASE
+                "запуск: list-purchases" -> DiagEvent.STORE_PURCHASES
+                "запуск: list-versions" -> DiagEvent.STORE_VERSIONS
+                "запуск: get-version-metadata" -> DiagEvent.STORE_METADATA
+                "запуск: download" -> DiagEvent.STORE_DOWNLOAD
+                else -> null
+            }
+            "engine" -> DiagEvent.ENGINE_START.takeIf { message.startsWith("App Store: ipatool-cpp ") }
+            "catalog" -> DiagEvent.CACHE_WRITE_FAILED.takeIf { message.startsWith("cache write failed:") }
+            "app" -> when {
+                message.startsWith("обновление скачано:") -> DiagEvent.UPDATE_DOWNLOADED
+                message.startsWith("обновление:") -> DiagEvent.UPDATE_RETRY
+                message == "смена Apple ID" -> DiagEvent.ACCOUNT_SWITCH
+                else -> null
+            }
+            "ui" -> when {
+                message.startsWith("открыл приложение — ") -> DiagEvent.OPEN_APP
+                message.startsWith("открыл результат App Store — ") -> DiagEvent.OPEN_RESULT
+                message.startsWith("нажал «Скачать отмеченные» — ") -> DiagEvent.DOWNLOAD_SELECTED
+                message == "нажал «Выйти из Apple ID»" -> DiagEvent.SIGN_OUT
+                message == "нажал «Доверять»" -> DiagEvent.DEVICE_TRUST
+                message == "запросил список приложений на iPhone" -> DiagEvent.DEVICE_APPS
+                else -> null
+            }
+            else -> null
+        }?.name
+    }
+
+    private val tagPadding = Regex(" {1,16}(?=:)")
+
+    fun logcat(line: String): DiagEvent? = when (line.replaceFirst(tagPadding, "")) {
+        "I/SignumPair: ValidatePair ok" -> DiagEvent.PAIR_VALIDATED
+        "E/SignumPair: tls alert cause" -> DiagEvent.PAIR_TLS_ALERT
+        "E/SignumUsb: requestPermission" -> DiagEvent.USB_PERMISSION_FAILED
+        "I/SignumMux: handshake mux-v1", "I/SignumMux: handshake mux-v2" -> DiagEvent.USB_HANDSHAKE
+        else -> null
+    }
+}
+
+/** Две независимые записи в одном файле. Все операции выполняются под DiagLog.lock. */
+internal class DiagJournal(private val file: File) {
+    private companion object {
+        const val MAX_BYTES = 192_000
+    }
+
+    private val auto = StringBuilder()
+    private val manual = StringBuilder()
+
+    init {
+        if (file.isFile) {
+            file.forEachLine { line ->
+                val target = when {
+                    line.startsWith("[auto] ") -> auto
+                    line.startsWith("[manual] ") -> manual
+                    else -> return@forEachLine
+                }
+                if (target.length < MAX_BYTES && DiagFilter.allowed(line.substringAfter("] "))) target.appendLine(line)
+            }
+            // Все допустимые строки — ASCII. Переписываем только старый или оборванный файл.
+            if (file.length() != (auto.toString() + manual).toByteArray().size.toLong()) replace(auto.toString(), manual.toString())
+        }
+    }
+
+    fun append(automatic: Boolean, event: String) {
+        val target = if (automatic) auto else manual
+        if (target.length >= MAX_BYTES || !DiagFilter.allowed(event)) return
+        val line = if (automatic) "[auto] $event\n" else "[manual] $event\n"
+        file.appendText(line)
+        target.append(line)
+    }
+
+    fun snapshot(automatic: Boolean): String = (if (automatic) auto else manual).toString()
+
+    // HTTP 200 бывает и при ignored=true. Подтверждение относится только к отправленному префиксу.
+    fun confirm(automatic: Boolean, sent: String, response: String): Boolean {
+        val reply = runCatching { Json.parseToJsonElement(response).jsonObject }.getOrNull() ?: return false
+        if (reply["ok"] != JsonPrimitive(true) || reply["delivered"] != JsonPrimitive(true) ||
+            reply["ignored"] == JsonPrimitive(true)) return false
+        val target = if (automatic) auto else manual
+        if (sent.isEmpty() || !target.startsWith(sent)) return false
+        val remaining = target.substring(sent.length)
+        if (automatic) replace(remaining, manual.toString()) else replace(auto.toString(), remaining)
+        target.delete(0, sent.length)
+        return true
+    }
+
+    fun clear(autoOnly: Boolean) {
+        if (auto.isEmpty() && (autoOnly || manual.isEmpty())) return
+        replace("", if (autoOnly) manual.toString() else "")
+        auto.clear()
+        if (!autoOnly) manual.clear()
+    }
+
+    private fun replace(first: String, second: String) {
+        val temp = File(file.parentFile, "${file.name}.tmp")
+        temp.writeText(first + second)
+        Files.move(temp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+    }
+}
+
+object DiagLog {
+    private const val PREF = "diag_recording"
+    private const val PREF_AUTO = "diag_auto"
+    private val lock = Any()
+    private var app: Context? = null
+    private var journal: DiagJournal? = null
+    @Volatile private var manual = false
+    @Volatile private var automatic: Upload? = null
+    private var recording = Upload(false)
+    private val worker by lazy {
+        Executors.newSingleThreadExecutor { Thread(it, "signum-diag-send").apply { isDaemon = true } }
+    }
+
+    // Смена экземпляра отзывает и уже запущенный запрос, и задания, ожидающие отправки.
+    private class Upload(val auto: Boolean) {
+        var call: Call? = null
+        fun current(): Boolean = this === (if (auto) automatic else recording)
     }
 
     fun init(context: Context) {
-        app = context.applicationContext
-        val manual = prefs()?.getBoolean(PREF, false) ?: false
-        // Самостоятельная запись: идёт всё время работы и уходит при закрытии.
-        val auto = !manual && autoEnabled()
-        autoSession = auto
-        active = manual || auto
-        installCrashHandler()
-        if (auto) {
-            // Если процесс умер, onActivityStopped не успел отправить старую
-            // сессию. Отправляем её при следующем запуске вместе с logcat, а
-            // затем начинаем чистую текущую сессию.
-            val previous = read()
-            if (previous.isNotBlank()) {
-                Thread({
-                    runCatching { sendSnapshot(previous, "auto-recovery", captureLogcat()) }
-                }, "signum-diag-recovery").apply { isDaemon = true; start() }
+        synchronized(lock) {
+            if (app != null) return
+            app = context.applicationContext
+            manual = prefs()?.getBoolean(PREF, false) == true
+            journal = runCatching { DiagJournal(File(context.filesDir, "support-session.log")) }.getOrNull()
+            if (!autoEnabled()) runCatching { journal?.clear(autoOnly = true) }
+            if (!manual && autoEnabled()) {
+                automatic = Upload(true)
+                val previous = journal?.snapshot(true).orEmpty()
+                if (previous.isNotEmpty()) schedule(previous)
             }
-            synchronized(lock) { file()?.delete() }
-        }
-        if (active) {
-            note(
-                "session",
-                "start version=$APP_VERSION build=$APP_BUILD os=android " +
-                    "запись=" + (if (manual) "вручную" else "автоматически"),
-            )
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try { event(DiagEvent.CRASH) } finally { previous?.uncaughtException(thread, throwable) }
+            }
+            event(DiagEvent.SESSION_START)
         }
     }
 
-    /**
-     * Отправить накопленное при закрытии приложения.
-     *
-     * Молча: человек уже уходит, и окно с ошибкой ему показывать негде.
-     */
-    fun sendOnExit() {
-        if (!active || !autoSession) return
-        if (!autoEnabled()) {
-            synchronized(lock) { file()?.delete() }
-            return
-        }
-        val delivered = runCatching { send() }.getOrDefault(false)
-        if (delivered) synchronized(lock) { file()?.delete() }
-    }
+    private fun prefs() = app?.getSharedPreferences("signum", Context.MODE_PRIVATE)
+    fun autoEnabled(): Boolean = prefs()?.getBoolean(PREF_AUTO, true) ?: false
 
-    fun isActive(): Boolean = active
+    // У экрана настроек отдельный переключатель ручной записи.
+    fun isActive(): Boolean = manual
+    internal fun isRecording(): Boolean = manual || automatic != null
 
-    fun start() {
+    fun setAutoEnabled(on: Boolean) {
         synchronized(lock) {
-            file()?.delete()
-            active = true
-            prefs()?.edit()?.putBoolean(PREF, true)?.apply()
+            prefs()?.edit()?.putBoolean(PREF_AUTO, on)?.apply()
+            if (!on) {
+                automatic?.call?.cancel()
+                automatic = null
+                runCatching { journal?.clear(autoOnly = true) }
+            } else if (!manual && automatic == null) {
+                automatic = Upload(true)
+                event(DiagEvent.SESSION_START)
+            }
         }
-        note("session", "start version=$APP_VERSION build=$APP_BUILD os=android")
-        note("session", "recording on")
     }
 
-    fun stop() {
+    fun start() = synchronized(lock) {
+        automatic?.call?.cancel()
+        automatic = null
+        manual = true
+        prefs()?.edit()?.putBoolean(PREF, true)?.apply()
+        event(DiagEvent.SESSION_START)
+    }
+
+    fun stop() = synchronized(lock) {
+        manual = false
+        prefs()?.edit()?.putBoolean(PREF, false)?.apply()
+        if (autoEnabled()) automatic = Upload(true)
+    }
+
+    fun clear() {
         synchronized(lock) {
-            active = false
-            prefs()?.edit()?.putBoolean(PREF, false)?.apply()
+            automatic?.call?.cancel()
+            recording.call?.cancel()
+            if (automatic != null) automatic = Upload(true)
+            recording = Upload(false)
+            runCatching { journal?.clear(autoOnly = false) }
         }
     }
 
     fun note(tag: String, message: String) {
-        if (!active) return
-        append("${System.currentTimeMillis() / 1000} [$tag] ${redact(message)}")
+        if (!isRecording()) return
+        DiagFilter.note(tag, message)?.let(::append)
     }
 
-    /** Строка о запросе — в том же виде, что и на ПК. */
-    fun http(method: String, url: String, code: Int, bodyLen: Long, preview: String?) {
-        if (!active) return
-        val tail = preview?.takeIf { it.isNotBlank() }?.let { " " + redact(it).take(160) }.orEmpty()
-        append("${System.currentTimeMillis() / 1000} [http] << $method $url -> $code body(${bodyLen}b)$tail")
-    }
+    internal fun event(event: DiagEvent) = append(event.name)
 
-    fun httpFail(method: String, url: String, error: String) {
-        if (!active) return
-        append("${System.currentTimeMillis() / 1000} [http] $method $url FAIL ${redact(error)}")
-    }
-
-    fun read(): String = runCatching { file()?.takeIf { it.isFile }?.readText() }.getOrNull().orEmpty()
-
-    fun clear() {
-        synchronized(lock) { file()?.delete() }
-    }
-
-    /** Отправить запись. Бросает с понятным текстом, если отправить нечего. */
-    fun send(): Boolean {
-        val log = read()
-        if (log.isBlank()) error("Запись пуста. Включите запись, повторите проблему и отправьте снова.")
-        return sendSnapshot(log, if (autoSession) "auto-session" else "recording", captureLogcat())
-    }
-
-    /** Последние строки Android logcat, отфильтрованные и очищенные от личных данных. */
-    fun captureLogcat(): String {
-        val process = runCatching {
-            Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "threadtime", "-t", "2500"))
-        }.getOrNull() ?: return "logcat: unavailable"
-        return try {
-            if (!process.waitFor(4, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                return "logcat: timeout"
-            }
-            val raw = process.inputStream.bufferedReader().use { it.readText() }
-            val lines = raw.lineSequence()
-                .filter { line ->
-                    val lower = line.lowercase()
-                    "signum" in lower || "com.appbank.signum" in lower ||
-                        "androidruntime" in lower || "anr in" in lower ||
-                        "fatal exception" in lower || "fatal signal" in lower
-                }
-                .toList()
-            lines.takeLast(1200)
-                .joinToString("\n") { redact(it) }
-                .ifBlank { "logcat: no matching Signum lines" }
-        } catch (e: Exception) {
-            "logcat: ${redact(e.message ?: e.javaClass.simpleName)}"
-        } finally {
-            process.destroy()
+    private fun append(event: String) {
+        synchronized(lock) {
+            if (!isRecording()) return
+            runCatching { journal?.append(!manual, event) }
         }
     }
 
-    private fun sendSnapshot(log: String, source: String, logcat: String): Boolean {
+    fun sendOnExit() = synchronized(lock) { schedule() }
+
+    private fun schedule(previous: String? = null) {
+        val upload = automatic ?: return
+        worker.execute { runCatching { send(upload, previous) } }
+    }
+
+    /** Только явная отправка с экрана настроек, в том числе после остановки записи. */
+    fun send(): Boolean {
+        check(send(synchronized(lock) { recording }, null)) { "Отправка отменена." }
+        return true
+    }
+
+    private fun send(upload: Upload, previous: String?): Boolean {
+        val log = synchronized(lock) {
+            if (!upload.current()) return false
+            previous ?: journal?.snapshot(upload.auto).orEmpty()
+        }
+        if (log.isEmpty()) {
+            if (upload.auto) return false
+            error("Запись пуста. Включите запись, повторите проблему и отправьте снова.")
+        }
+        // Logcat нового процесса не относится к восстановленному сеансу.
+        val extra = if (previous == null && (upload.auto || manual)) captureLogcat() else ""
         val body = JSONObject()
             .put("kind", "support")
-            // Отличаем самостоятельную запись от включённой руками: в сводке
-            // на сервере они считаются отдельно.
-            .put("source", source)
+            .put("source", if (upload.auto) "auto-session" else "recording")
             .put("platform", "android")
             .put("version", APP_VERSION)
             .put("build", APP_BUILD)
-            .put("log", log + "\n\n--- Android logcat ---\n" + logcat.take(300_000))
+            .put("log", log + extra)
             .toString()
-        // Основной сервер, затем запасной. Отправляем только на свои адреса,
-        // чтобы подменённая настройка не увела журнал на чужой сервер.
-        var lastError: Throwable? = null
+        val client = Http.api.newBuilder().followRedirects(false).followSslRedirects(false).build()
         for (base in API_BASES) {
             val url = "${base.trimEnd('/')}/logs.php".toHttpUrlOrNull() ?: continue
-            if (!Hx.isApiHost(url.host)) continue
+            if (!url.isHttps || !Hx.isApiHost(url.host) || url.query != null) continue
             val req = Request.Builder()
                 .url(url)
                 .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .header("Accept", "application/json")
                 .build()
-            try {
-                Http.api.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) return true
-                    lastError = IllegalStateException("Сервер не принял отчёт (${resp.code}).")
-                    if (resp.code < 500) throw lastError!!
+            val call = synchronized(lock) {
+                if (!upload.current()) return false
+                client.newCall(req).also { upload.call = it }
+            }
+            val reply = try {
+                call.execute().use { resp ->
+                    if (resp.isSuccessful) resp.peekBody(4096).string()
+                    else if (resp.code >= 500) null
+                    else error("Сервер не принял отчёт (${resp.code}).")
                 }
-            } catch (e: java.io.IOException) {
-                lastError = e
+            } catch (_: IOException) {
+                null
+            } finally {
+                synchronized(lock) { upload.call = null }
+            } ?: continue
+            synchronized(lock) {
+                if (!upload.current()) return false
+                if (journal?.confirm(upload.auto, log, reply) == true) return true
             }
         }
-        throw lastError ?: IllegalStateException("Не удалось отправить отчёт.")
+        error("Не удалось отправить отчёт.")
     }
 
-    private fun installCrashHandler() {
-        if (crashHandlerInstalled) return
-        synchronized(lock) {
-            if (crashHandlerInstalled) return
-            val previous = Thread.getDefaultUncaughtExceptionHandler()
-            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-                note("crash", "uncaught thread=${thread.name}: ${Log.getStackTraceString(throwable)}")
-                previous?.uncaughtException(thread, throwable)
-            }
-            crashHandlerInstalled = true
-        }
-    }
-
-    private fun prefs() = app?.getSharedPreferences("signum", Context.MODE_PRIVATE)
-
-    private fun file(): File? = app?.let { File(it.filesDir, "support-session.log") }
-
-    private fun append(line: String) {
-        val f = file() ?: return
-        synchronized(lock) {
-            runCatching {
-                // Предел, чтобы длинная запись не съела память телефона и не
-                // уткнулась в ограничение сервера на размер отчёта.
-                if (f.length() > MAX_BYTES) {
-                    val kept = f.readText().takeLast((MAX_BYTES / 2).toInt())
-                    f.writeText("…начало записи отброшено…\n$kept")
-                }
-                f.appendText(line + "\n")
+    private fun captureLogcat(): String {
+        val process = runCatching {
+            ProcessBuilder("logcat", "--pid=${android.os.Process.myPid()}", "-d", "-v", "tag", "-t", "96",
+                "SignumPair:I", "SignumUsb:E", "SignumMux:I", "*:S").start()
+        }.getOrNull() ?: return ""
+        // Читаем сразу: ожидание завершения перед чтением блокируется при заполнении pipe.
+        val read = FutureTask<String> {
+            process.inputStream.bufferedReader().useLines { lines ->
+                lines.take(96).mapNotNull(DiagFilter::logcat).distinct().joinToString("") { "[logcat] $it\n" }
             }
         }
-    }
-
-    /**
-     * Убрать из строки то, что не должно уезжать в чат поддержки.
-     *
-     * Набор тот же, что у автоотчётов и у сервера: почта, токены, куки,
-     * шестизначные коды, имя пользователя в путях.
-     */
-    private fun redact(input: String): String {
-        var text = input
-        text = text.replace(Regex("(?i)[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}"), "[email]")
-        text = text.replace(
-            Regex("(?i)(bearer\\s+|token[=:]\\s*|passwordtoken[=:]\\s*|cookie[=:]\\s*|password[=:]\\s*)[^\\s,&]+"),
-            "$1[hidden]",
-        )
-        text = text.replace(Regex("\\b\\d{6}\\b"), "[code]")
-        // Имя владельца учётной записи приходит в ответе ipatool и в истории
-        // покупок. Пока отчёты присылали вручную — полбеды; с автоотправкой
-        // так нельзя, да и обещать «без личных данных» с именем внутри нельзя.
-        text = text.replace(
-            Regex("(?i)\"(name|firstName|lastName|fullName|dsid|phoneNumber)\"\\s*:\\s*\"[^\"]*\""),
-            "\"$1\":\"[hidden]\"",
-        )
-        text = text.replace(Regex("(/(?:Users|home|data/user/0)/)[^/\\s]+"), "$1[user]")
-        text = text.replace(Regex("\\b[0-9a-fA-F]{40}\\b"), "[id]")
-        text = text.replace(
-            Regex("(?i)([?&](?:devkey|token|password|cookie|authorization|proxy_password)=)[^&\\s]+"),
-            "$1[hidden]",
-        )
-        return text
+        return try {
+            Thread(read, "signum-diag-reader").apply { isDaemon = true; start() }
+            read.get(1, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            ""
+        } catch (_: Exception) {
+            ""
+        } finally {
+            process.destroyForcibly()
+            read.cancel(true)
+        }
     }
 }

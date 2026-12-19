@@ -62,6 +62,13 @@ class LockdownClient(
         return request(fields)
     }
 
+    fun freeStorage(): Long? {
+        val disk = getValue("com.apple.disk_usage").dict("Value") ?: return null
+        val free = (disk.str("TotalDataAvailable") ?: disk.str("AmountDataAvailable"))?.toLongOrNull() ?: return null
+        val capacity = disk.str("TotalDiskCapacity")?.toLongOrNull() ?: Long.MAX_VALUE
+        return free.takeIf { capacity > 0 && it in 0L..capacity }
+    }
+
     fun readInfo(): DeviceInfo {
         val name = stringValue("DeviceName")
         val udid = stringValue("UniqueDeviceID") ?: error("Не удалось определить iPhone")
@@ -78,7 +85,7 @@ class LockdownClient(
             productType = product,
             productVersion = version,
             deviceName = name,
-            battery = battery,
+            battery = battery?.takeIf { it in 0..100 },
             connection = "usb",
             paired = pairingFile(udid).exists(),
         )
@@ -88,11 +95,13 @@ class LockdownClient(
         deviceNameHint: String = "Android",
         force: Boolean = false,
         onStatus: (String) -> Unit = {},
+        expectedUdid: String? = null,
     ): DeviceInfo {
         val info = readInfo()
+        requireTargetDevice(expectedUdid, info.udid)
         val existing = pairingFile(info.udid)
         if (existing.exists() && !force) {
-            android.util.Log.i("SignumPair", "using saved pairing ${info.udid} (no ValidatePair)")
+            android.util.Log.i("SignumPair", "using saved pairing")
             return info.copy(paired = true)
         }
         if (force && existing.exists()) {
@@ -114,7 +123,7 @@ class LockdownClient(
         val devicePub = readDevicePublicKey()
         val deviceCert = signedCert(rootKeys, rootCert, devicePub, "Device", ca = false)
         val wifi = runCatching { stringValue("WiFiAddress") }.getOrNull()
-        android.util.Log.i("SignumPair", "pair start udid=${info.udid} wifi=$wifi pem=true")
+        android.util.Log.i("SignumPair", "pair start")
         val pairRecord = mutableMapOf<String, Any?>(
             "DeviceCertificate" to pemCert(deviceCert),
             "HostCertificate" to pemCert(hostCert),
@@ -123,7 +132,6 @@ class LockdownClient(
             "SystemBUID" to buid,
         )
         if (!wifi.isNullOrBlank()) pairRecord["WiFiMACAddress"] = wifi
-        pairRecord["HostPrivateKey"] = pemKey(hostKeys.private)
         repeat(15) { attempt ->
             onStatus("Разблокируйте iPhone и нажмите «Доверять этому компьютеру»… (${attempt + 1}/15)")
             val resp = request(
@@ -189,7 +197,7 @@ class LockdownClient(
             }
             android.util.Log.w("SignumPair", "StartSession failed, re-pair: $msg")
             reconnect(mux)
-            pair(force = true)
+            pair(force = true, expectedUdid = udid)
             reconnect(mux)
             doStartSession(udid)
         }
@@ -208,7 +216,7 @@ class LockdownClient(
         val rec = Plist.parse(pairingFile(udid).readBytes())
         val hostId = rec.str("HostID") ?: error("Не удалось прочитать данные доверия")
         val buid = rec.str("SystemBUID") ?: error("Не удалось прочитать данные доверия")
-        pw.appbank.signum.data.api.DebugDump.pair("StartSession host=$hostId buid=$buid")
+        pw.appbank.signum.data.api.DebugDump.pair("StartSession")
         val resp = request(
             mapOf(
                 "Request" to "StartSession",
@@ -220,9 +228,10 @@ class LockdownClient(
         val enableSsl = resp.objectForKey("EnableSessionSSL")
         sessionId = resp.str("SessionID")
         pw.appbank.signum.data.api.DebugDump.pair(
-            "StartSession err=$err ssl=$enableSsl sid=$sessionId keys=${resp.allKeys()?.contentToString()}",
+            "StartSession err=$err ssl=$enableSsl",
         )
-        if (err != null) error("Не удалось начать сессию с iPhone")
+        if (err == "InvalidHostID" || err == "InvalidPairRecord") error("Сессия lockdown: $err")
+        if (err != null || sessionId.isNullOrBlank()) error("Не удалось начать сессию с iPhone. Разблокируйте устройство и проверьте доверие.")
         if (enableSsl?.toString() == "true" || (enableSsl as? com.dd.plist.NSNumber)?.boolValue() == true) {
             ssl = true
             tls = TlsPipe.start(stream, pairingFile(udid))
@@ -232,37 +241,6 @@ class LockdownClient(
             )
             probe.exceptionOrNull()?.let { throw it }
         }
-    }
-
-    fun listApps(): List<InstalledApp> {
-        val svc = startService("com.apple.mobile.installation_proxy")
-        val conn = serviceRequest(
-            svc,
-            mapOf(
-                    "Command" to "Browse",
-                    "ClientOptions" to mapOf(
-                    "ApplicationType" to "Any",
-                    "ReturnAttributes" to listOf("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleName", "CFBundleShortVersionString", "CFBundleVersion", "IsPlaceholder", "iTunesMetadata", "iTunesStoreItemIdentifier"),
-                ),
-            ),
-        )
-        val apps = mutableListOf<InstalledApp>()
-        val list = conn.objectForKey("CurrentList") as? com.dd.plist.NSArray
-        if (list != null) {
-            for (i in 0 until list.count()) {
-                val d = list.objectAtIndex(i) as? NSDictionary ?: continue
-                val bid = d.str("CFBundleIdentifier") ?: continue
-                apps += InstalledApp(
-                    bundleId = bid,
-                    name = d.str("CFBundleDisplayName") ?: d.str("CFBundleName"),
-                    version = d.str("CFBundleShortVersionString"),
-                    appStoreId = d.str("iTunesStoreItemIdentifier") ?: d.dict("iTunesMetadata")?.str("itemId")
-                        ?: d.data("iTunesMetadata")?.let(::itemIdFromMetadata),
-                    isPlaceholder = placeholderFlag(d.objectForKey("IsPlaceholder")),
-                )
-            }
-        }
-        return apps
     }
 
     internal fun wallpaper(mux: UsbMux, udid: String): ByteArray? {
@@ -294,12 +272,18 @@ class LockdownClient(
         }
     }
 
-    fun startService(name: String): Int {
+    internal fun openService(name: String, mux: UsbMux, udid: String): BytePipe {
         val resp = request(mapOf("Request" to "StartService", "Service" to name))
         val err = resp.str("Error")
+        if (err == "PasswordProtected" || err == "DeviceLocked") error("Разблокируйте iPhone и повторите установку.")
         if (err != null) error("Не удалось подключиться к iPhone")
-        return resp.objectForKey("Port")?.toString()?.toIntOrNull()
+        val port = resp.str("Port")?.toIntOrNull()?.takeIf { it in 1..65535 }
             ?: error("Не удалось подключиться к iPhone")
+        val service = mux.connect(port)
+        val secure = resp.objectForKey("EnableServiceSSL")
+        return if ((secure as? NSNumber)?.boolValue() == true || secure?.toString() == "true") {
+            TlsPipe.start(service, pairingFile(udid))
+        } else RawPipe(service)
     }
 
     private fun validatePair(udid: String) {
@@ -345,12 +329,10 @@ class LockdownClient(
         return (tls ?: RawPipe(stream)).readExact(count, timeoutMs)
     }
 
-    private fun serviceRequest(port: Int, fields: Map<String, Any?>): NSDictionary {
-                                                                                     
-        return request(fields)
+    fun pairingFile(udid: String): java.io.File {
+        require(udid.matches(Regex("[A-Fa-f0-9-]{16,64}"))) { "Некорректный идентификатор iPhone." }
+        return java.io.File(store.pairingDir(), "$udid.plist")
     }
-
-    fun pairingFile(udid: String) = java.io.File(store.pairingDir(), "$udid.plist")
 
     private fun loadOrCreateBuid(): String {
         val file = java.io.File(store.filesDir(), "system_buid.txt")
@@ -459,6 +441,15 @@ class LockdownClient(
     }
 }
 
+internal fun matchesUdid(a: String, b: String): Boolean =
+    a.isNotBlank() && a.replace("-", "").equals(b.replace("-", ""), ignoreCase = true)
+
+internal fun requireTargetDevice(expected: String?, actual: String) {
+    check(expected.isNullOrBlank() || matchesUdid(expected, actual)) {
+        "Подключён другой iPhone. Подключите выбранное устройство и повторите задачу."
+    }
+}
+
 class DeviceService(
     private val context: android.content.Context,
     private val store: SettingsStore,
@@ -480,7 +471,7 @@ class DeviceService(
     private val usbLock = java.util.concurrent.locks.ReentrantLock()
 
     /** Последняя известная версия iOS по серийному номеру — пока USB занят установкой. */
-    private val knownIos = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val knownInfo = java.util.concurrent.ConcurrentHashMap<String, DeviceInfo>()
 
     suspend fun preview(udid: String): ByteArray? {
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
@@ -488,7 +479,7 @@ class DeviceService(
         return try {
             if (!java.io.File(store.pairingDir(), "$udid.plist").isFile) return null
             val device = AppleUsb.listAppleDevices(context).firstOrNull {
-                AppleUsb.hasPermission(context, it) && it.serialNumber == udid
+                AppleUsb.hasPermission(context, it) && matchesUdid(udid, it.serialNumber.orEmpty())
             } ?: return null
             val deadline = android.os.SystemClock.elapsedRealtime() + 4_000
             fun checkActive() {
@@ -510,17 +501,15 @@ class DeviceService(
         }
     }
 
-    private val permissionWaiters = java.util.concurrent.CopyOnWriteArrayList<(Boolean) -> Unit>()
+    private val permissionWaiters = java.util.concurrent.ConcurrentHashMap<Int, java.util.concurrent.CountDownLatch>()
 
     fun notifyUsbChanged() {
         onUsbChange?.invoke()
     }
 
     fun onUsbIntent(action: String, device: android.hardware.usb.UsbDevice?, granted: Boolean) {
-        if (action == USB_PERMISSION) {
-            val waiters = permissionWaiters.toList()
-            permissionWaiters.clear()
-            waiters.forEach { it(granted) }
+        if (device != null && (action == USB_PERMISSION || action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED)) {
+            permissionWaiters.remove(device.deviceId)?.countDown()
         }
         if (sessionBusy) return
         if (action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED &&
@@ -553,7 +542,11 @@ class DeviceService(
                 "iPhone не найден. Отключите другие USB-устройства и подключите iPhone напрямую."
             }
         }
-        val first = apple.first()
+        val selected = store.load().selectedDeviceUdid
+        val first = apple.firstOrNull { dev ->
+            selected == "usb-${dev.deviceId}" || (!selected.isNullOrBlank() &&
+                runCatching { matchesUdid(selected, dev.serialNumber.orEmpty()) }.getOrDefault(false))
+        } ?: apple.singleOrNull() ?: return "Сначала выберите iPhone в списке устройств."
         if (AppleUsb.hasPermission(context, first)) {
             return "USB уже разрешён: ${first.productName ?: "iPhone"}"
         }
@@ -568,40 +561,26 @@ class DeviceService(
     fun withDevice(
         onStatus: (String) -> Unit = {},
         forcePair: Boolean = false,
+        expectedUdid: String? = store.load().selectedDeviceUdid,
+        waitForReconnect: Boolean = false,
         block: (LockdownClient, UsbMux) -> Unit,
     ): DeviceInfo {
         usbLock.lock()
         try {
-            var devices = AppleUsb.listAppleDevices(context)
-            if (devices.isEmpty()) {
-                onStatus("Ждём iPhone по USB…")
-                Thread.sleep(500)
-                devices = AppleUsb.listAppleDevices(context)
-            }
-            if (devices.isEmpty()) {
-                error("iPhone не найден. Подключите устройство разблокированным кабелем USB.")
-            }
-            val selectedUdid = store.load().selectedDeviceUdid
-            var device = selectedUdid?.let { wanted ->
-                devices.firstOrNull { dev -> runCatching { dev.serialNumber == wanted }.getOrDefault(false) }
-            } ?: devices.first()
-            if (!AppleUsb.hasPermission(context, device)) {
-                onStatus("Разрешите доступ к USB на Android…")
-                if (!waitForPermission(device)) {
-                    error("Разрешите доступ к USB на Android и повторите. Не сворачивайте окно Signum.")
-                }
-                Thread.sleep(350)
-                device = AppleUsb.resolve(context, device)
-            }
+            var target = expectedUdid?.takeIf { it.isNotBlank() }
             sessionBusy = true
             var last: Exception? = null
             try {
                 repeat(4) { attempt ->
                     onStatus(if (attempt == 0) "Подключаем iPhone…" else "Связь сбросилась, подключаемся снова… (${attempt + 1}/4)")
-                    val live = AppleUsb.resolve(context, device)
-                    val claim = AppleUsb.claim(context, live)
-                    claimed = claim
                     try {
+                        val live = awaitDevice(target, waitForReconnect, onStatus)
+                        if (target?.startsWith("usb-") == true || target == null) {
+                            target = runCatching { live.serialNumber }.getOrNull()?.takeIf { it.isNotBlank() }
+                                ?: error("Не удалось определить серийный номер iPhone. Разрешите доступ к USB.")
+                        }
+                        val claim = AppleUsb.claim(context, live)
+                        claimed = claim
                         val mux = UsbMux(UsbLink(claim))
                         onStatus("Связь с iPhone…")
                         Thread.sleep(300L + attempt * 200L)
@@ -610,9 +589,10 @@ class DeviceService(
                         Thread.sleep(80)
                         val lock = LockdownClient(store, stream)
                         lock.queryType()
-                        val info = lock.pair(force = forcePair, onStatus = onStatus)
+                        val info = lock.pair(force = forcePair, onStatus = onStatus, expectedUdid = target)
+                        target = info.udid
                         val selected = store.load().selectedDeviceUdid
-                        if (selected.isNullOrBlank()) {
+                        if (selected.isNullOrBlank() || selected == "usb-${live.deviceId}") {
                             store.save(store.load().copy(selectedDeviceUdid = info.udid))
                         }
                         block(lock, mux)
@@ -620,7 +600,7 @@ class DeviceService(
                     } catch (e: Exception) {
                         last = e
                         android.util.Log.w("SignumUsb", "session try=${attempt + 1}", e)
-                        AppleUsb.release(claim)
+                        claimed?.let { AppleUsb.release(it) }
                         claimed = null
                         if (!isUsbReset(e) || attempt == 3) throw e
                         Thread.sleep(500L * (attempt + 1))
@@ -648,6 +628,7 @@ class DeviceService(
         port: Int = 27015,
         onStatus: (String) -> Unit = {},
         forcePair: Boolean = false,
+        expectedUdid: String? = store.load().selectedDeviceUdid,
         block: (LockdownClient, UsbMux) -> Unit,
     ): DeviceInfo {
         usbLock.lock()
@@ -673,7 +654,7 @@ class DeviceService(
                         Thread.sleep(80)
                         val lock = LockdownClient(store, stream)
                         lock.queryType()
-                        val info = lock.pair(force = forcePair, onStatus = onStatus)
+                        val info = lock.pair(force = forcePair, onStatus = onStatus, expectedUdid = expectedUdid)
                         val selected = store.load().selectedDeviceUdid
                         if (selected.isNullOrBlank()) {
                             store.save(store.load().copy(selectedDeviceUdid = info.udid))
@@ -683,7 +664,7 @@ class DeviceService(
                     } catch (e: Exception) {
                         last = e
                         android.util.Log.w("SignumWifi", "session try=${attempt + 1}", e)
-                        if (attempt == 1) throw e
+                        if (attempt == 1 || (!isUsbReset(e) && e !is java.io.IOException)) throw e
                         Thread.sleep(800)
                     } finally {
                         runCatching { link.close() }
@@ -699,43 +680,64 @@ class DeviceService(
     }
 
     private fun isUsbReset(e: Exception): Boolean {
-        if (e is UsbResetException) return true
+        if (e is UsbResetException || e is java.util.concurrent.TimeoutException) return true
         val msg = e.message.orEmpty()
         return msg.contains("сброс", true) || msg.contains("reset", true) ||
             msg.contains("DETACH", true) || msg.contains("timeout", true)
     }
 
-    private fun waitForPermission(device: android.hardware.usb.UsbDevice): Boolean {
+    private fun awaitDevice(target: String?, wait: Boolean, onStatus: (String) -> Unit): android.hardware.usb.UsbDevice {
+        val deadline = android.os.SystemClock.elapsedRealtime() + if (wait) 120_000L else 500L
+        while (true) {
+            val devices = AppleUsb.listAppleDevices(context)
+            val device = when {
+                target == null -> devices.singleOrNull()
+                target.startsWith("usb-") -> devices.firstOrNull { "usb-${it.deviceId}" == target }
+                else -> devices.firstOrNull { dev ->
+                    runCatching { matchesUdid(target, dev.serialNumber.orEmpty()) }.getOrDefault(false)
+                } ?: devices.singleOrNull()?.takeUnless { AppleUsb.hasPermission(context, it) }
+            }
+            if (device != null) {
+                if (!AppleUsb.hasPermission(context, device)) {
+                    onStatus("Разрешите доступ к USB на Android…")
+                    if (!waitForPermission(device, onStatus)) error("Разрешите доступ к USB на Android и повторите.")
+                }
+                if (target == null || target.startsWith("usb-") || matchesUdid(target, device.serialNumber.orEmpty())) return device
+            }
+            if (target == null && devices.size > 1) error("Выберите нужный iPhone на вкладке «iPhone».")
+            if (android.os.SystemClock.elapsedRealtime() >= deadline) {
+                error("Подключите выбранный iPhone по USB, разблокируйте его и повторите задачу.")
+            }
+            onStatus("Ждём подключения выбранного iPhone по USB…")
+            Thread.sleep(500)
+        }
+    }
+
+    private fun waitForPermission(device: android.hardware.usb.UsbDevice, onStatus: (String) -> Unit): Boolean {
         if (AppleUsb.hasPermission(context, device)) return true
         val latch = java.util.concurrent.CountDownLatch(1)
-        val granted = java.util.concurrent.atomic.AtomicBoolean(false)
-        val cb: (Boolean) -> Unit = { ok ->
-            granted.set(ok)
-            latch.countDown()
-        }
-        permissionWaiters.add(cb)
+        permissionWaiters[device.deviceId] = latch
         return try {
             AppleUsb.requestPermission(hostActivity ?: context, device)
-            val arrived = latch.await(90, java.util.concurrent.TimeUnit.SECONDS)
-            val now = AppleUsb.listAppleDevices(context).any { AppleUsb.hasPermission(context, it) }
-            (arrived && granted.get()) || now
-        } catch (e: Exception) {
-            android.util.Log.e("SignumUsb", "requestPermission", e)
-            false
+            for (tick in 1..90) {
+                if (latch.await(1, java.util.concurrent.TimeUnit.SECONDS) || AppleUsb.hasPermission(context, device)) break
+                onStatus("Разрешите доступ к USB на Android…")
+            }
+            AppleUsb.hasPermission(context, device)
         } finally {
-            permissionWaiters.remove(cb)
+            permissionWaiters.remove(device.deviceId, latch)
         }
     }
 
     fun listDevices(): List<pw.appbank.signum.data.models.DeviceInfo> {
         return AppleUsb.listAppleDevices(context).map { dev ->
             val serial = runCatching { dev.serialNumber }.getOrNull()?.takeIf { it.isNotBlank() }
-            val udid = serial ?: "usb-${dev.deviceId}"
-            val pairingExists = serial != null && java.io.File(store.pairingDir(), "$serial.plist").exists()
-            pw.appbank.signum.data.models.DeviceInfo(
+            val info = probeInfo(dev, serial)
+            val udid = info?.udid ?: serial ?: "usb-${dev.deviceId}"
+            val pairingExists = serial != null && java.io.File(store.pairingDir(), "$udid.plist").exists()
+            info?.copy(paired = pairingExists) ?: DeviceInfo(
                 udid = udid,
-                productType = AppleUsb.describe(dev),
-                productVersion = probeIos(dev, serial),
+                productType = dev.productName,
                 deviceName = dev.productName ?: "iPhone",
                 connection = "usb",
                 paired = pairingExists,
@@ -748,19 +750,21 @@ class DeviceService(
      * посреди идущей установки отбирал интерфейс у неё и ронял установку —
      * поэтому, пока USB занят, показываем последнюю известную версию.
      */
-    private fun probeIos(dev: android.hardware.usb.UsbDevice, serial: String?): String? {
-        if (!AppleUsb.hasPermission(context, dev)) return serial?.let { knownIos[it] }
-        if (!usbLock.tryLock()) return serial?.let { knownIos[it] }
+    private fun probeInfo(dev: android.hardware.usb.UsbDevice, serial: String?): DeviceInfo? {
+        if (!AppleUsb.hasPermission(context, dev)) return null
+        if (!usbLock.tryLock()) return serial?.let { knownInfo[it] }
         return try {
             runCatching {
                 val claim = AppleUsb.claim(context, dev)
                 try {
                     val mux = UsbMux(UsbLink(claim))
                     mux.handshake()
-                    LockdownClient(store, mux.connect(UsbMux.LOCKDOWN_PORT)).readInfo().productVersion
+                    val client = LockdownClient(store, mux.connect(UsbMux.LOCKDOWN_PORT))
+                    val info = client.readInfo()
+                    info.copy(freeStorage = if (info.paired) runCatching { client.freeStorage() }.getOrNull() else null)
                 } finally { AppleUsb.release(claim) }
-            }.getOrNull()?.also { v -> if (serial != null) knownIos[serial] = v }
-                ?: serial?.let { knownIos[it] }
+            }.getOrNull()?.also { v -> if (serial != null) knownInfo[serial] = v }
+                ?: serial?.let { knownInfo[it] }
         } finally {
             usbLock.unlock()
         }
@@ -778,8 +782,7 @@ class DeviceService(
         withDevice { lock, mux ->
             val info = lock.readInfo()
             lock.startSession(info.udid, mux)
-            val port = lock.startService("com.apple.mobile.installation_proxy")
-            val svc = mux.connect(port)
+            val svc = lock.openService("com.apple.mobile.installation_proxy", mux, info.udid)
             val proxy = ServicePlist(svc)
             apps = proxy.browseApps()
         }
@@ -794,7 +797,7 @@ class DeviceService(
     )
 }
 
-class ServicePlist(private val stream: UsbMux.MuxStream) {
+internal class ServicePlist(private val stream: BytePipe) {
     fun send(fields: Map<String, Any?>) {
         val xml = Plist.xml(Plist.dict(*fields.entries.map { it.key to it.value }.toTypedArray()))
         val header = ByteBuffer.allocate(4).putInt(xml.size).array()
@@ -804,7 +807,10 @@ class ServicePlist(private val stream: UsbMux.MuxStream) {
     fun recv(timeout: Int = 20_000): NSDictionary {
         val lenBytes = stream.readExact(4, timeout)
         val len = ByteBuffer.wrap(lenBytes).int
-        val payload = stream.readExact(len, timeout)
+        check(len in 1..(16 * 1024 * 1024)) { "iPhone прислал некорректный размер ответа." }
+        val payload = try { stream.readExact(len, timeout) } catch (_: java.util.concurrent.TimeoutException) {
+            throw UsbResetException("ответ iPhone прервался")
+        }
         return Plist.parse(payload)
     }
 
@@ -828,8 +834,9 @@ class ServicePlist(private val stream: UsbMux.MuxStream) {
             ),
         )
         val apps = mutableListOf<InstalledApp>()
-        repeat(40) {
-            val dict = runCatching { recv(15_000) }.getOrNull() ?: return apps
+        repeat(512) {
+            val dict = recv(15_000)
+            if (dict.str("Error") != null) error("Не удалось получить список приложений. Разблокируйте iPhone и повторите.")
             val status = dict.str("Status")
             val list = dict.objectForKey("CurrentList") as? com.dd.plist.NSArray
             if (list != null) {
@@ -838,17 +845,17 @@ class ServicePlist(private val stream: UsbMux.MuxStream) {
                     val bid = d.str("CFBundleIdentifier") ?: continue
                     apps += InstalledApp(
                         bundleId = bid,
-                        name = d.str("CFBundleDisplayName"),
-                        version = d.str("CFBundleShortVersionString"),
+                        name = d.str("CFBundleDisplayName") ?: d.str("CFBundleName"),
+                        version = d.str("CFBundleShortVersionString") ?: d.str("CFBundleVersion"),
                         appStoreId = d.str("iTunesStoreItemIdentifier") ?: d.dict("iTunesMetadata")?.str("itemId")
                             ?: d.data("iTunesMetadata")?.let(::itemIdFromMetadata),
                         isPlaceholder = placeholderFlag(d.objectForKey("IsPlaceholder")),
                     )
                 }
             }
-            if (status == "Complete") return apps
+            if (status == "Complete") return apps.distinctBy { it.bundleId }
         }
-        return apps
+        error("iPhone не завершил передачу списка приложений. Повторите запрос.")
     }
 }
 
@@ -873,7 +880,7 @@ internal fun itemIdFromMetadata(bytes: ByteArray): String? = runCatching {
     find(dict)
 }.getOrNull()
 
-private interface BytePipe {
+internal interface BytePipe {
     fun write(data: ByteArray)
     fun readExact(count: Int, timeoutMs: Int): ByteArray
 }

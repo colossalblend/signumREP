@@ -19,6 +19,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
@@ -57,7 +60,7 @@ private val markets by lazy {
         .distinct().map { iso ->
             val locale = Locale("", iso)
             Market(iso, locale.getDisplayCountry(ru), locale.getDisplayCountry(Locale.ENGLISH),
-                if (iso == "XK") "" else locale.isO3Country)
+                runCatching { locale.isO3Country }.getOrDefault(""))
         }.sortedWith(compareBy<Market> { first.indexOf(it.iso).takeIf { n -> n >= 0 } ?: first.size }
             .thenBy { it.name })
 }
@@ -87,6 +90,12 @@ fun StoreRegions(appStoreId: String) {
 @Composable
 private fun MarketPage(id: String) {
     val c = signumColors
+    val scope = rememberCoroutineScope()
+    val results = remember(id) { mutableStateMapOf<String, Availability>() }
+    var scan by remember { mutableStateOf<Job?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    val completed = results.count { it.value != Availability.Failed }
+    val available = results.count { it.value == Availability.Available }
     var query by remember { mutableStateOf("") }
     val term = query.trim()
     val matches = remember(term) {
@@ -98,13 +107,43 @@ private fun MarketPage(id: String) {
     var start by remember(term) { mutableIntStateOf(0) }
     val end = minOf(start + PAGE_SIZE, matches.size)
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Есть: $available · $completed из ${markets.size}", Modifier.weight(1f), color = c.muted,
+                style = MaterialTheme.typography.labelMedium)
+            TextAction(when {
+                scanning -> "Остановить"
+                completed == markets.size -> "Проверено"
+                scan == null -> "Проверить все"
+                else -> "Продолжить"
+            }, enabled = scanning || completed < markets.size, onClick = {
+                if (scanning) scan?.cancel() else {
+                    scanning = true
+                    scan = scope.launch {
+                        try {
+                            for (batch in markets.chunked(3)) {
+                                batch.map { market -> async {
+                                    val iso = market.iso
+                                    if (results[iso] == null || results[iso] == Availability.Failed) {
+                                        results[iso] = checkMarket(id, iso)
+                                    }
+                                } }.awaitAll()
+                                // Don't continue the batch scan during a network outage.
+                                if (batch.size == 3 && batch.all { results[it.iso] == Availability.Failed }) break
+                                delay(350)
+                            }
+                        } finally { scanning = false }
+                    }
+                }
+            })
+        }
+        if (completed > 0) ProgressBar(completed.toFloat() / markets.size)
         SearchField(query, { query = it.take(80) }, "Страна или ISO")
         if (matches.isEmpty()) {
             Text("Попробуйте другое название или ISO", Modifier.padding(vertical = 12.dp),
                 color = c.text, style = MaterialTheme.typography.bodySmall)
         }
         for (market in matches.subList(start, end)) key(market.iso) {
-            MarketRow(id, market, term.isNotEmpty())
+            MarketRow(id, market, term.isNotEmpty(), results, scanning)
         }
         if (matches.size > PAGE_SIZE) {
             RowDivider()
@@ -122,19 +161,15 @@ private fun MarketPage(id: String) {
 }
 
 @Composable
-private fun MarketRow(id: String, market: Market, searching: Boolean) {
+private fun MarketRow(id: String, market: Market, searching: Boolean, results: MutableMap<String, Availability>, scanning: Boolean) {
     val c = signumColors
     val cacheKey = "$id:${market.iso}"
-    var result by remember(cacheKey) { mutableStateOf(cached(cacheKey)) }
+    val result = results[market.iso]
     var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(cacheKey, attempt) {
-        if (result == null) {
+    LaunchedEffect(cacheKey, attempt, scanning) {
+        if (!scanning && result == null) {
             if (searching && attempt == 0) delay(300)
-            result = lookupSlots.withPermit {
-                cached(cacheKey) ?: lookup(id, market.iso).also {
-                    if (it != Availability.Failed) lookupCache.put(cacheKey, CachedRegion(it, SystemClock.elapsedRealtime()))
-                }
-            }
+            results[market.iso] = checkMarket(id, market.iso)
         }
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -144,12 +179,12 @@ private fun MarketRow(id: String, market: Market, searching: Boolean) {
         Text(market.iso, color = c.muted, style = MaterialTheme.typography.labelMedium)
         Box(Modifier.width(72.dp), contentAlignment = Alignment.CenterEnd) {
             when (result) {
-                null -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                null -> LoadingIndicator(Modifier.size(16.dp))
                 Availability.Available -> StatusChip("Есть", c.success)
                 Availability.Missing -> Text("Нет", color = c.muted, style = MaterialTheme.typography.labelMedium)
                 Availability.Failed -> Row(
                     Modifier.clip(ControlShape).clickable(role = Role.Button, onClickLabel = "Повторить проверку") {
-                        result = null
+                        results.remove(market.iso)
                         attempt++
                     }.heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -160,6 +195,13 @@ private fun MarketRow(id: String, market: Market, searching: Boolean) {
                 }
             }
         }
+    }
+}
+
+private suspend fun checkMarket(id: String, iso: String): Availability = lookupSlots.withPermit {
+    val key = "$id:$iso"
+    cached(key) ?: lookup(id, iso).also {
+        if (it != Availability.Failed) lookupCache.put(key, CachedRegion(it, SystemClock.elapsedRealtime()))
     }
 }
 

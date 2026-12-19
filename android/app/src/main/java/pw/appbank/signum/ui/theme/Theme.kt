@@ -50,8 +50,10 @@ data class SignumColors(
     /** Текст и значки поверх фирменной заливки (кнопки, бейджи). */
     val onBrand: Color = Color.White,
     /** Начало и конец фирменного градиента кнопок и значков. */
-    val brandStart: Color = Color(0xFF7080FF),
-    val brandEnd: Color = Color(0xFF4F60E8),
+    val brandStart: Color = Color(0xFF5064DD),
+    val brandEnd: Color = Color(0xFF3945C4),
+    val selection: Color = brand.copy(alpha = if (isDark) 0.22f else 0.10f),
+    val controlOutline: Color = if (isDark) Color(0xFF657693) else Color(0xFF818B9F),
     /** Избранное и «звёзды». */
     val star: Color = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309),
     /** Информационный голубой: «уже на iPhone», камера iPhone. */
@@ -83,10 +85,10 @@ data class SignumColors(
         get() = Brush.linearGradient(listOf(brandStart, brandEnd))
 
     val blueBrush: Brush
-        get() = Brush.linearGradient(listOf(Color(0xFF2E90FA), Color(0xFF1570EF)))
+        get() = Brush.linearGradient(listOf(Color(0xFF1463C7), Color(0xFF3447BC)))
 
     val amberBrush: Brush
-        get() = Brush.linearGradient(listOf(Color(0xFFFDB022), Color(0xFFF79009)))
+        get() = Brush.linearGradient(listOf(Color(0xFFA75408), Color(0xFF8F380D)))
 }
 
 private val SuccessDark = Color(0xFF6CE9A6)
@@ -94,12 +96,12 @@ private val SuccessLight = Color(0xFF067647)
 private val WarningDark = Color(0xFFFEC84B)
 private val WarningLight = Color(0xFFB54708)
 private val DangerDark = Color(0xFFFDA29B)
-private val DangerLight = Color(0xFFD92D20)
+private val DangerLight = Color(0xFFB42318)
 
 private val DarkColors = SignumColors(
     background = Space950,
     text = TextDark,
-    muted = Color(0xFF98A2B3),
+    muted = Color(0xFFA8B5CB),
     border = BorderDark,
     surface = Space850,
     surfaceStrong = Space900,
@@ -112,7 +114,7 @@ private val DarkColors = SignumColors(
 private val LightColors = SignumColors(
     background = LightBg,
     text = TextLight,
-    muted = Color(0xFF667085),
+    muted = Color(0xFF52617A),
     border = BorderLight,
     surface = Color.White,
     surfaceStrong = Color(0xFFFAFBFD),
@@ -144,11 +146,14 @@ private fun signumColorsFrom(scheme: ColorScheme, dark: Boolean): SignumColors =
     onBrand = scheme.onPrimary,
     brandStart = scheme.primary,
     brandEnd = scheme.primary,
+    controlOutline = scheme.outline,
     danger = scheme.error,
     dialog = scheme.surfaceContainerHigh,
 )
 
 val LocalSignumColors = staticCompositionLocalOf { DarkColors }
+val LocalReduceMotion = staticCompositionLocalOf { false }
+val LocalStaticLoaders = staticCompositionLocalOf { false }
 
 private val DarkScheme = darkColorScheme(
     primary = Brand400,
@@ -237,6 +242,8 @@ val dynamicColorAvailable: Boolean
 fun SignumTheme(
     themePref: String = "dark",
     dynamicColor: Boolean = false,
+    reduceMotion: Boolean = false,
+    staticLoaders: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -263,7 +270,12 @@ fun SignumTheme(
             else -> LightColors
         }
     }
-    CompositionLocalProvider(LocalSignumColors provides signum) {
+    val reduced = reduceMotion || !android.animation.ValueAnimator.areAnimatorsEnabled()
+    CompositionLocalProvider(
+        LocalSignumColors provides signum,
+        LocalReduceMotion provides reduced,
+        LocalStaticLoaders provides (reduced || staticLoaders),
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = SignumTypography,

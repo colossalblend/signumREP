@@ -14,7 +14,6 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 
@@ -46,14 +45,17 @@ class InstallServer {
 
     @Synchronized
     fun start(ipa: File, title: String, bundleId: String, version: String): Serving {
-        stop()
+        check(current == null) { "Сначала завершите предыдущую передачу по Wi-Fi, затем повторите задачу." }
+        check(ipa.isFile && ipa.length() > 0) { "Файл IPA недоступен. Выберите его заново." }
+        check(bundleId.isNotBlank()) { "Не удалось определить приложение в IPA. Выберите другой файл." }
         val ip = bestLanIp()
             ?: error("Android не подключён к Wi-Fi (локальный IP не найден). Подключитесь к одной сети с iPhone.")
-        val ss = ServerSocket(0, 8, InetAddress.getByName("0.0.0.0"))
-        val s = Serving(ipa, title.ifBlank { "Приложение" }, bundleId, version, ss.localPort, "http://$ip:${ss.localPort}")
+        val ss = ServerSocket(0, 8, InetAddress.getByName(ip))
+        val s = Serving(ipa, title.ifBlank { "Приложение" }, bundleId, version, ss.localPort,
+            "http://$ip:${ss.localPort}/${java.util.UUID.randomUUID()}")
         serverSocket = ss
         serving.set(s)
-        Thread({ acceptLoop(ss) }, "signum-install-server").start()
+        Thread({ acceptLoop(ss, s) }, "signum-install-server").start()
         return s
     }
 
@@ -64,32 +66,27 @@ class InstallServer {
         serving.set(null)
     }
 
-    private fun acceptLoop(ss: ServerSocket) {
+    private fun acceptLoop(ss: ServerSocket, session: Serving) {
+        val slots = java.util.concurrent.Semaphore(6)
         while (true) {
             val client = try {
                 ss.accept()
             } catch (e: java.io.IOException) {
                 return // сервер остановлен
             }
-            Thread({ handle(client) }, "signum-install-conn").start()
+            if (!slots.tryAcquire()) {
+                runCatching { client.close() }
+                continue
+            }
+            Thread({ try { handle(client, session) } finally { slots.release() } }, "signum-install-conn").start()
         }
     }
 
-    private fun handle(socket: Socket) {
+    private fun handle(socket: Socket, session: Serving) {
         try {
             socket.soTimeout = 15_000
-            val input = socket.getInputStream()
-            val request = readRequestLine(input) ?: return socket.close().let { Unit }
-            val path = request.substringBefore('?').let { URLDecoder.decode(it, "UTF-8") }
-            val rangeHeader = readHeader(input, "Range")
-            val out = socket.getOutputStream()
-            when (path) {
-                "/", "/index.html" -> servePage(out)
-                "/manifest.plist" -> serveManifest(out)
-                "/qr.png" -> serveQr(out)
-                "/app.ipa" -> serveIpa(out, rangeHeader)
-                else -> respond(out, 404, "text/plain; charset=utf-8", "not found".toByteArray())
-            }
+            val out = socket.getOutputStream().buffered()
+            serve(socket.getInputStream().buffered(), out, session) { serving.get() === session }
             out.flush()
         } catch (e: java.io.IOException) {
             // iPhone оборвал соединение (ушёл в сон, отменил загрузку) — это норма.
@@ -98,54 +95,52 @@ class InstallServer {
         }
     }
 
-    private fun readRequestLine(input: InputStream): String? {
-        val sb = StringBuilder()
-        while (sb.length < 8192) {
-            val b = input.read()
-            if (b < 0) break
-            if (b == '\n'.code) break
-            sb.append(b.toChar())
-        }
-        val line = sb.toString().trim()
-        return line.takeIf { it.startsWith("GET ", true) }
-    }
-
-    private fun readHeader(input: InputStream, name: String): String? {
-        // Тянем заголовки до пустой строки (после request line).
-        val sb = StringBuilder()
-        while (sb.length < 16384) {
-            val b = input.read()
-            if (b < 0 || b == '\n'.code) {
-                val line = sb.toString().trim()
-                if (line.isEmpty()) return null
-                val idx = line.indexOf(':')
-                if (idx > 0 && line.substring(0, idx).equals(name, true)) {
-                    return line.substring(idx + 1).trim()
-                }
-                sb.setLength(0)
-                continue
+    internal fun serve(input: InputStream, out: OutputStream, s: Serving, active: () -> Boolean = { true }) {
+        var remaining = 16_384
+        fun line(): String? {
+            val text = StringBuilder()
+            while (remaining-- > 0) {
+                val b = input.read()
+                if (b < 0) return null
+                if (b == 10) return text.toString().trimEnd('\r')
+                text.append(b.toChar())
             }
-            sb.append(b.toChar())
+            return null
         }
-        return null
+        val request = line()?.split(' ', limit = 3) ?: return
+        if (request.size != 3 || request[0] !in listOf("GET", "HEAD") || !request[2].startsWith("HTTP/")) return
+        val headOnly = request[0] == "HEAD"
+        var range: String? = null
+        while (true) {
+            val header = line() ?: return
+            if (header.isEmpty()) break
+            if (header.substringBefore(':').equals("Range", true)) range = header.substringAfter(':').trim()
+        }
+        if (!active()) return
+        val prefix = java.net.URI(s.url).rawPath
+        when (request[1].substringBefore('?')) {
+            prefix, "$prefix/", "$prefix/index.html" -> servePage(out, s, headOnly)
+            "$prefix/manifest.plist" -> serveManifest(out, s, headOnly)
+            "$prefix/qr.png" -> respond(out, 200, "image/png", qrPngBytes(s.url), headOnly)
+            "$prefix/app.ipa" -> serveIpa(out, s, range, headOnly, active)
+            else -> respond(out, 404, "text/plain", "not found".toByteArray(), headOnly)
+        }
     }
 
-    private fun servePage(out: OutputStream) {
-        val s = serving.get() ?: return respond(out, 503, "text/plain; charset=utf-8", "server stopped".toByteArray())
+    private fun servePage(out: OutputStream, s: Serving, headOnly: Boolean) {
         val sizeMb = s.ipa.length() / 1_048_576.0
         val html = landingPage(
             title = escapeHtml(s.title),
             version = escapeHtml(s.version),
             size = String.format("%.1f МБ", sizeMb),
             qrDataUri = qrPngDataUri(s.url),
-            installUrl = s.installUrl,
+            installUrl = escapeHtml(s.installUrl),
             pageUrl = s.url,
         )
-        respond(out, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8))
+        respond(out, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8), headOnly)
     }
 
-    private fun serveManifest(out: OutputStream) {
-        val s = serving.get() ?: return respond(out, 503, "text/plain; charset=utf-8", "server stopped".toByteArray())
+    private fun serveManifest(out: OutputStream, s: Serving, headOnly: Boolean) {
         val root = Plist.dict(
             "items" to listOf(
                 mapOf(
@@ -164,53 +159,43 @@ class InstallServer {
                 ),
             ),
         )
-        respond(out, 200, "application/xml", Plist.xml(root))
+        respond(out, 200, "application/xml", Plist.xml(root), headOnly)
     }
 
-    private fun serveQr(out: OutputStream) {
-        val s = serving.get() ?: return respond(out, 503, "text/plain; charset=utf-8", "server stopped".toByteArray())
-        respond(out, 200, "image/png", qrPngBytes(s.url))
-    }
-
-    private fun serveIpa(out: OutputStream, rangeHeader: String?) {
-        val s = serving.get() ?: return respond(out, 503, "text/plain; charset=utf-8", "server stopped".toByteArray())
+    private fun serveIpa(out: OutputStream, s: Serving, rangeHeader: String?, headOnly: Boolean, active: () -> Boolean) {
         val len = s.ipa.length()
-        var from = 0L
-        var to = len - 1
-        var partial = false
-        if (rangeHeader != null) {
-            val m = Regex("bytes=(\\d*)-(\\d*)").find(rangeHeader)
-            if (m != null) {
-                partial = true
-                from = m.groupValues[1].toLongOrNull() ?: 0L
-                to = m.groupValues[2].toLongOrNull()?.coerceAtMost(len - 1) ?: (len - 1)
+        val partial = rangeHeader != null && !headOnly
+        val range = if (rangeHeader == null || headOnly) 0L until len else {
+            val match = Regex("bytes=([0-9]*)-([0-9]*)", RegexOption.IGNORE_CASE).matchEntire(rangeHeader)
+            val start = match?.groupValues?.get(1)
+            val end = match?.groupValues?.get(2)
+            when {
+                start == null || end == null -> LongRange.EMPTY
+                start.isEmpty() -> (len - (end.toLongOrNull() ?: 0)).coerceAtLeast(0) until len
+                else -> (start.toLongOrNull() ?: len)..minOf(len - 1, if (end.isEmpty()) len - 1 else end.toLongOrNull() ?: -1)
             }
         }
-        if (from >= len || from > to) {
-            respond(out, 416, "text/plain; charset=utf-8", "range not satisfiable".toByteArray(), extra = "Content-Range: bytes */$len\r\n")
+        if (range.isEmpty()) {
+            respond(out, 416, "text/plain", ByteArray(0), headOnly, "Content-Range: bytes */$len\r\n")
             return
         }
-        val bodyLen = to - from + 1
+        val bodyLen = range.last - range.first + 1
         val head = buildString {
             append("HTTP/1.1 ${if (partial) "206 Partial Content" else "200 OK"}\r\n")
             append("Content-Type: application/octet-stream\r\n")
             append("Content-Length: $bodyLen\r\n")
-            append("Content-Range: bytes $from-$to/$len\r\n")
+            if (partial) append("Content-Range: bytes ${range.first}-${range.last}/$len\r\n")
             append("Accept-Ranges: bytes\r\n")
             append("Cache-Control: no-store\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(head.toByteArray(Charsets.ISO_8859_1))
+        if (headOnly) return
         s.ipa.inputStream().use { fs ->
-            var skip = from
-            while (skip > 0) {
-                val n = fs.skip(skip)
-                if (n <= 0) break
-                skip -= n
-            }
+            fs.channel.position(range.first)
             val buf = ByteArray(64 * 1024)
             var left = bodyLen
-            while (left > 0) {
+            while (left > 0 && active()) {
                 val want = minOf(buf.size.toLong(), left).toInt()
                 val n = fs.read(buf, 0, want)
                 if (n <= 0) break
@@ -220,7 +205,7 @@ class InstallServer {
         }
     }
 
-    private fun respond(out: OutputStream, status: Int, contentType: String, body: ByteArray, extra: String = "") {
+    private fun respond(out: OutputStream, status: Int, contentType: String, body: ByteArray, headOnly: Boolean, extra: String = "") {
         val reason = when (status) {
             200 -> "OK"
             206 -> "Partial Content"
@@ -238,20 +223,18 @@ class InstallServer {
             append("Connection: close\r\n\r\n")
         }
         out.write(head.toByteArray(Charsets.ISO_8859_1))
-        out.write(body)
+        if (!headOnly) out.write(body)
     }
 
     private fun qrPngBytes(text: String): ByteArray {
         val hints = mapOf(EncodeHintType.MARGIN to 1, EncodeHintType.CHARACTER_SET to "UTF-8")
         val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 512, 512, hints)
-        val bmp = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
-        for (y in 0 until matrix.height) {
-            for (x in 0 until matrix.width) {
-                bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
-            }
+        val pixels = IntArray(matrix.width * matrix.height) { p ->
+            if (matrix[p % matrix.width, p / matrix.width]) Color.BLACK else Color.WHITE
         }
+        val bmp = Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
         val bos = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
+        try { bmp.compress(Bitmap.CompressFormat.PNG, 100, bos) } finally { bmp.recycle() }
         return bos.toByteArray()
     }
 
@@ -266,7 +249,7 @@ class InstallServer {
     private fun bestLanIp(): String? {
         val candidates = mutableListOf<String>()
         runCatching {
-            NetworkInterface.getNetworkInterfaces().toList().forEach { ni ->
+            NetworkInterface.getNetworkInterfaces().toList().sortedByDescending { it.name.startsWith("wlan") }.forEach { ni ->
                 if (!ni.isUp || ni.isLoopback) return@forEach
                 ni.inetAddresses.toList().forEach { addr ->
                     if (addr is java.net.Inet4Address && addr.isSiteLocalAddress) {
@@ -356,7 +339,8 @@ class InstallServer {
     border-radius: 12px; font-size: 13px; color: #aab3c8;
     text-align: center; word-break: break-all;
   }
-  .foot { margin-top: 18px; text-align: center; font-size: 11.5px; color: #566079; line-height: 1.6; }
+  .save { display: block; text-align: center; color: #a4caff; padding: 12px; font-size: 15px; }
+  .foot { margin-top: 18px; text-align: center; font-size: 13px; color: #aab3c8; line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -366,6 +350,8 @@ class InstallServer {
     <h1>$title</h1>
     <div class="meta">версия <b>$version</b> · <b>$size</b></div>
     <a class="install" href="$installUrl">Установить на iPhone</a>
+    <a class="save" href="$pageUrl/app.ipa" download="app.ipa">Скачать файл IPA</a>
+    <p class="foot">Если iOS требует HTTPS или отклоняет установку по ссылке, подключите iPhone к Signum по USB.</p>
     <div class="qr-wrap"><img src="$qrDataUri" alt="QR"></div>
     <div class="qr-hint">Наведите камеру iPhone на код,<br>или откройте ссылку в Safari на этом телефоне</div>
     <div class="link">$pageUrl</div>
