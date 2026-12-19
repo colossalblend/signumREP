@@ -386,8 +386,9 @@ fun SignumRoot(engine: SignumEngine) {
                     onClose = vm::closeActivation,
                 )
             }
-            wifiServing?.let { serving ->
-                WifiServerSheet(serving = serving, onStop = vm::stopWifiServer)
+            wifiServing?.takeUnless { state.installMethodOpen }?.let { serving ->
+                WifiServerSheet(serving = serving, onStop = { vm.stopWifiServer(serving) },
+                    onInstall = { vm.chooseSharedInstall(serving) { goTab("installs") } })
             }
             if (state.installMethodOpen) {
                 // После ошибки поиска в состоянии остаётся прежний список устройств.
@@ -401,11 +402,16 @@ fun SignumRoot(engine: SignumEngine) {
                     device = target?.takeIf { state.deviceMessage.isBlank() },
                     deviceMessage = state.deviceMessage,
                     detecting = state.devicesLoading,
-                    onPick = { method ->
+                    shared = wifiServing != null,
+                    wifiDevice = state.settings.wifiDeviceName.takeIf {
+                        !state.settings.wifiDeviceUdid.isNullOrBlank() && state.settings.wifiDeviceUdid == state.settings.selectedDeviceUdid
+                    },
+                    wifiHost = state.settings.wifiHost,
+                    onPick = { method, host ->
                         val latest = vm.state.value
                         val sameDevice = target != null && latest.selectedDevice?.udid == target.udid && target in latest.devices
-                        if (method == "server" || (sameDevice && !latest.devicesLoading && latest.deviceMessage.isBlank())) {
-                            vm.pickInstallMethod(method)
+                        if (method == "server" || method == "wifi" || (sameDevice && !latest.devicesLoading && latest.deviceMessage.isBlank())) {
+                            vm.pickInstallMethod(method, host)
                         }
                     },
                     onRetry = vm::retryInstallDeviceSearch,

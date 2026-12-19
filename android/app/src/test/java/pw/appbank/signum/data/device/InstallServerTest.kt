@@ -33,6 +33,14 @@ class InstallServerTest {
         assertTrue(request("GET /previous/app.ipa").first.startsWith("HTTP/1.1 404"))
     }
 
+    @Test fun localHttpPageOffersFileAndExplainsHowToUseTheSameIpaOnDevice() {
+        val (head, page) = request("GET /test")
+        assertTrue(head.startsWith("HTTP/1.1 200"))
+        assertTrue(page.contains("${session.url}/app.ipa") && page.contains("Перейти к установке"))
+        assertFalse(page.contains("itms-services:") || page.contains("Установить на iPhone"))
+        assertTrue(request("HEAD /test/app.ipa").first.contains("Content-Disposition: attachment"))
+    }
+
     @Test fun iphoneCanProbeSizeAndResumeIncludingSuffixRequests() {
         val (head, body) = request("HEAD /test/app.ipa")
         assertTrue(head.contains("Content-Length: 10"))

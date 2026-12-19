@@ -243,6 +243,7 @@ fun InstallsScreen(vm: SignumViewModel) {
                 lastPosition = queuedIds.lastIndex,
                 onCancel = { vm.cancelJob(job.id) },
                 onRetry = { queue.retry(job.id) },
+                onUsbRetry = if (queue.canRetryOverUsb(job.id)) { { queue.retryOverUsb(job.id) } } else null,
                 onMove = { dir -> queue.move(job.id, dir) },
                 onCopy = { copy(job.error ?: job.message) },
             )
@@ -299,6 +300,7 @@ private fun JobCard(
     lastPosition: Int,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
+    onUsbRetry: (() -> Unit)?,
     onMove: (Int) -> Unit,
     onCopy: () -> Unit,
 ) {
@@ -394,6 +396,10 @@ private fun JobCard(
             }
         }
         if (job.status == JobStatus.failed || job.status == JobStatus.cancelled) {
+            if (onUsbRetry != null) {
+                Spacer(Modifier.height(8.dp))
+                TextAction("Повторить по USB на том же iPhone", onClick = onUsbRetry)
+            }
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (job.retryable) {
@@ -433,7 +439,11 @@ private fun timeLabel(ms: Long): String {
 
 @Composable
 private fun historyStatus(status: String, kind: String): String = when (status) {
-    "done" -> if (kind == JobKind.export.name) stringResource(R.string.inst_sohraneno) else stringResource(R.string.inst_gotovo)
+    "done" -> when (kind) {
+        "shared" -> "Ссылка на IPA подготовлена"
+        JobKind.export.name -> stringResource(R.string.inst_sohraneno)
+        else -> stringResource(R.string.inst_gotovo)
+    }
     "failed" -> stringResource(R.string.inst_oshibka)
     else -> stringResource(R.string.inst_otmeneno)
 }
@@ -443,6 +453,8 @@ private fun errorHint(message: String): String {
     val value = message.lowercase()
     val next = when {
         "ixerrordomain 46" in value -> "Проверьте приложение на iPhone. Если оно не установилось, нажмите «Повторить» после завершения другой загрузки."
+        "после отправки ipa" in value || "не подтвердил установку" in value -> "Сначала проверьте, появилось ли приложение на iPhone."
+        "wi-fi" in value -> "Подключите iPhone и Android к одной сети. Для повтора по USB подключите этот же iPhone кабелем."
         "медиаматериалы и покупки" in value -> "Вход в Signum и вход в App Store на iPhone проверяются отдельно."
         "apiinternalerror" in value -> "В настройках включите запись для поддержки, повторите ошибку и нажмите «Отправить отчёт»."
         "подпись" in value || "источник ipa" in value -> "Проверьте подпись файла и срок действия сертификата."

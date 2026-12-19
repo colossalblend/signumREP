@@ -183,7 +183,7 @@ class UsbMux(private val link: MuxLink) {
         private val mux: UsbMux,
         private val sport: Int,
         private val dport: Int,
-    ) {
+    ) : DeviceStream {
         private var sndSeq = 0
         private var rcvAck = 0
         private var peerAck = 0
@@ -216,7 +216,7 @@ class UsbMux(private val link: MuxLink) {
             throw TimeoutException("iPhone не ответил на USB. Разблокируйте телефон и нажмите «Доверять».")
         }
 
-        fun write(data: ByteArray) {
+        override fun write(data: ByteArray) {
             var offset = 0
             while (offset < data.size) {
                 applyIncoming()
@@ -232,7 +232,7 @@ class UsbMux(private val link: MuxLink) {
             }
         }
 
-        fun read(max: Int, timeoutMs: Int): ByteArray {
+        override fun read(max: Int, timeoutMs: Int): ByteArray {
             if (inbox.isEmpty()) drain(timeoutMs)
             if (inbox.isEmpty()) return ByteArray(0)
             val packet = inbox.first()
@@ -246,7 +246,7 @@ class UsbMux(private val link: MuxLink) {
             return out
         }
 
-        fun readExact(count: Int, timeoutMs: Int): ByteArray {
+        override fun readExact(count: Int, timeoutMs: Int): ByteArray {
             val deadline = System.currentTimeMillis() + timeoutMs
             val out = ByteArray(count)
             var read = 0
@@ -263,7 +263,7 @@ class UsbMux(private val link: MuxLink) {
             return out
         }
 
-        fun close() {
+        override fun close() {
             mux.drop(sport)
         }
 

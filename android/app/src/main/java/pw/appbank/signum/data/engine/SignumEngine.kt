@@ -641,18 +641,16 @@ class SignumEngine(context: Context) {
         }
         progress(71f, "device", str(R.string.eng_podklyuchaem_iphone))
         val destination = checkNotNull(work.destination) { "Выберите способ установки." }
-        installOnPhone(dest, work.title, destination, progress)
+        installOnPhone(work.jobId, dest, work.title, destination, progress)
         if (destination.method != "server") {
             native.dropPartials(output)
             CatalogDownloadFiles.cleanup(dest, keepPartials = false)
         }
     }
 
-    /**
-     * Ставит приложение выбранным в настройках способом: USB, Wi-Fi напрямую
-     * (mux по TCP 27015) или запуск локального Wi-Fi сервера (itms-services).
-     */
+    /** USB и сопряжённый iPhone подтверждают установку. QR даёт только ссылку на IPA. */
     private fun installOnPhone(
+        jobId: String,
         ipa: File,
         title: String,
         destination: InstallDestination,
@@ -677,13 +675,14 @@ class SignumEngine(context: Context) {
                 val meta = runCatching { IpaTweaks.metadata(ipa) }.getOrNull()
                 onProgress(95f, "device", "Готовим ссылку для передачи IPA…")
                 val serving = installServer.start(
+                    jobId = jobId,
                     ipa = ipa,
                     title = meta?.name?.takeIf { !it.isNullOrBlank() } ?: title.ifBlank { ipa.nameWithoutExtension },
                     bundleId = meta?.bundleId.orEmpty(),
                     version = meta?.version?.takeIf { !it.isNullOrBlank() } ?: "1.0",
                 )
                 try {
-                    onProgress(100f, "shared", "Ссылка подготовлена. Откройте QR-код на iPhone и проверьте установку на устройстве.")
+                    onProgress(100f, "shared", "Подготовлена ссылка для скачивания IPA. Установка не запускалась.")
                     _wifiServer.value = serving
                 } catch (e: Exception) {
                     installServer.stop()
@@ -696,11 +695,23 @@ class SignumEngine(context: Context) {
         }
     }
 
-    fun stopInstallServer() {
-        val shared = installServer.current?.ipa
+    @Synchronized
+    fun installShared(serving: InstallServer.Serving, target: InstallDestination): Boolean {
+        if (installServer.current !== serving || _wifiServer.value !== serving) return false
+        if (!jobs.installShared(serving.jobId, serving.ipa.absolutePath, target)) return false
         installServer.stop()
         _wifiServer.value = null
-        if (shared != null && shared.name == "verified.ipa" && shared.parentFile?.parentFile == File(settings.cacheDir(), "temp")) {
+        return true
+    }
+
+    @Synchronized
+    fun stopInstallServer(session: InstallServer.Serving) {
+        if (installServer.current !== session) return
+        val shared = session.ipa
+        installServer.stop()
+        _wifiServer.value = null
+        if (shared.name == "verified.ipa" && shared.parentFile == File(settings.cacheDir(), "temp/signum-${session.jobId}")) {
+            native.dropPartials(File(shared.parentFile, "download.ipa"))
             CatalogDownloadFiles.cleanup(shared, keepPartials = false)
         }
     }
@@ -723,7 +734,7 @@ class SignumEngine(context: Context) {
             progress(50f, "verify", "Проверяем содержимое IPA…")
             IpaTweaks.verify(ipa) { jobs.throwIfCancelled(work.jobId) }
             progress(55f, "install", str(R.string.eng_ustanovka))
-            installOnPhone(ipa, src.nameWithoutExtension, checkNotNull(work.destination), progress)
+            installOnPhone(work.jobId, ipa, src.nameWithoutExtension, checkNotNull(work.destination), progress)
         }
     }
 

@@ -17,6 +17,8 @@ import pw.appbank.signum.data.apple.Plist
 import pw.appbank.signum.data.apple.data
 import pw.appbank.signum.data.apple.dict
 import pw.appbank.signum.data.apple.str
+import pw.appbank.signum.data.api.DiagEvent
+import pw.appbank.signum.data.api.DiagLog
 import pw.appbank.signum.data.models.DeviceInfo
 import pw.appbank.signum.data.models.InstalledApp
 import pw.appbank.signum.data.settings.SettingsStore
@@ -40,9 +42,10 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-class LockdownClient(
+class LockdownClient internal constructor(
     private val store: SettingsStore,
-    private var stream: UsbMux.MuxStream,
+    private var stream: DeviceStream,
+    private val wifi: WifiSession? = null,
 ) {
     private var sessionId: String? = null
     private var ssl = false
@@ -50,6 +53,7 @@ class LockdownClient(
 
     fun queryType(): String {
         val r = request(mapOf("Request" to "QueryType"))
+        if (wifi != null) return r.str("Type").orEmpty()
         val type = r.str("Type") ?: r.str("Request") ?: "com.apple.mobile.lockdown"
         android.util.Log.i("SignumPair", "queryType=$type")
         return type
@@ -86,7 +90,7 @@ class LockdownClient(
             productVersion = version,
             deviceName = name,
             battery = battery?.takeIf { it in 0..100 },
-            connection = "usb",
+            connection = if (wifi == null) "usb" else "wifi",
             paired = pairingFile(udid).exists(),
         )
     }
@@ -97,6 +101,7 @@ class LockdownClient(
         onStatus: (String) -> Unit = {},
         expectedUdid: String? = null,
     ): DeviceInfo {
+        check(wifi == null) { "Для первого сопряжения подключите iPhone по USB." }
         val info = readInfo()
         requireTargetDevice(expectedUdid, info.udid)
         val existing = pairingFile(info.udid)
@@ -234,12 +239,23 @@ class LockdownClient(
         if (err != null || sessionId.isNullOrBlank()) error("Не удалось начать сессию с iPhone. Разблокируйте устройство и проверьте доверие.")
         if (enableSsl?.toString() == "true" || (enableSsl as? com.dd.plist.NSNumber)?.boolValue() == true) {
             ssl = true
-            tls = TlsPipe.start(stream, pairingFile(udid))
+            tls = TlsPipe.start(stream, pairingFile(udid), pinDevice = wifi != null)
             val probe = runCatching { stringValue("ProductVersion") }
             pw.appbank.signum.data.api.DebugDump.pair(
                 "tls probe ProductVersion=${probe.getOrNull()} err=${probe.exceptionOrNull()?.message}",
             )
             probe.exceptionOrNull()?.let { throw it }
+        }
+        check(wifi == null || tls != null) { "iPhone не подтвердил защищённую сессию по Wi-Fi. Подключите его по USB." }
+    }
+
+    internal fun enableWifiSync() {
+        check(wifi == null && tls != null) { "Подключите iPhone по USB и подтвердите доверие." }
+        val domain = "com.apple.mobile.wireless_lockdown"
+        val key = "EnableWifiConnections"
+        val result = request(mapOf("Request" to "SetValue", "Domain" to domain, "Key" to key, "Value" to true))
+        check(result.str("Error") == null && (getValue(domain, key).objectForKey("Value") as? NSNumber)?.boolValue() == true) {
+            "iPhone не подтвердил синхронизацию по Wi-Fi. Разблокируйте его и повторите по USB."
         }
     }
 
@@ -271,17 +287,19 @@ class LockdownClient(
         }
     }
 
-    internal fun openService(name: String, mux: UsbMux, udid: String): BytePipe {
+    internal fun openService(name: String, mux: UsbMux?, udid: String): BytePipe {
         val resp = request(mapOf("Request" to "StartService", "Service" to name))
         val err = resp.str("Error")
         if (err == "PasswordProtected" || err == "DeviceLocked") error("Разблокируйте iPhone и повторите установку.")
         if (err != null) error("Не удалось подключиться к iPhone")
         val port = resp.str("Port")?.toIntOrNull()?.takeIf { it in 1..65535 }
             ?: error("Не удалось подключиться к iPhone")
-        val service = mux.connect(port)
         val secure = resp.objectForKey("EnableServiceSSL")
-        return if ((secure as? NSNumber)?.boolValue() == true || secure?.toString() == "true") {
-            TlsPipe.start(service, pairingFile(udid))
+        val useTls = (secure as? NSNumber)?.boolValue() == true || secure?.toString() == "true"
+        check(wifi == null || useTls) { "iPhone не предложил защищённую передачу по Wi-Fi. Используйте USB." }
+        val service = wifi?.connect(port) ?: checkNotNull(mux).connect(port)
+        return if (useTls) {
+            TlsPipe.start(service, pairingFile(udid), pinDevice = wifi != null)
         } else RawPipe(service)
     }
 
@@ -614,64 +632,45 @@ class DeviceService(
         }
     }
 
-    /**
-     * Wi-Fi-подключение к iPhone через usbmux по TCP (порт 27015, режим
-     * «Синхронизировать по Wi-Fi» в iTunes/Finder). Работает с уже
-     * существующей парой: сначала удобно спарить по USB, потом телефон
-     * остаётся беспроводным.
-     */
-    fun withWifiDevice(
+    fun enableWifiSync(udid: String): DeviceInfo {
+        val info = withDevice(expectedUdid = udid) { lock, mux ->
+            val id = lock.readInfo().udid
+            requireTargetDevice(udid, id)
+            lock.startSession(id, mux)
+            lock.enableWifiSync()
+        }
+        DiagLog.event(DiagEvent.WIFI_DEVICE_ENABLED)
+        return info
+    }
+
+    /** A network connection may use an existing USB pairing, never create or replace one. */
+    internal fun withWifiDevice(
         host: String,
-        port: Int = 27015,
-        onStatus: (String) -> Unit = {},
-        forcePair: Boolean = false,
-        expectedUdid: String? = store.load().selectedDeviceUdid,
-        block: (LockdownClient, UsbMux) -> Unit,
-    ): DeviceInfo {
+        expectedUdid: String?,
+        onStatus: (String) -> Unit,
+        block: (LockdownClient, DeviceInfo, WifiSession) -> Unit,
+    ) {
+        val address = wifiAddress(host) ?: error("Укажите локальный IPv4-адрес iPhone в сети Wi-Fi.")
+        val target = expectedUdid?.takeIf { it.matches(Regex("[A-Fa-f0-9-]{16,64}")) }
+            ?: error("Сначала подключите выбранный iPhone по USB и подтвердите доверие.")
+        check(java.io.File(store.pairingDir(), "$target.plist").isFile) { "Подключите iPhone по USB и нажмите «Доверять»." }
         usbLock.lock()
         try {
             sessionBusy = true
-            var last: Exception? = null
-            try {
-                repeat(2) { attempt ->
-                    onStatus(if (attempt == 0) "Подключаемся к iPhone по Wi-Fi ($host:$port)…" else "Повтор Wi-Fi-подключения… (${attempt + 1}/2)")
-                    val link = try {
-                        TcpLink(host.trim(), port)
-                    } catch (e: java.io.IOException) {
-                        error(
-                            "iPhone не найден по Wi-Fi ($host:$port). Проверьте: оба устройства в одной сети, " +
-                                "на iPhone включена «Синхронизация по Wi-Fi» (iTunes/Finder → Обзор устройства), IP указан верно.",
-                        )
-                    }
-                    val mux = UsbMux(link)
-                    try {
-                        onStatus("Связь с iPhone по Wi-Fi…")
-                        mux.handshake()
-                        val stream = mux.connect(UsbMux.LOCKDOWN_PORT)
-                        Thread.sleep(80)
-                        val lock = LockdownClient(store, stream)
-                        lock.queryType()
-                        val info = lock.pair(force = forcePair, onStatus = onStatus, expectedUdid = expectedUdid)
-                        val selected = store.load().selectedDeviceUdid
-                        if (selected.isNullOrBlank()) {
-                            store.save(store.load().copy(selectedDeviceUdid = info.udid))
-                        }
-                        block(lock, mux)
-                        return info
-                    } catch (e: Exception) {
-                        last = e
-                        android.util.Log.w("SignumWifi", "session try=${attempt + 1}", e)
-                        if (attempt == 1 || (!isUsbReset(e) && e !is java.io.IOException)) throw e
-                        Thread.sleep(800)
-                    } finally {
-                        runCatching { link.close() }
-                    }
-                }
-                throw last ?: IllegalStateException("Не удалось связаться с iPhone по Wi-Fi")
-            } finally {
-                sessionBusy = false
+            onStatus("Проверяем доверие iPhone по Wi-Fi…")
+            DiagLog.event(DiagEvent.WIFI_DEVICE_CONNECT)
+            WifiSession(address).use { network ->
+                val lock = LockdownClient(store, network.connect(UsbMux.LOCKDOWN_PORT), network)
+                check(lock.queryType() == "com.apple.mobile.lockdown") { "Проверьте IP-адрес iPhone в сети Wi-Fi." }
+                lock.startSession(target)
+                val info = lock.readInfo()
+                requireTargetDevice(target, info.udid)
+                DiagLog.event(DiagEvent.WIFI_DEVICE_VERIFIED)
+                network.startHeartbeat(ServicePlist(lock.openService("com.apple.mobile.heartbeat", null, target)))
+                block(lock, info, network)
             }
         } finally {
+            sessionBusy = false
             usbLock.unlock()
         }
     }
@@ -882,7 +881,7 @@ internal interface BytePipe {
     fun readExact(count: Int, timeoutMs: Int): ByteArray
 }
 
-private class RawPipe(private val stream: UsbMux.MuxStream) : BytePipe {
+private class RawPipe(private val stream: DeviceStream) : BytePipe {
     override fun write(data: ByteArray) = stream.write(data)
     override fun readExact(count: Int, timeoutMs: Int) = stream.readExact(count, timeoutMs)
 }
@@ -892,7 +891,7 @@ private class TlsPipe(private val tls: BcTlsPipe) : BytePipe {
     override fun readExact(count: Int, timeoutMs: Int) = tls.readExact(count, timeoutMs)
 
     companion object {
-        fun start(raw: UsbMux.MuxStream, pairing: java.io.File): TlsPipe {
+        fun start(raw: DeviceStream, pairing: java.io.File, pinDevice: Boolean = false): TlsPipe {
             val rec = Plist.parse(pairing.readBytes())
             val hostCertDer = decodePemOrDer(
                 rec.data("HostCertificate") ?: error("Не удалось прочитать данные доверия"),
@@ -904,7 +903,10 @@ private class TlsPipe(private val tls: BcTlsPipe) : BytePipe {
             pw.appbank.signum.data.api.DebugDump.pair(
                 "tls cert=${hostCert.subjectX500Principal} der=${hostCertDer.size}b key=${hostKey.algorithm}",
             )
-            val proto = lockdownTlsConnect(raw, hostCertDer, hostKey, rootCertDer)
+            val pin = if (pinDevice) decodePemOrDer(
+                rec.data("DeviceCertificate") ?: error("Обновите доверие к iPhone по USB."), "CERTIFICATE",
+            ) else null
+            val proto = lockdownTlsConnect(raw, hostCertDer, hostKey, rootCertDer, pin)
             return TlsPipe(BcTlsPipe(proto))
         }
 

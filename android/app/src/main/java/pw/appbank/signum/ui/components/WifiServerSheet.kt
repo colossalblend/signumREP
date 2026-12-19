@@ -61,6 +61,7 @@ import com.appbank.signum.R
 fun WifiServerSheet(
     serving: InstallServer.Serving,
     onStop: () -> Unit,
+    onInstall: () -> Unit,
 ) {
     val c = signumColors
     val copy = rememberCopyText()
@@ -122,7 +123,7 @@ fun WifiServerSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(16.dp))
-            QrImage(content = serving.url, sizeDp = 232.dp)
+            QrImage(content = serving.url, sizeDp = 192.dp)
             Spacer(Modifier.height(16.dp))
             Text(
                 "Подключите iPhone к той же сети Wi-Fi. Отсканируйте QR-код камерой iPhone или скопируйте в Safari всю ссылку, включая код после порта.",
@@ -150,10 +151,12 @@ fun WifiServerSheet(
                 Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = c.brandSoft, modifier = Modifier.padding(start = 8.dp).size(20.dp))
             }
             Spacer(Modifier.height(12.dp))
-            Notice(
-                title = "Ссылка для скачивания IPA",
-                text = "Сервер использует HTTP. Если iOS требует HTTPS для установки, подключите iPhone по USB и выберите установку по кабелю.",
+            Text(
+                "QR-код — для скачивания. Для установки используйте USB или сопряжённый iPhone по Wi-Fi.",
+                color = c.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(12.dp))
+            PrimaryButton("Перейти к установке", onClick = onInstall, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(12.dp))
             Text(
                 stringResource(R.string.wifi_ne_zakryvayte_signum_i),

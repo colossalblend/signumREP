@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -31,9 +32,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import pw.appbank.signum.data.device.wifiAddress
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,7 +55,10 @@ import com.appbank.signum.R
 fun InstallMethodSheet(
     device: DeviceInfo?,
     detecting: Boolean,
-    onPick: (method: String) -> Unit,
+    onPick: (method: String, host: String) -> Unit,
+    shared: Boolean,
+    wifiDevice: String?,
+    wifiHost: String,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
     deviceMessage: String = "",
@@ -57,6 +67,7 @@ fun InstallMethodSheet(
     val connection = device?.connection?.lowercase()
     val usbReady = !detecting && (connection == "usb" || connection == "both")
     val name = device?.deviceName?.takeIf { it.isNotBlank() } ?: "iPhone"
+    var ip by remember(wifiDevice, wifiHost) { mutableStateOf(wifiHost) }
     // «Назад» закрывает окно, а не листает экран под ним.
     BackHandler(onBack = onCancel)
     Box(
@@ -74,6 +85,7 @@ fun InstallMethodSheet(
     ) {
         Column(
             Modifier
+                .imePadding()
                 .padding(20.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(28.dp))
@@ -85,7 +97,7 @@ fun InstallMethodSheet(
                 .padding(20.dp),
         ) {
             Text(
-                "Как передать приложение?",
+                if (shared) "Установка готового IPA" else "Как передать приложение?",
                 color = c.text,
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() },
@@ -97,6 +109,7 @@ fun InstallMethodSheet(
                     deviceMessage.isNotBlank() -> deviceMessage
                     usbReady -> "Выбрано устройство: $name"
                     device != null -> "$name не подключён по USB."
+                    shared -> "Подключите iPhone по USB. При отмене вы вернётесь к QR-коду."
                     else -> "Подключение по USB не подтверждено. Можно передать файл по Wi-Fi."
                 },
                 color = c.muted,
@@ -116,19 +129,42 @@ fun InstallMethodSheet(
                     Icon(Icons.Filled.Usb, contentDescription = null, tint = if (usbReady) c.brandSoft else c.muted, modifier = Modifier.size(20.dp))
                 },
                 enabled = usbReady,
-                onClick = { onPick("usb") },
+                onClick = { onPick("usb", "") },
             )
-            Spacer(Modifier.height(10.dp))
-            MethodCard(
-                title = "Передача IPA по Wi-Fi",
-                hint = "Signum создаст ссылку и QR-код для скачивания IPA в одной сети Wi-Fi. Для установки iOS может потребовать HTTPS.",
-                recommended = !usbReady && !detecting,
-                badge = "",
-                icon = {
-                    Icon(Icons.Filled.QrCode2, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(20.dp))
-                },
-                onClick = { onPick("server") },
-            )
+            if (wifiDevice != null) {
+                Spacer(Modifier.height(14.dp))
+                Text("На iPhone: Настройки → Wi-Fi → ⓘ рядом с вашей сетью → IP-адрес.",
+                    style = MaterialTheme.typography.bodyMedium, color = c.muted)
+                SignumField(ip, { ip = it.trim().take(64) }, label = "IP-адрес iPhone", placeholder = "192.168.1.25",
+                    isError = ip.isNotEmpty() && wifiAddress(ip) == null)
+                Spacer(Modifier.height(8.dp))
+                MethodCard(
+                    title = "Установка по Wi-Fi",
+                    hint = "${wifiDevice.ifBlank { "iPhone" }} · Разблокируйте устройство и подключите его к той же сети." +
+                        if (shared) " При выборе способа ссылка на файл закроется." else "",
+                    recommended = false, badge = "", enabled = wifiAddress(ip) != null,
+                    icon = { Icon(Icons.Filled.Wifi, null, tint = c.brandSoft, modifier = Modifier.size(20.dp)) },
+                    onClick = { onPick("wifi", ip) },
+                )
+            }
+            if (!shared) {
+                Spacer(Modifier.height(10.dp))
+                MethodCard(
+                    title = "Передача IPA по Wi-Fi",
+                    hint = "QR-код для скачивания файла в Safari. Приложение при этом не устанавливается.",
+                    recommended = false,
+                    badge = "",
+                    icon = {
+                        Icon(Icons.Filled.QrCode2, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(20.dp))
+                    },
+                    onClick = { onPick("server", "") },
+                )
+            }
+            if (wifiDevice == null) {
+                Spacer(Modifier.height(12.dp))
+                Text("Чтобы устанавливать без кабеля, один раз подключите iPhone по USB и включите синхронизацию по Wi-Fi на вкладке «iPhone».",
+                    style = MaterialTheme.typography.bodyMedium, color = c.muted)
+            }
             Spacer(Modifier.height(6.dp))
             Row(
                 Modifier

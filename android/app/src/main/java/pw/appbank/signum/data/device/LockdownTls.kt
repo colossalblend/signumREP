@@ -30,16 +30,17 @@ import java.util.Hashtable
 import java.util.Vector
 
 internal fun lockdownTlsConnect(
-    raw: UsbMux.MuxStream,
+    raw: DeviceStream,
     hostCertDer: ByteArray,
     hostKey: PrivateKey,
     rootCertDer: ByteArray?,
+    pairedDeviceDer: ByteArray?,
 ): TlsClientProtocol {
     val crypto = BcTlsCrypto(SecureRandom())
     val input = MuxIn(raw)
     val output = RecordMuxOut(raw)
     val protocol = TlsClientProtocol(input, output)
-    protocol.connect(LockdownTlsClient(crypto, hostCertDer, hostKey, rootCertDer))
+    protocol.connect(LockdownTlsClient(crypto, hostCertDer, hostKey, rootCertDer, pairedDeviceDer))
     DebugDump.pair("lockdown TLS ready (bc-tls)")
     return protocol
 }
@@ -49,6 +50,7 @@ private class LockdownTlsClient(
     private val hostCertDer: ByteArray,
     private val hostKey: PrivateKey,
     private val rootCertDer: ByteArray?,
+    private val pairedDeviceDer: ByteArray?,
 ) : DefaultTlsClient(bcCrypto) {
     private var tlsContext: TlsClientContext? = null
 
@@ -114,6 +116,11 @@ private class LockdownTlsClient(
     override fun getAuthentication(): TlsAuthentication = object : TlsAuthentication {
         override fun notifyServerCertificate(serverCertificate: TlsServerCertificate) {
             val n = serverCertificate.certificate?.length ?: 0
+            if (pairedDeviceDer != null) {
+                check(n > 0 && serverCertificate.certificate.getCertificateAt(0).encoded.contentEquals(pairedDeviceDer)) {
+                    "Сертификат iPhone не совпадает с сохранённой парой. Проверьте IP и подключите выбранный iPhone по USB."
+                }
+            }
             DebugDump.pair("tls server cert ok chain=$n")
         }
 
@@ -144,7 +151,7 @@ private class LockdownTlsClient(
     }
 }
 
-private class MuxIn(private val raw: UsbMux.MuxStream) : InputStream() {
+private class MuxIn(private val raw: DeviceStream) : InputStream() {
     private var buf = ByteArray(0)
     private var pos = 0
 
@@ -157,7 +164,7 @@ private class MuxIn(private val raw: UsbMux.MuxStream) : InputStream() {
     override fun read(b: ByteArray, off: Int, len: Int): Int {
         if (len <= 0) return 0
         if (pos >= buf.size) {
-            val deadline = System.currentTimeMillis() + 20_000
+            val deadline = System.currentTimeMillis() + (if (raw is WifiStream) 60_000 else 20_000)
             while (System.currentTimeMillis() < deadline) {
                 val wait = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
                 buf = raw.read(8_192, wait)
@@ -180,7 +187,7 @@ private class MuxIn(private val raw: UsbMux.MuxStream) : InputStream() {
                                                                           
                                                                                   
    
-private class RecordMuxOut(private val raw: UsbMux.MuxStream) : OutputStream() {
+private class RecordMuxOut(private val raw: DeviceStream) : OutputStream() {
     private val acc = ByteArrayOutputStream()
     private var first = true
 
@@ -236,13 +243,9 @@ internal class BcTlsPipe(private val protocol: TlsClientProtocol) {
         val out = ByteArray(count)
         var got = 0
         while (got < count) {
-            if (System.currentTimeMillis() > deadline) error("USB: таймаут TLS")
-            val n = try {
-                protocol.inputStream.read(out, got, count - got)
-            } catch (e: IOException) {
-                throw e
-            }
-            if (n < 0) error("TLS lockdown закрыт")
+            if (System.currentTimeMillis() > deadline) throw IOException("iPhone не ответил вовремя.")
+            val n = protocol.inputStream.read(out, got, count - got)
+            if (n < 0) throw IOException("iPhone закрыл защищённое соединение.")
             got += n
         }
         return out

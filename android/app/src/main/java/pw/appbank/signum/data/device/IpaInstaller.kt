@@ -262,8 +262,8 @@ sealed interface InstallMethod {
     /** Классика: кабель USB + usbmux. */
     data object Usb : InstallMethod
 
-    /** Напрямую по Wi-Fi: usbmux-протокол через TCP 27015 на iPhone. */
-    data class WifiDevice(val host: String, val port: Int = 27015) : InstallMethod
+    /** Уже сопряжённый iPhone в локальной сети. */
+    data class WifiDevice(val host: String) : InstallMethod
 }
 
 class IpaInstaller(
@@ -276,37 +276,46 @@ class IpaInstaller(
         val remote = "PublicStaging/Signum-${UUID.randomUUID()}.ipa"
         var submitted = false
         var target = expectedUdid
-        val openSession: ((String) -> Unit, Boolean, (LockdownClient, UsbMux) -> Unit) -> DeviceInfo =
-            when (method) {
-                InstallMethod.Usb ->
-                    { status, force, block -> devices.withDevice(status, force, target, true, block) }
-                is InstallMethod.WifiDevice ->
-                    { status, force, block -> devices.withWifiDevice(method.host, method.port, status, force, target, block) }
-            }
-        openSession({ msg ->
+        val status: (String) -> Unit = { msg ->
             if (submitted) error("Связь прервалась после отправки IPA. Проверьте приложение на iPhone перед повтором.")
             onProgress(72f, msg)
-        }, false) { lock, mux ->
-            val info = lock.readInfo()
+        }
+        fun transfer(lock: LockdownClient, mux: UsbMux?, info: pw.appbank.signum.data.models.DeviceInfo, wifi: WifiSession?) {
             requireTargetDevice(target?.takeUnless { it.startsWith("usb-") }, info.udid)
             target = info.udid
             onIdentified(info.udid)
             onProgress(72f, "Сессия с ${info.deviceName ?: "iPhone"}…")
-            lock.startSession(info.udid, mux)
+            if (mux != null) lock.startSession(info.udid, mux)
             pkg.checkDevice(info.productVersion, lock.freeStorage())
             val afc = AfcClient(lock.openService("com.apple.afc", mux, info.udid))
             afc.makeDir("PublicStaging")
             try {
                 afc.upload(ipa, remote) { p, msg ->
+                    wifi?.checkAlive()
                     onProgress(72f + p * 0.18f, msg)
                 }
                 onProgress(92f, "Устанавливаем…")
                 val inst = ServicePlist(lock.openService("com.apple.mobile.installation_proxy", mux, info.udid))
+                wifi?.checkAlive()
                 onProgress(92f, "Отправляем запрос на установку…")
                 submitted = true
                 installPackage(inst, remote, pkg.options, onProgress)
             } finally {
                 runCatching { afc.remove(remote) }
+            }
+        }
+        when (method) {
+            InstallMethod.Usb -> devices.withDevice(status, expectedUdid = target, waitForReconnect = true) { lock, mux ->
+                transfer(lock, mux, lock.readInfo(), null)
+            }
+            is InstallMethod.WifiDevice -> try {
+                devices.withWifiDevice(method.host, target, status) { lock, info, network ->
+                    transfer(lock, null, info, network)
+                }
+            } catch (e: Exception) {
+                if (e !is java.io.IOException && e !is TimeoutException && e !is UsbResetException) throw e
+                if (submitted) error("Связь по Wi-Fi прервалась после отправки IPA. Проверьте приложение на iPhone перед повтором.")
+                error("Нет связи с выбранным iPhone по Wi-Fi. Разблокируйте его, проверьте IP и синхронизацию по Wi-Fi или используйте USB.")
             }
         }
     }

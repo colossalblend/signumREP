@@ -24,6 +24,7 @@ object AutoLog {
             has("слишком много запросов к apple", "слишком много попыток") -> DiagEvent.STORE_RATE_LIMITED
             has("сервис apple временно недоступен") -> DiagEvent.STORE_UNAVAILABLE
             has("после отправки ipa", "iphone не подтвердил установку") -> DiagEvent.INSTALL_UNCONFIRMED
+            has("нет связи с выбранным iphone по wi-fi", "потеряна связь с iphone по wi-fi") -> DiagEvent.WIFI_DEVICE_LOST
             // Вложенная причина установки точнее общей ошибки installation_proxy.
             has("no space left on device", "nsposixerrordomain code=28", "nscocoaerrordomain code=640",
                 "enospc", "notenoughspace", "insufficientstorage", "insufficient space", "недостаточно места", "нехватки места") ->

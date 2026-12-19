@@ -167,6 +167,7 @@ data class UiState(
     val diagBusy: Boolean = false,
     val diagMessage: String = "",
     val devicesLoading: Boolean = false,
+    val wifiSyncBusy: Boolean = false,
     val signPath: String = "",
     val signOptions: SignOptions = SignOptions(),
     val signMessage: String = "",
@@ -302,8 +303,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 for (job in jobs) {
                     when (job.status) {
                         JobStatus.done -> {
-                            val (title, activation) = pendingActivations.remove(job.id) ?: continue
                             if (job.phase == "shared") continue
+                            val (title, activation) = pendingActivations.remove(job.id) ?: continue
                             openActivation(title, activation, force = true)
                         }
                         else -> Unit
@@ -1299,6 +1300,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     /** Отложенное действие: выполнится, когда в диалоге выберут способ установки. */
     private var pendingInstallAction: (() -> Unit)? = null
+    private var sharedInstall: InstallServer.Serving? = null
 
     /**
      * Красивый выбор способа установки в момент постановки в очередь.
@@ -1319,20 +1321,29 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     }
 
     /** Пользователь выбрал способ установки: запоминаем его и ставим приложение. */
-    fun pickInstallMethod(method: String) {
+    fun pickInstallMethod(method: String, host: String) {
         val state = _state.value
-        if (method == "usb" && (state.devicesLoading || state.selectedDevice == null)) {
+        if (method !in setOf("usb", "wifi", "server")) return
+        if (method == "usb" && (state.devicesLoading || state.selectedDevice == null || state.deviceMessage.isNotBlank())) {
             retryInstallDeviceSearch()
             return
         }
+        val settings = engine.settingsFlow.value
+        if (method == "wifi" && (settings.wifiDeviceUdid.isNullOrBlank() ||
+                settings.wifiDeviceUdid != state.settings.wifiDeviceUdid ||
+                settings.wifiDeviceUdid != settings.selectedDeviceUdid ||
+                pw.appbank.signum.data.device.wifiAddress(host) == null)) return
+        if (sharedInstall != null && method == "server") return
         val action = pendingInstallAction
         pendingInstallAction = null
+        sharedInstall = null
         _state.update { it.copy(installMethodOpen = false) }
         if (action == null) return
-        DiagLog.event(if (method == "server") DiagEvent.DELIVERY_WIFI else DiagEvent.DELIVERY_USB)
-        val next = state.settings.copy(
-            installMethod = if (method == "server") "server" else "usb",
-            selectedDeviceUdid = state.selectedDevice?.udid ?: state.settings.selectedDeviceUdid,
+        DiagLog.event(if (method == "usb") DiagEvent.DELIVERY_USB else DiagEvent.DELIVERY_WIFI)
+        val next = settings.copy(
+            installMethod = method,
+            selectedDeviceUdid = if (method == "usb") state.selectedDevice?.udid else settings.selectedDeviceUdid,
+            wifiHost = if (method == "wifi") host.trim() else settings.wifiHost,
         )
         engine.saveSettings(next)
         _state.update { it.copy(settings = next) }
@@ -1344,6 +1355,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (pendingInstallAction == null) return
         DiagLog.event(DiagEvent.DELIVERY_CANCELLED)
         pendingInstallAction = null
+        sharedInstall = null
         _state.update { it.copy(installMethodOpen = false) }
     }
 
@@ -1816,6 +1828,27 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         }
     }
 
+    fun enableWifiSync(device: DeviceInfo) {
+        if (_state.value.wifiSyncBusy || !device.paired || device.connection != "usb") return
+        selectDevice(device)
+        viewModelScope.launch {
+            _state.update { it.copy(wifiSyncBusy = true, deviceMessage = "Проверяем синхронизацию по Wi-Fi…") }
+            val result = suspendRunCatching { withContext(Dispatchers.IO) { engine.devices.enableWifiSync(device.udid) } }
+            val message = result.fold(onSuccess = { info ->
+                val settings = engine.settingsFlow.value
+                if (settings.selectedDeviceUdid == device.udid) {
+                    engine.saveSettings(settings.copy(
+                        selectedDeviceUdid = info.udid, wifiDeviceUdid = info.udid,
+                        wifiDeviceName = info.deviceName ?: "iPhone",
+                        wifiHost = if (settings.wifiDeviceUdid == info.udid) settings.wifiHost else "",
+                    ))
+                }
+                "Синхронизация по Wi-Fi включена. При установке выберите «Установка по Wi-Fi» и введите IP-адрес этого iPhone."
+            }, onFailure = { Errors.localize(it.message.orEmpty()) })
+            _state.update { it.copy(wifiSyncBusy = false, deviceMessage = message) }
+        }
+    }
+
     fun loadInstalled() {
         DiagLog.note("ui", "запросил список приложений на iPhone")
         if (_state.value.installedLoading) return
@@ -2139,8 +2172,24 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     val wifiServer: StateFlow<InstallServer.Serving?> = engine.wifiServer
 
-    fun stopWifiServer() {
-        engine.stopInstallServer()
+    fun stopWifiServer(session: InstallServer.Serving) {
+        if (sharedInstall === session) cancelInstallMethod()
+        engine.stopInstallServer(session)
+    }
+
+    fun chooseSharedInstall(session: InstallServer.Serving, onQueued: () -> Unit) {
+        if (wifiServer.value !== session || pendingInstallAction != null) return
+        sharedInstall = session
+        withInstallMethod(true) {
+            val s = engine.settingsFlow.value
+            val target = pw.appbank.signum.data.jobs.InstallDestination(s.installMethod, s.selectedDeviceUdid, s.wifiHost)
+            if (engine.installShared(session, target)) {
+                DiagLog.event(DiagEvent.WIFI_TO_DEVICE)
+                onQueued()
+            } else {
+                _state.update { it.copy(deviceMessage = "Сеанс передачи уже завершён. Откройте IPA заново.") }
+            }
+        }
     }
 
     fun refreshAuth() {

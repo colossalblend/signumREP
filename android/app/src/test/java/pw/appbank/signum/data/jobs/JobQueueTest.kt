@@ -41,6 +41,41 @@ class JobQueueTest {
         assertEquals(listOf(first, first), seen)
     }
 
+    @Test fun qrHandoffRetainsOwnerVersionAndJobAndOnlyQueuesOnce() = runBlocking {
+        val server = InstallDestination("server", null, "")
+        val phone = InstallDestination("usb", "phone", "")
+        val attempts = mutableListOf<QueuedWork.CatalogInstall>()
+        val queue = JobQueue(destination = { server }) { work, progress ->
+            attempts += work as QueuedWork.CatalogInstall
+            if (work.destination === server) progress(100f, "shared", "Готово")
+        }
+        val id = queue.enqueueCatalog("Demo", "389801252", "org.example", true, true, "2.0", "300", true, "demo@example.org")
+        withTimeout(5_000) { queue.jobsFlow.first { it.single().status == JobStatus.done } }
+        queue.setPaused(true)
+        assertTrue(!queue.installShared(id, "", server))
+        assertTrue(!queue.installShared(id, "", InstallDestination("usb", null, "")))
+        assertTrue(queue.installShared(id, "", phone))
+        assertTrue(!queue.installShared(id, "", phone))
+        assertEquals(1, queue.pendingCount())
+        queue.setPaused(false)
+        withTimeout(5_000) { queue.jobsFlow.first { it.single().status == JobStatus.done } }
+        assertEquals(attempts.first().copy(destination = phone), attempts.last())
+        assertTrue(!queue.installShared(id, "", phone))
+    }
+
+    @Test fun qrHandoffUsesThePreparedLocalFileWithoutSigningItAgain() = runBlocking {
+        val phone = InstallDestination("wifi", "phone", "192.168.10.3")
+        val prepared = CompletableDeferred<QueuedWork.LocalIpa>()
+        val queue = JobQueue(destination = { InstallDestination("server", null, "") }) { work, progress ->
+            val ipa = work as QueuedWork.LocalIpa
+            if (ipa.destination?.method == "server") progress(100f, "shared", "Готово") else prepared.complete(ipa)
+        }
+        val id = queue.enqueueLocal("original.ipa", "Test", true, true)
+        withTimeout(5_000) { queue.jobsFlow.first { it.single().status == JobStatus.done } }
+        assertTrue(queue.installShared(id, "prepared.ipa", phone))
+        assertEquals(QueuedWork.LocalIpa(id, "prepared.ipa", false, true, phone), withTimeout(5_000) { prepared.await() })
+    }
+
     @Test fun cancellingOneTransferDoesNotTerminateQueue() = runBlocking {
         val queue = JobQueue { work, _ ->
             if ((work as QueuedWork.LocalIpa).path.endsWith("a.ipa")) throw kotlinx.coroutines.CancellationException()
@@ -49,6 +84,25 @@ class JobQueueTest {
         local(queue, "b")
         withTimeout(5_000) { queue.jobsFlow.first { list -> list.any { it.status == JobStatus.done } } }
         assertEquals(mapOf("a" to JobStatus.cancelled, "b" to JobStatus.done), queue.snapshot().associate { it.title to it.status })
+    }
+
+    @Test fun wirelessFailureAllowsManualCableRetryOnlyForTheOriginalPhone() = runBlocking {
+        var target = InstallDestination("wifi", "first", "192.168.10.3")
+        val retry = CompletableDeferred<InstallDestination>()
+        val queue = JobQueue(destination = { target }) { work, _ ->
+            val dest = checkNotNull((work as QueuedWork.LocalIpa).destination)
+            if (dest.method == "wifi") error("SIGNUM_2FA_REQUIRED:test")
+            retry.complete(dest)
+        }
+        val id = local(queue, "wifi")
+        withTimeout(5_000) { queue.jobsFlow.first { it.single().status == JobStatus.failed } }
+        target = InstallDestination("usb", "second", "")
+        assertTrue(queue.canRetryOverUsb(id))
+        assertTrue(queue.retryOverUsb(id))
+        val next = withTimeout(5_000) { retry.await() }
+        assertEquals("usb", next.method)
+        assertEquals("first", next.udid)
+        assertTrue(!queue.retryOverUsb(id))
     }
 
     @Test

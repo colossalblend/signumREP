@@ -59,6 +59,8 @@ class SettingsStore(context: Context) {
         proxyPassword = prefs.getString("proxy_password", "") ?: "",
         installMethod = normalizeInstallMethod(prefs.getString("install_method", "usb")),
         wifiHost = prefs.getString("wifi_host", "") ?: "",
+        wifiDeviceUdid = prefs.getString("wifi_device_udid", null),
+        wifiDeviceName = prefs.getString("wifi_device_name", "").orEmpty(),
     )
 
     fun save(settings: AppSettings) {
@@ -86,6 +88,8 @@ class SettingsStore(context: Context) {
             putString("proxy_password", settings.proxyPassword)
             putString("install_method", normalizeInstallMethod(settings.installMethod))
             putString("wifi_host", settings.wifiHost.trim())
+            putString("wifi_device_udid", settings.wifiDeviceUdid)
+            putString("wifi_device_name", settings.wifiDeviceName)
         }
     }
 

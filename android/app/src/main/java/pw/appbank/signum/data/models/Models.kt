@@ -373,6 +373,8 @@ data class AppSettings(
     val installMethod: String = "usb",
     /** IP iPhone для установки напрямую по Wi-Fi (метод wifi). */
     val wifiHost: String = "",
+    val wifiDeviceUdid: String? = null,
+    val wifiDeviceName: String = "",
 ) {
     /**
      * Что на самом деле включено из упрощённого вида. Отдельные флажки по

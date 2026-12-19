@@ -11,6 +11,7 @@ out/ui-*.png. Ошибки сценария и VERDICT проверяет androi
 
 Запуск: python3 scripts/android-ui-scenario.py <package> <out-dir>
 """
+import hashlib
 import json
 import io
 import os
@@ -352,12 +353,18 @@ def share_fixture():
         length = int(re.search(rb"(?im)^Content-Length: (\d+)", head).group(1))
         resource = 'page' if session in path.split('/')[-1] else path.split('/')[-1] or 'help'
         log(f"HTTP {head.split()[1].decode()} {resource}: {len(body)}/{length} bytes")
+        if resource == 'app.ipa':
+            expected = data[offset or 0:]
+            log(f"Fixture: expected {len(expected)} bytes, SHA-256 {hashlib.sha256(expected).hexdigest()}, received {hashlib.sha256(body).hexdigest()}")
+            if offset is not None:
+                assert f"Content-Range: bytes {offset}-{len(data)-1}/{len(data)}".encode() in head
         assert len(body) == length, 'HTTP body truncated'
         return body
     try:
         help_page = get("/").decode()
         assert "Откройте ссылку целиком" in help_page and session not in help_page
-        assert b"/app.ipa" in get(f"/{session}")
+        page = get(f"/{session}").decode()
+        assert '/app.ipa' in page and 'itms-services:' not in page and 'Перейти к установке' in page
         assets = plistlib.loads(get(f"/{session}/manifest.plist"))["items"][0]["assets"]
         assert assets[0]["url"] == f"http://{host}:{port}/{session}/app.ipa"
         assert get(f"/{session}/app.ipa") == data
@@ -368,6 +375,19 @@ def share_fixture():
         assert all(value not in events for value in (host, session, name, "smoke@example.invalid", "FixtureOnly"))
         log("Wi-Fi diagnostics include transfer stages and exclude fixture identifiers: OK")
         log("IPA import, manifest, full and resumed delivery: OK")
+        if not find(nodes, "Перейти к установке"):
+            swipe_up()
+            nodes = dump()
+        assert tap_label("Перейти к установке", nodes=nodes), 'No QR handoff action'
+        nodes = wait_until(lambda ns: find(ns, "Установка готового IPA"), 12, every=1)
+        assert find(nodes, "Установка готового IPA") and find(nodes, "Установка по USB")
+        assert not find(nodes, wifi) and not find(nodes, "Установка по Wi-Fi", exact=True)
+        step("08e-ipa-install-handoff")
+        adb("shell", "input", "keyevent", "4")
+        nodes = wait_until(endpoint, 12, every=1)
+        assert endpoint(nodes) and endpoint(nodes).groups() == match.groups(), 'QR link changed after cancellation'
+        assert get(f"/{session}/app.ipa", 65536) == data[65536:]
+        log("QR to device chooser, cancellation and reuse of the same IPA: OK")
     finally:
         adb("shell", "input", "keyevent", "4")
         adb("shell", "rm", "-f", remote)

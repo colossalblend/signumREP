@@ -1,14 +1,6 @@
 package pw.appbank.signum.data.device
 
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.net.SocketTimeoutException
-
-/**
- * Транспорт под usbmux-протокол. USB-вариант гоняет кадры через bulk-endpoints,
- * Wi-Fi-вариант — через TCP-сокет на порт 27015 (там iPhone принимает тот же
- * бинарный протокол, когда включена «синхронизация по Wi-Fi» в iTunes/Finder).
- */
+/** Кадры usbmux на физическом USB. По сети службы iPhone работают поверх TCP напрямую. */
 interface MuxLink : AutoCloseable {
     /** Отправить кадр целиком (транспорт сам решает про ZLP и т.п.). */
     fun write(packet: ByteArray)
@@ -41,39 +33,8 @@ class UsbLink(private val usb: ClaimedAppleUsb, private val checkActive: (() -> 
     override fun close() {}
 }
 
-/** Wi-Fi транспорт: iPhone слушает usbmux-протокол на TCP-порту 27015. */
-class TcpLink(
-    private val host: String,
-    private val port: Int,
-    connectTimeoutMs: Int = 4_000,
-) : MuxLink {
-    private val socket = Socket()
-
-    init {
-        socket.tcpNoDelay = true
-        socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
-    }
-
-    override fun write(packet: ByteArray) {
-        val out = socket.getOutputStream()
-        out.write(packet)
-        out.flush()
-    }
-
-    override fun read(into: ByteArray, timeoutMs: Int): Int {
-        socket.soTimeout = timeoutMs.coerceAtLeast(1)
-        return try {
-            socket.getInputStream().read(into).also {
-                if (it < 0) throw java.io.EOFException("iPhone закрыл соединение по Wi-Fi.")
-            }
-        } catch (e: SocketTimeoutException) {
-            -1
-        }
-        // Обрыв (EOF/reset) вылетит IOException наружу — так вызывающий цикл
-        // не крутится впустую до конца дедлайна.
-    }
-
-    override fun close() {
-        runCatching { socket.close() }
-    }
+interface DeviceStream : AutoCloseable {
+    fun write(data: ByteArray)
+    fun read(max: Int, timeoutMs: Int): ByteArray
+    fun readExact(count: Int, timeoutMs: Int): ByteArray
 }

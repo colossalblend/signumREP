@@ -149,6 +149,8 @@ fun DevicesScreen(vm: SignumViewModel) {
                         onSelect = { vm.selectDevice(d) },
                         onTrust = { vm.selectDevice(d); vm.trust() },
                         onAccess = { vm.selectDevice(d); vm.requestUsb() },
+                        onEnableWifi = { vm.enableWifiSync(d) },
+                        wifiBusy = s.wifiSyncBusy,
                         previewService = vm.engine.devices,
                     )
                 }
@@ -236,6 +238,8 @@ private fun DeviceCard(
     onSelect: () -> Unit,
     onTrust: () -> Unit,
     onAccess: () -> Unit,
+    onEnableWifi: () -> Unit,
+    wifiBusy: Boolean,
     previewService: DeviceService,
 ) {
     val c = signumColors
@@ -336,6 +340,10 @@ private fun DeviceCard(
             SecondaryButton(stringResource(R.string.dev_razreshit_dostup_k_usb), onClick = onAccess, modifier = Modifier.fillMaxWidth())
         } else {
             Spacer(Modifier.height(4.dp))
+            if (d.connection == "usb") {
+                SecondaryButton("Включить синхронизацию по Wi-Fi", onClick = onEnableWifi,
+                    enabled = !wifiBusy, modifier = Modifier.fillMaxWidth())
+            }
             TextAction(stringResource(R.string.dev_perepodklyuchit_doverie), onClick = onTrust, color = c.muted)
         }
     }

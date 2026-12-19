@@ -438,7 +438,7 @@
     <string name="im_iphone_ne_nayden_podklyuchite">iPhone не найден — подключите кабель и попробуйте снова</string>
     <string name="im_iphone_nayden">iPhone найден</string>
     <string name="im_wi_fi_server">Wi-Fi сервер</string>
-    <string name="im_qr_kod_i_ssylka">QR-код и ссылка: iPhone скачает и установит приложение сам</string>
+    <string name="im_qr_kod_i_ssylka">QR-код и ссылка для скачивания IPA в Safari</string>
     <string name="im_kabel_ne_nuzhen">Кабель не нужен</string>
     <string name="im_povtorit_poisk">Повторить поиск</string>
     <!-- ActivationSheet -->
@@ -579,7 +579,7 @@
     <string name="eng_peresobiraem_fayl">Пересобираем файл…</string>
     <string name="eng_sohraneno">Сохранено: %1$s</string>
     <string name="eng_podklyuchaem_iphone">Подключаем iPhone…</string>
-    <string name="eng_ukazhite_ip_iphone_v">Укажите IP iPhone в настройках: Настройки → Установка → Wi-Fi напрямую</string>
+    <string name="eng_ukazhite_ip_iphone_v">Укажите адрес iPhone при выборе установки по Wi-Fi. На iPhone откройте «Настройки → Wi-Fi → ⓘ».</string>
     <string name="eng_wi_fi_server_otkroyte">Wi-Fi сервер: %1$s — откройте ссылку на iPhone и нажмите «Установить»</string>
     <string name="eng_fayl_ipa_ne_nayden">Файл IPA не найден</string>
     <string name="eng_gotovim_fayl">Готовим файл…</string>

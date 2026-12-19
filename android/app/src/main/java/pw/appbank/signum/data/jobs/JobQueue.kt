@@ -124,15 +124,17 @@ class JobQueue(
             if (cancelledIds.contains(id)) {
                 finishCancelled(id)
             } else {
-                update(id) {
-                    it.copy(
-                        status = JobStatus.done,
-                        percent = 100f,
-                        message = if (it.phase == "done" || it.phase == "shared") it.message else "Готово",
-                        phase = if (it.phase == "shared") "shared" else "done",
-                    )
+                synchronized(lock) {
+                    update(id) {
+                        it.copy(
+                            status = JobStatus.done,
+                            percent = 100f,
+                            message = if (it.phase == "done" || it.phase == "shared") it.message else "Готово",
+                            phase = if (it.phase == "shared") "shared" else "done",
+                        )
+                    }
+                    pushHistory(id, "done")
                 }
-                pushHistory(id, "done")
             }
         } catch (e: CancellationException) {
             // Локальная отмена одного задания не должна останавливать весь worker.
@@ -249,6 +251,47 @@ class JobQueue(
         val cur = jobs[id] ?: return false
         if (cur.status != JobStatus.failed && cur.status != JobStatus.cancelled) return false
         if (works[id] == null) return false
+        requeue(id)
+    }
+
+    private fun wifiTarget(id: String): InstallDestination? {
+        val target = when (val work = works[id]) {
+            is QueuedWork.LocalIpa -> work.destination
+            is QueuedWork.CatalogInstall -> work.destination
+            null -> null
+        }
+        return target?.takeIf { it.method == "wifi" && !it.udid.isNullOrBlank() }
+    }
+
+    fun canRetryOverUsb(id: String): Boolean = jobs[id]?.status == JobStatus.failed && wifiTarget(id) != null
+
+    /** A manual cable retry always waits for the same paired phone, even after a selection change. */
+    fun retryOverUsb(id: String): Boolean = synchronized(lock) {
+        if (jobs[id]?.status != JobStatus.failed) return false
+        val previous = wifiTarget(id) ?: return false
+        val target = InstallDestination("usb", previous.udid, "")
+        works[id] = when (val work = works[id]) {
+            is QueuedWork.CatalogInstall -> work.copy(destination = target)
+            is QueuedWork.LocalIpa -> work.copy(destination = target)
+            null -> return false
+        }
+        requeue(id)
+    }
+
+    /** Keep the original Store owner, version and verified download, or the exact local file. */
+    internal fun installShared(id: String, path: String, target: InstallDestination): Boolean = synchronized(lock) {
+        if (target.method !in setOf("usb", "wifi") || target.udid.isNullOrBlank()) return false
+        val job = jobs[id] ?: return false
+        if (job.status != JobStatus.done || job.phase != "shared") return false
+        works[id] = when (val work = works[id]) {
+            is QueuedWork.CatalogInstall -> work.copy(destination = target)
+            is QueuedWork.LocalIpa -> work.copy(path = path, sign = false, destination = target)
+            null -> return false
+        }
+        requeue(id)
+    }
+
+    private fun requeue(id: String): Boolean {
         cancelledIds.remove(id)
         if (id !in pending) pending.add(id)
         update(id) {
@@ -262,7 +305,7 @@ class JobQueue(
             )
         }
         wake.trySend(Unit)
-        true
+        return true
     }
 
     /** «Повторить все ошибки». Возвращает, сколько дел снова в очереди. */
@@ -392,7 +435,8 @@ class JobQueue(
         val next = synchronized(lock) {
             // Одно и то же завершение не пишем дважды подряд.
             val top = history.firstOrNull()
-            if (top != null && top.id == id && top.status == status) return
+            if (top != null && top.id == id && top.status == status && top.kind != "shared") return
+            if (job.phase != "shared") history.removeAll { it.id == id && it.kind == "shared" }
             history.add(
                 0,
                 ActionHistoryEntry(
@@ -400,7 +444,7 @@ class JobQueue(
                     title = job.title,
                     subtitle = job.subtitle,
                     status = status,
-                    kind = job.kind.name,
+                    kind = if (job.phase == "shared") "shared" else job.kind.name,
                     finishedAt = System.currentTimeMillis(),
                 ),
             )

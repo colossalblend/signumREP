@@ -16,7 +16,6 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -32,12 +31,8 @@ class InstallServer {
         val port: Int,
         val url: String,
         val startedAt: Long = System.currentTimeMillis(),
-    ) {
-        val manifestUrl: String get() = "$url/manifest.plist"
-        val installUrl: String
-            get() = "itms-services://?action=install-manifest&url=" +
-                URLEncoder.encode(manifestUrl, "UTF-8")
-    }
+        val jobId: String = "",
+    )
 
     private val serving = AtomicReference<Serving?>(null)
     private var serverSocket: ServerSocket? = null
@@ -46,7 +41,7 @@ class InstallServer {
     val current: Serving? get() = serving.get()
 
     @Synchronized
-    fun start(ipa: File, title: String, bundleId: String, version: String): Serving {
+    fun start(ipa: File, title: String, bundleId: String, version: String, jobId: String): Serving {
         check(current == null) { "Сначала завершите предыдущую передачу по Wi-Fi, затем повторите задачу." }
         check(ipa.isFile && ipa.length() > 0) { "Файл IPA недоступен. Выберите его заново." }
         check(bundleId.isNotBlank()) { "Не удалось определить приложение в IPA. Выберите другой файл." }
@@ -54,7 +49,7 @@ class InstallServer {
             ?: error("Android не подключён к Wi-Fi (локальный IP не найден). Подключитесь к одной сети с iPhone.")
         val ss = ServerSocket(0, 8, InetAddress.getByName(ip))
         val s = Serving(ipa, title.ifBlank { "Приложение" }, bundleId, version, ss.localPort,
-            "http://$ip:${ss.localPort}/${java.util.UUID.randomUUID()}")
+            "http://$ip:${ss.localPort}/${java.util.UUID.randomUUID()}", jobId = jobId)
         serverSocket = ss
         serving.set(s)
         DiagLog.event(DiagEvent.WIFI_READY)
@@ -174,8 +169,6 @@ class InstallServer {
             title = escapeHtml(s.title),
             version = escapeHtml(s.version),
             size = size,
-            qrDataUri = qrPngDataUri(s.url),
-            installUrl = escapeHtml(s.installUrl),
             pageUrl = s.url,
         )
         respond(out, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8), headOnly)
@@ -224,6 +217,7 @@ class InstallServer {
         val head = buildString {
             append("HTTP/1.1 ${if (partial) "206 Partial Content" else "200 OK"}\r\n")
             append("Content-Type: application/octet-stream\r\n")
+            append("Content-Disposition: attachment; filename=\"app.ipa\"\r\n")
             append("Content-Length: $bodyLen\r\n")
             if (partial) append("Content-Range: bytes ${range.first}-${range.last}/$len\r\n")
             append("Accept-Ranges: bytes\r\n")
@@ -285,11 +279,6 @@ class InstallServer {
         return bos.toByteArray()
     }
 
-    private fun qrPngDataUri(text: String): String {
-        val png = qrPngBytes(text)
-        return "data:image/png;base64," + android.util.Base64.encodeToString(png, android.util.Base64.NO_WRAP)
-    }
-
     private fun escapeHtml(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
@@ -312,8 +301,6 @@ class InstallServer {
         title: String,
         version: String,
         size: String,
-        qrDataUri: String,
-        installUrl: String,
         pageUrl: String,
     ): String = """
 <!DOCTYPE html>
@@ -321,7 +308,8 @@ class InstallServer {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Signum · Установка</title>
+<title>Signum · Передача IPA</title>
+<meta name="referrer" content="no-referrer">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body {
@@ -372,21 +360,7 @@ class InstallServer {
     transition: transform .12s ease, box-shadow .12s ease;
   }
   .install:active { transform: scale(.975); box-shadow: 0 6px 18px rgba(61,123,255,.30); }
-  .qr-wrap { text-align: center; margin: 22px 0 8px; }
-  .qr-wrap img {
-    width: 190px; height: 190px;
-    border-radius: 18px;
-    background: #fff; padding: 9px;
-    box-shadow: 0 8px 28px rgba(0,0,0,.4);
-  }
-  .qr-hint { text-align: center; font-size: 12.5px; color: #737b90; line-height: 1.55; }
-  .link {
-    margin-top: 16px; padding: 12px 14px;
-    background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.07);
-    border-radius: 12px; font-size: 13px; color: #aab3c8;
-    text-align: center; word-break: break-all;
-  }
-  .save { display: block; text-align: center; color: #a4caff; padding: 12px; font-size: 15px; }
+  @media (prefers-reduced-motion: reduce) { .install, .install:active { transition: none; transform: none; } }
   .foot { margin-top: 18px; text-align: center; font-size: 13px; color: #aab3c8; line-height: 1.6; }
 </style>
 </head>
@@ -396,13 +370,9 @@ class InstallServer {
     <div class="app-icon">${title.take(1).uppercase()}</div>
     <h1>$title</h1>
     <div class="meta">версия <b>$version</b> · <b>$size</b></div>
-    <a class="install" href="$installUrl">Установить на iPhone</a>
-    <a class="save" href="$pageUrl/app.ipa" download="app.ipa">Скачать файл IPA</a>
-    <p class="foot">Если iOS требует HTTPS или отклоняет установку по ссылке, подключите iPhone к Signum по USB.</p>
-    <div class="qr-wrap"><img src="$qrDataUri" alt="QR"></div>
-    <div class="qr-hint">Наведите камеру iPhone на код,<br>или откройте ссылку в Safari на этом телефоне</div>
-    <div class="link">$pageUrl</div>
-    <div class="foot">Телефон и устройство с Signum должны быть<br>в одной Wi-Fi сети. Не закрывайте Signum до конца установки.</div>
+    <a class="install" href="$pageUrl/app.ipa" download="app.ipa">Скачать файл IPA</a>
+    <p class="foot">Safari сохранит IPA в «Файлы». Скачивание по этой ссылке не запускает установку и не открывает iTunes.</p>
+    <p class="foot"><b>Как установить приложение</b><br>На Android в окне с QR-кодом нажмите «Перейти к установке». Выберите USB или ранее сопряжённый iPhone по Wi-Fi. Скачивать файл повторно не нужно.</p>
   </div>
 </body>
 </html>
