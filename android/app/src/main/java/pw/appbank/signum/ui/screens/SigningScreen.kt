@@ -132,7 +132,7 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                         Text(meta.name, color = c.text, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(file.name.substringAfter('-'), color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    TextAction(stringResource(R.string.sign_ubrat), onClick = vm::clearPickedIpa, color = c.muted)
+                    TextAction(stringResource(R.string.sign_ubrat), onClick = vm::clearPickedIpa, enabled = !s.signBusy, color = c.muted)
                 }
                 Spacer(Modifier.height(10.dp))
                 InfoRow("Bundle ID", meta.bundleId)

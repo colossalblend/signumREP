@@ -5,7 +5,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import pw.appbank.signum.data.api.DebugDump
+import pw.appbank.signum.data.apple.appleSessionRedirect
 import pw.appbank.signum.data.api.Http
 
 /**
@@ -63,11 +63,11 @@ internal class CommerceSession(private val cookies: MutableMap<String, String>) 
             val body = resp.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
             storeSetCookies(resp.headers("Set-Cookie"))
             resp.header("x-set-apple-store-front")?.takeIf { it.isNotBlank() }?.let { storeFront = it }
-            DebugDump.writeText("region-last.txt", "url=$url st=${resp.code}\n${body.take(600)}")
             val location = resp.header("Location")
             if (resp.code in 300..399 && !location.isNullOrBlank() && hops < 8) {
                 // Клиент Http.apple редиректы не ходит сам, а вход в Apple ID без них не собрать.
-                return@use call("GET", resolveUrl(url, location), null, hops + 1)
+                val next = appleSessionRedirect(url, location) ?: error("Не удалось проверить адрес сервиса Apple.")
+                return@use call("GET", next, null, hops + 1)
             }
             Hop(resp.code, body)
         }
@@ -401,16 +401,6 @@ internal class CommerceSession(private val cookies: MutableMap<String, String>) 
         private val COOKIE_ATTRS = setOf(
             "expires", "max-age", "path", "domain", "secure", "httponly", "samesite",
         )
-
-        private fun resolveUrl(base: String, location: String): String = when {
-            location.startsWith("http://") || location.startsWith("https://") -> location
-            location.startsWith("//") -> "https:$location"
-            location.startsWith("/") -> {
-                val uri = java.net.URI(base)
-                "${uri.scheme}://${uri.host}$location"
-            }
-            else -> location
-        }
 
         /** Имя в платёжной форме Apple принимает только латиницей. */
         private fun latinName(raw: String, fallback: String): String {

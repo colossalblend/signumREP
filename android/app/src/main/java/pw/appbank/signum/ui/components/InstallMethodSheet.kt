@@ -51,6 +51,7 @@ fun InstallMethodSheet(
     onPick: (method: String) -> Unit,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
+    deviceMessage: String = "",
 ) {
     val c = signumColors
     val connection = device?.connection?.lowercase()
@@ -93,6 +94,7 @@ fun InstallMethodSheet(
             Text(
                 when {
                     detecting -> stringResource(R.string.im_ischem_iphone)
+                    deviceMessage.isNotBlank() -> deviceMessage
                     usbReady -> "Выбрано устройство: $name"
                     device != null -> "$name не подключён по USB."
                     else -> "Подключение по USB не подтверждено. Можно передать файл по Wi-Fi."

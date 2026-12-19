@@ -253,7 +253,8 @@ sealed interface InstallMethod {
 class IpaInstaller(
     private val devices: DeviceService,
 ) {
-    fun install(ipa: File, method: InstallMethod = InstallMethod.Usb, expectedUdid: String? = null, onProgress: (Float, String) -> Unit) {
+    fun install(ipa: File, method: InstallMethod = InstallMethod.Usb, expectedUdid: String? = null,
+                onIdentified: (String) -> Unit = {}, onProgress: (Float, String) -> Unit) {
         if (!ipa.exists() || ipa.length() < 1000) error("Файл приложения не найден")
         val pkg = readInstallPackage(ipa)
         val remote = "PublicStaging/Signum-${UUID.randomUUID()}.ipa"
@@ -273,6 +274,7 @@ class IpaInstaller(
             val info = lock.readInfo()
             requireTargetDevice(target?.takeUnless { it.startsWith("usb-") }, info.udid)
             target = info.udid
+            onIdentified(info.udid)
             onProgress(72f, "Сессия с ${info.deviceName ?: "iPhone"}…")
             lock.startSession(info.udid, mux)
             pkg.checkDevice(info.productVersion, lock.freeStorage())
@@ -284,6 +286,7 @@ class IpaInstaller(
                 }
                 onProgress(92f, "Устанавливаем…")
                 val inst = ServicePlist(lock.openService("com.apple.mobile.installation_proxy", mux, info.udid))
+                onProgress(92f, "Отправляем запрос на установку…")
                 submitted = true
                 installPackage(inst, remote, pkg.options, onProgress)
             } finally {

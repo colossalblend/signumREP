@@ -399,6 +399,7 @@ fun SignumRoot(engine: SignumEngine) {
                 }
                 InstallMethodSheet(
                     device = target?.takeIf { state.deviceMessage.isBlank() },
+                    deviceMessage = state.deviceMessage,
                     detecting = state.devicesLoading,
                     onPick = { method ->
                         val latest = vm.state.value

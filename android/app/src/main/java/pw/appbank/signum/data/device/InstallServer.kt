@@ -40,6 +40,7 @@ class InstallServer {
 
     private val serving = AtomicReference<Serving?>(null)
     private var serverSocket: ServerSocket? = null
+    private val connections = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
 
     val current: Serving? get() = serving.get()
 
@@ -61,9 +62,10 @@ class InstallServer {
 
     @Synchronized
     fun stop() {
+        serving.set(null)
         runCatching { serverSocket?.close() }
         serverSocket = null
-        serving.set(null)
+        connections.forEach { socket -> runCatching { socket.close() } }
     }
 
     private fun acceptLoop(ss: ServerSocket, session: Serving) {
@@ -78,7 +80,16 @@ class InstallServer {
                 runCatching { client.close() }
                 continue
             }
-            Thread({ try { handle(client, session) } finally { slots.release() } }, "signum-install-conn").start()
+            connections.add(client)
+            Thread({
+                try {
+                    if (serving.get() === session) handle(client, session)
+                    else runCatching { client.close() }
+                } finally {
+                    connections.remove(client)
+                    slots.release()
+                }
+            }, "signum-install-conn").start()
         }
     }
 

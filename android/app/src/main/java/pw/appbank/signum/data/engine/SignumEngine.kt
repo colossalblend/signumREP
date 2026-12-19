@@ -664,26 +664,33 @@ class SignumEngine(context: Context) {
                 if (host.isEmpty()) {
                     error(str(R.string.eng_ukazhite_ip_iphone_v))
                 }
-                installer.install(ipa, InstallMethod.WifiDevice(host), destination.udid) { pct, msg ->
+                installer.install(ipa, InstallMethod.WifiDevice(host), destination.udid, destination::bind) { pct, msg ->
                     onProgress(pct, "install", msg)
                 }
             }
             "server" -> {
+                // A batch shares one app at a time. Never replace the link while it is in use.
+                while (_wifiServer.value != null) {
+                    onProgress(90f, "device", "Завершите предыдущую передачу по Wi-Fi, чтобы получить следующую ссылку.")
+                    Thread.sleep(500)
+                }
                 val meta = runCatching { IpaTweaks.metadata(ipa) }.getOrNull()
+                onProgress(95f, "device", "Готовим ссылку для передачи IPA…")
                 val serving = installServer.start(
                     ipa = ipa,
                     title = meta?.name?.takeIf { !it.isNullOrBlank() } ?: title.ifBlank { ipa.nameWithoutExtension },
                     bundleId = meta?.bundleId.orEmpty(),
                     version = meta?.version?.takeIf { !it.isNullOrBlank() } ?: "1.0",
                 )
-                _wifiServer.value = serving
-                onProgress(
-                    100f,
-                    "shared",
-                    "Ссылка подготовлена. Откройте QR-код на iPhone и проверьте установку на устройстве.",
-                )
+                try {
+                    onProgress(100f, "shared", "Ссылка подготовлена. Откройте QR-код на iPhone и проверьте установку на устройстве.")
+                    _wifiServer.value = serving
+                } catch (e: Exception) {
+                    installServer.stop()
+                    throw e
+                }
             }
-            else -> installer.install(ipa, expectedUdid = destination.udid) { pct, msg ->
+            else -> installer.install(ipa, expectedUdid = destination.udid, onIdentified = destination::bind) { pct, msg ->
                 onProgress(pct, "install", msg)
             }
         }

@@ -11,6 +11,10 @@ object AutoLog {
         val t = text.lowercase()
         fun has(vararg needles: String) = needles.any { it in t }
         return when {
+            has("на android недостаточно места", "на телефоне недостаточно места") -> DiagEvent.LOCAL_STORAGE_FULL
+            has("слишком много запросов к apple", "слишком много попыток") -> DiagEvent.STORE_RATE_LIMITED
+            has("сервис apple временно недоступен") -> DiagEvent.STORE_UNAVAILABLE
+            has("после отправки ipa", "iphone не подтвердил установку") -> DiagEvent.INSTALL_UNCONFIRMED
             // Вложенная причина установки точнее общей ошибки installation_proxy.
             has("no space left on device", "nsposixerrordomain code=28", "nscocoaerrordomain code=640",
                 "enospc", "notenoughspace", "insufficientstorage", "insufficient space", "недостаточно места", "нехватки места") ->
@@ -23,6 +27,8 @@ object AutoLog {
                 "zipmetadata", "invalid archive", "invalidpackage", "не смог прочитать пакет", "внутри ipa",
                 "не указан идентификатор приложения", "не указан исполняемый файл приложения") ->
                 DiagEvent.INSTALL_PACKAGE_INVALID
+            has("applicationverificationfailed", "при проверке подписи", "не подтвердил подпись", "профиль подписи",
+                "профилем подписи", "сертификат приложения", "подпись не совпадает") -> DiagEvent.APP_VERIFICATION_FAILED
             has("apiinternalerror") -> DiagEvent.INSTALL_API_INTERNAL
             has("could not be found in the keyring", "errkeynotfound") ->
                 DiagEvent.KEYRING_ITEM_MISSING
@@ -46,8 +52,6 @@ object AutoLog {
                 DiagEvent.DEVICE_NOT_FOUND
             has("не удалось установить доверие", "pairing", "trust") ->
                 DiagEvent.DEVICE_TRUST_FAILED
-            has("applicationverificationfailed", "при проверке") ->
-                DiagEvent.APP_VERIFICATION_FAILED
             has("timeout", "timed out", "не ответил вовремя") ->
                 DiagEvent.NETWORK_TIMEOUT
             has("unable to resolve host", "connection reset", "не удалось подключиться") ->

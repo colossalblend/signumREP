@@ -50,6 +50,8 @@ class DiagFilterTest {
         assertEquals(DiagEvent.INSTALL_DEVICE_FULL, AutoLog.classify("APIInternalError No space left on device"))
         assertEquals(DiagEvent.INSTALL_INCOMPATIBLE, AutoLog.classify("APIInternalError DeviceOSVersionTooLow"))
         assertEquals(DiagEvent.INSTALL_PACKAGE_INVALID, AutoLog.classify("APIInternalError PackageExtractionFailed"))
+        assertEquals(DiagEvent.LOCAL_STORAGE_FULL, AutoLog.classify("На Android недостаточно места для IPA. ENOSPC"))
+        assertEquals(DiagEvent.APP_VERIFICATION_FAILED, AutoLog.classify("APIInternalError ApplicationVerificationFailed"))
     }
 
     @Test fun logcatAllowsPaddingButNeverArbitraryMessages() {

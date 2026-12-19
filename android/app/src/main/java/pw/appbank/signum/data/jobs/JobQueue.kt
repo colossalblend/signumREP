@@ -22,7 +22,17 @@ import java.util.concurrent.ConcurrentHashMap
 
 class JobCancelledException : Exception("Отменено")
 
-data class InstallDestination(val method: String, val udid: String?, val host: String)
+class InstallDestination(val method: String, udid: String?, val host: String) {
+    @Volatile var udid: String? = udid
+        private set
+
+    // The USB handle is valid only until disconnect. Retain the checked UDID for retries.
+    fun bind(actual: String) {
+        require(actual.isNotBlank() && !actual.startsWith("usb-"))
+        pw.appbank.signum.data.device.requireTargetDevice(udid?.takeUnless { it.startsWith("usb-") }, actual)
+        udid = actual
+    }
+}
 
 sealed class QueuedWork {
     data class CatalogInstall(

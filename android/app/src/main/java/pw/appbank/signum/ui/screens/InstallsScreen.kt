@@ -442,11 +442,11 @@ private fun historyStatus(status: String, kind: String): String = when (status) 
 private fun errorHint(message: String): String {
     val value = message.lowercase()
     val next = when {
-        "apiinternalerror" in value -> "Настройки → Запись для поддержки → Отправить отчёт."
+        "apiinternalerror" in value -> "В настройках включите запись для поддержки, повторите ошибку и нажмите «Отправить отчёт»."
         "подпись" in value || "источник ipa" in value -> "Проверьте подпись файла и срок действия сертификата."
-        "мест" in value && "iphone" in value -> "Освободите место в хранилище iPhone."
+        "места" in value && "iphone" in value -> "Освободите место в хранилище iPhone."
         "apple id" in value || "сесс" in value || "войдите" in value || "2fa" in value -> stringResource(R.string.inst_otkroyte_akkaunt_obnovite_vhod)
-        "мест" in value || "space" in value || "disk" in value -> stringResource(R.string.inst_osvobodite_mesto_na_telefone)
+        "места" in value || "space" in value || "disk" in value -> stringResource(R.string.inst_osvobodite_mesto_na_telefone)
         "сеть" in value || "network" in value || "timeout" in value || "интернет" in value -> stringResource(R.string.inst_proverte_internet_i_povtorite)
         "верси" in value || "ios" in value || "совместим" in value -> stringResource(R.string.inst_proverte_minimalnuyu_versiyu_ios)
         "iphone" in value || "устройств" in value || "подключ" in value -> stringResource(R.string.inst_razblokiruyte_iphone_proverte_kabel)

@@ -120,6 +120,7 @@ object Http {
         .addInterceptor(diagInterceptor)
         .addInterceptor(retryInterceptor)
         .connectionPool(applePool)
+        .retryOnConnectionFailure(false)
         .callTimeout(90, TimeUnit.SECONDS)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)

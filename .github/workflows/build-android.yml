@@ -133,7 +133,7 @@ jobs:
           print(summary)
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
               print('JVM:', summary, file=out)
-          for name in ['IpaDeliveryTest', 'NativeEngineFlowTest', 'InstallServerTest', 'InstallFailureTest', 'JobQueueTest', 'DiagFilterTest']:
+          for name in ['IpaDeliveryTest', 'NativeEngineFlowTest', 'InstallServerTest', 'InstallFailureTest', 'JobQueueTest', 'DiagFilterTest', 'AppleSessionRedirectTest']:
               suite = next(s for s in suites if s.attrib['name'].endswith('.' + name))
               print(name, suite.attrib['tests'], 'tests')
               assert int(suite.attrib['tests']) and not int(suite.attrib['skipped'])
@@ -191,6 +191,16 @@ jobs:
           sha256sum "out/${version}-${code}.apk" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "ARTIFACT=android/out/${version}-${code}.apk" >> "$GITHUB_ENV"
           ls -l out
+
+      - name: Check upgrade signature against published build 46
+        if: github.event_name != 'pull_request'
+        run: |
+          curl --retry 3 -fsSL https://github.com/colossalblend/signumREP/releases/download/android-1.2.5-build-46/1.2.5-46.apk -o "$RUNNER_TEMP/previous.apk"
+          echo "8fc9eb1ce0184a13dc3217df5ea5fe31e0379bb210143f255497c36d18004dfe  $RUNNER_TEMP/previous.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs "$RUNNER_TEMP/previous.apk" > "$RUNNER_TEMP/previous-signatures.txt"
+          signer='^Signer #1 certificate SHA-256 digest:'
+          grep -E "$signer" "$RUNNER_TEMP/previous-signatures.txt" > "$RUNNER_TEMP/previous-cert.txt"
+          grep -E "$signer" "$RUNNER_TEMP/apk-signatures.txt" | diff -u "$RUNNER_TEMP/previous-cert.txt" -
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

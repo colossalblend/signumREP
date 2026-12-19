@@ -29,15 +29,15 @@ object Plist {
         if (xml != null) {
             return try {
                 XMLPropertyListParser.parse(ByteArrayInputStream(xml.toByteArray()))
-            } catch (e: Exception) {
-                pw.appbank.signum.data.api.DebugDump.logFail("SignumPlist", bytes, e)
+            } catch (_: Exception) {
+                pw.appbank.signum.data.api.DiagLog.event(pw.appbank.signum.data.api.DiagEvent.PLIST_INVALID)
                 error("Apple вернул неожиданный ответ. Повторите вход.")
             }
         }
         return try {
             PropertyListParser.parse(ByteArrayInputStream(bytes))
-        } catch (e: Exception) {
-            pw.appbank.signum.data.api.DebugDump.logFail("SignumPlist", bytes, e)
+        } catch (_: Exception) {
+            pw.appbank.signum.data.api.DiagLog.event(pw.appbank.signum.data.api.DiagEvent.PLIST_INVALID)
             if (raw.contains("<html", ignoreCase = true) || raw.contains("DOCTYPE html", ignoreCase = true)) {
                 error("Apple вернул HTML вместо данных. Проверьте интернет и повторите вход.")
             }

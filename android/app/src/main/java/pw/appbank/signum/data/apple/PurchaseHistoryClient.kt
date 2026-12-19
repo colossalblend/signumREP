@@ -12,7 +12,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import pw.appbank.signum.data.api.DebugDump
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import pw.appbank.signum.data.api.Http
 import pw.appbank.signum.data.api.SignumJson
 import pw.appbank.signum.data.api.anyStr
@@ -34,6 +34,15 @@ import java.util.UUID
                                                                                            
                            
    
+internal fun appleSessionRedirect(base: String, location: String): String? {
+    val url = base.toHttpUrlOrNull()?.resolve(location) ?: return null
+    if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+    val allowed = url.host in setOf("idmsa.apple.com", "appleid.apple.com", "account.apple.com", "gsa.apple.com",
+        "reportaproblem.apple.com", "itunes.apple.com", "auth.apps.apple.com", "buy.apps.apple.com",
+        "amp-account.apps.apple.com", "apps.apple.com") || url.host.endsWith(".itunes.apple.com")
+    return url.toString().takeIf { allowed }
+}
+
 class PurchaseHistoryClient(
     private val store: SettingsStore,
 ) {
@@ -141,18 +150,17 @@ class PurchaseHistoryClient(
 
         if (pending != null && pending!!.matches(mail) && !pending!!.expired()) {
             if (forceRefresh) {
-                runCatching {
-                    val session = IdmsaSession.fromPending(pending!!)
-                    pending = session.arm2fa(mail)
-                    savePending(mail, pending!!)
-                }
+                val session = IdmsaSession.fromPending(pending!!)
+                pending = session.arm2fa(mail)
+                savePending(mail, pending!!)
             }
             return PurchaseHistoryResult(
                 email = mail,
                 count = 0,
                 apps = emptyList(),
                 needs2fa = true,
-                message = "Введите 6-значный код с iPhone для истории покупок.",
+                message = if (pending?.preferPhone == true) "Введите 6-значный код из SMS для истории покупок."
+                    else "Введите 6-значный код с доверенного устройства для истории покупок.",
             )
         }
 
@@ -232,7 +240,8 @@ class PurchaseHistoryClient(
                     count = 0,
                     apps = emptyList(),
                     needs2fa = true,
-                    message = "Введите 6-значный код с iPhone для истории покупок.",
+                    message = if (pending?.preferPhone == true) "Введите 6-значный код из SMS для истории покупок."
+                        else "Введите 6-значный код с доверенного устройства для истории покупок.",
                 )
             }
             complete.status == 401 || complete.status == 403 -> error(classifyAuth(complete.body))
@@ -557,7 +566,7 @@ class PurchaseHistoryClient(
                     val info = runCatching { JSONObject(resp.body.ifBlank { "{}" }) }.getOrNull()
                     val phones = info?.optJSONArray("trustedPhoneNumbers")
                     if (phones != null && phones.length() > 0) {
-                        phoneId = phones.optJSONObject(0)?.optLong("id")
+                        phoneId = phones.optJSONObject(0)?.optLong("id")?.takeIf { it > 0L }
                     }
                     val devices = info?.optJSONArray("trustedDevices")
                     val hasDevices = (devices?.length() ?: 0) > 0 || info?.optBoolean("noTrustedDevices", true) == false
@@ -565,9 +574,10 @@ class PurchaseHistoryClient(
                     break
                 }
             }
-            phoneId?.let { pid ->
+            phoneId?.takeIf { preferPhone }?.let { pid ->
                 val body = JSONObject().put("phoneNumber", JSONObject().put("id", pid)).put("mode", "sms")
-                request("PUT", "$AUTH/verify/phone", authHeadersMinimal(), body.toString().toByteArray())
+                val sent = requestOnce("PUT", "$AUTH/verify/phone", authHeadersMinimal(), body.toString().toByteArray(), updateSession = false)
+                check(sent.status in 200..299) { "Apple не подтвердила отправку SMS для истории покупок. Повторите позже." }
             }
             scnt = frozenScnt ?: scnt
             sessionId = frozenSid ?: sessionId
@@ -576,46 +586,25 @@ class PurchaseHistoryClient(
         }
 
         fun verify2fa(code: String, phoneId: Long?, preferPhone: Boolean) {
-            val frozenScnt = scnt
-            val frozenSid = sessionId
-            val frozenAttrs = authAttributes
-            val simple = JSONObject().put("securityCode", JSONObject().put("code", code)).toString().toByteArray()
-            val sms = JSONObject()
-                .put("phoneNumber", JSONObject().put("id", phoneId ?: 1L))
-                .put("securityCode", JSONObject().put("code", code))
-                .put("mode", "sms")
-                .toString()
-                .toByteArray()
-            val attempts = if (preferPhone) {
-                listOf(
-                    Triple("phone-sms", "$AUTH/verify/phone/securitycode", sms),
-                    Triple("phone-simple", "$AUTH/verify/phone/securitycode", simple),
-                    Triple("device", "$AUTH/verify/trusteddevice/securitycode", simple),
-                )
-            } else {
-                listOf(
-                    Triple("device", "$AUTH/verify/trusteddevice/securitycode", simple),
-                    Triple("phone-simple", "$AUTH/verify/phone/securitycode", simple),
-                    Triple("phone-sms", "$AUTH/verify/phone/securitycode", sms),
-                )
-            }
-            for ((label, url, body) in attempts) {
-                scnt = frozenScnt
-                sessionId = frozenSid
-                authAttributes = frozenAttrs
-                val resp = requestOnce("POST", url, authHeadersMinimal(), body, updateSession = false)
-                DebugDump.writeText("history-2fa-$label.txt", "st=${resp.status}\n${resp.body.take(500)}")
-                if (resp.status == 200 || resp.status == 204) {
+            val payload = JSONObject().put("securityCode", JSONObject().put("code", code))
+            val channel = if (preferPhone) {
+                checkNotNull(phoneId) { "Запросите новый код для истории покупок." }
+                payload.put("phoneNumber", JSONObject().put("id", phoneId)).put("mode", "sms")
+                "phone"
+            } else "trusteddevice"
+            // A rejection consumes an attempt. Never replay the code against another endpoint.
+            val resp = requestOnce("POST", "$AUTH/verify/$channel/securitycode", authHeadersMinimal(),
+                payload.toString().toByteArray(), updateSession = false)
+            when (resp.status) {
+                200, 204 -> {
                     ingest(resp.headers, true)
                     takeTokens(resp)
                     trustAfter2fa()
-                    return
                 }
+                429 -> error("Слишком много попыток. Подождите и запросите новый код.")
+                in 500..599 -> error("Сервис Apple временно недоступен. Повторите позже.")
+                else -> error("Apple не приняла код. Введите актуальный шестизначный код из уведомления или SMS.")
             }
-            scnt = frozenScnt
-            sessionId = frozenSid
-            authAttributes = frozenAttrs
-            error("Код не принят. Введите актуальный 6-значный код с iPhone.")
         }
 
         private fun trustAfter2fa() {
@@ -623,6 +612,7 @@ class PurchaseHistoryClient(
                 val get = requestOnce("GET", "$AUTH/2sv/trust", headers, null, updateSession = true)
                 takeTokens(get)
                 get.headers["x-apple-twosv-trust-token"]?.takeIf { it.isNotBlank() }?.let { trustToken = it }
+                if (!sessionToken.isNullOrBlank() || cookies.containsKey("myacinfo")) return
                 val post = requestOnce("POST", "$AUTH/2sv/trust", headers, "{}".toByteArray(), updateSession = true)
                 takeTokens(post)
                 post.headers["x-apple-twosv-trust-token"]?.takeIf { it.isNotBlank() }?.let { trustToken = it }
@@ -705,13 +695,13 @@ class PurchaseHistoryClient(
                 "Referer" to "$RAP/",
             )
             val search = request("POST", "$RAP/api/purchase/search", searchHeaders, payload.toString().toByteArray())
-            DebugDump.writeText("history-search.txt", "st=${search.status}\n${search.body.take(4000)}")
             if (search.status >= 400) {
                 error("Не удалось получить историю покупок. Повторите попытку.")
             }
             val data = runCatching { SignumJson.parseToJsonElement(search.body).jsonObject }.getOrNull()
+                ?: error("Не удалось прочитать ответ Apple. Список покупок сохранён без изменений.")
             val apps = extractPurchases(data)
-            val next = data?.str("nextBatchId") ?: data?.str("nextBatchID") ?: data?.str("next_batch_id")
+            val next = data.str("nextBatchId") ?: data.str("nextBatchID") ?: data.str("next_batch_id")
             return RapPage(apps, cookies.toMap(), next, !next.isNullOrBlank(), dsid, xsrf)
         }
 
@@ -763,10 +753,6 @@ class PurchaseHistoryClient(
                 resp.header("Location")?.let { hdrs["location"] = it }
                 ingest(hdrs, updateSession)
                 ingestSetCookie(resp.headers("Set-Cookie"))
-                DebugDump.writeText(
-                    "history-once.txt",
-                    "url=$url st=${resp.code} token=${!sessionToken.isNullOrBlank()} myacinfo=${cookies.containsKey("myacinfo")}\n${bytes.toString(Charsets.UTF_8).take(400)}",
-                )
                 Hop(resp.code, bytes.toString(Charsets.UTF_8), hdrs)
             }
         }
@@ -804,15 +790,13 @@ class PurchaseHistoryClient(
                     if (resp.code in listOf(301, 302, 303, 307, 308)) {
                         val loc = resp.header("Location").orEmpty()
                         if (loc.isBlank()) return Hop(resp.code, bytes.toString(Charsets.UTF_8), emptyMap())
-                        val next = resolveUrl(url, loc)
-                        if (!isAuthHost(next)) return Hop(resp.code, bytes.toString(Charsets.UTF_8), emptyMap())
-                        url = next
+                        url = appleSessionRedirect(url, loc)
+                            ?: error("Не удалось проверить адрес сервиса Apple.")
                         if (resp.code != 307 && resp.code != 308) {
                             currentMethod = "GET"
                             currentBody = null
                         }
                     } else {
-                        DebugDump.writeText("history-last.txt", "url=$url st=${resp.code}\n${bytes.toString(Charsets.UTF_8).take(400)}")
                         return Hop(resp.code, bytes.toString(Charsets.UTF_8), resp.headers.toMultimap().mapValues { it.value.firstOrNull().orEmpty() })
                     }
                 }
@@ -1055,23 +1039,6 @@ class PurchaseHistoryClient(
                 val n = k.lowercase()
                 n != "dqsid" && n != "user-context" && n != "jsessionid" && !n.startsWith("selfserv_")
             }
-
-        private fun isAuthHost(url: String): Boolean {
-            val l = url.lowercase()
-            return "idmsa.apple.com" in l || "appleid.apple.com" in l || "account.apple.com" in l ||
-                "gsa.apple.com" in l || "reportaproblem.apple.com" in l || "daiquiri" in l ||
-                "itunes.apple.com" in l
-        }
-
-        private fun resolveUrl(base: String, loc: String): String {
-            if (loc.startsWith("http://") || loc.startsWith("https://")) return loc
-            if (loc.startsWith("//")) return "https:$loc"
-            if (loc.startsWith("/")) {
-                val uri = java.net.URI(base)
-                return "${uri.scheme}://${uri.host}$loc"
-            }
-            return loc
-        }
 
         private fun extractPurchases(root: JsonObject?): List<PurchaseHistoryApp> {
             if (root == null) return emptyList()

@@ -6,6 +6,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import pw.appbank.signum.data.models.JobStatus
 import java.util.Collections
@@ -13,6 +14,14 @@ import java.util.Collections
 class JobQueueTest {
 
     private fun local(queue: JobQueue, name: String) = queue.enqueueLocal("/tmp/$name.ipa", name, false, true)
+
+    @Test fun temporaryUsbHandleCannotSwitchPhonesAfterIdentification() {
+        val destination = InstallDestination("usb", "usb-12", "")
+        destination.bind("12345678-abcdef1234567890")
+        destination.bind("12345678ABCDEF1234567890")
+        assertThrows(IllegalStateException::class.java) { destination.bind("12345678-abcdef1234567891") }
+        assertEquals("12345678ABCDEF1234567890", destination.udid)
+    }
 
     @Test fun queuedInstallKeepsChosenDeviceAndMethodThroughRetry() = runBlocking {
         val first = InstallDestination("usb", "first", "")

@@ -154,7 +154,7 @@ fun DevicesScreen(vm: SignumViewModel) {
                 }
             }
 
-            if (s.devices.isNotEmpty()) {
+            if (s.selectedDevice != null) {
                 item {
                     SectionHeader(stringResource(R.string.dev_ustanovlennye_prilozheniya)) {
                         if (s.installed.isNotEmpty()) {
@@ -318,6 +318,10 @@ private fun DeviceCard(
         d.battery?.let { InfoRow(stringResource(R.string.dev_zaryad), "$it%") }
         d.freeStorage?.let { InfoRow("Свободно", String.format(java.util.Locale.forLanguageTag("ru"), "%.1f ГБ", it / 1e9)) }
         InfoRow(stringResource(R.string.dev_podklyuchenie), if (d.connection == "usb") stringResource(R.string.dev_kabel) else d.connection)
+        if (!selected) {
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton("Выбрать этот iPhone", onClick = onSelect, modifier = Modifier.fillMaxWidth())
+        }
         if (!d.paired) {
             Spacer(Modifier.height(10.dp))
             Text(

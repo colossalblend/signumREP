@@ -1634,7 +1634,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
                 }
                 .onFailure { e ->
                     _state.update {
-                        it.copy(historyLoading = false, historyMessage = Errors.localize(e.message ?: ""))
+                        it.copy(historyLoading = false, history2fa = "", historyMessage = Errors.localize(e.message ?: ""))
                     }
                 }
         }
@@ -2174,7 +2174,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun cancelAddAccount() {
         val job = loginJob
         job?.cancel()
-        _state.update { it.copy(loginBusy = true, loginCode = "", loginPassword = "") }
+        _state.update { it.copy(loginBusy = true, loginCode = "", loginEmail = "", loginPassword = "") }
         viewModelScope.launch {
             // Дождаться выхода из nativeLogin: он мог уже сохранить новый активный аккаунт.
             job?.join()
@@ -2243,7 +2243,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         if (_state.value.signBusy) return
         val previous = _state.value.signPath
         viewModelScope.launch {
-            _state.update { it.copy(signBusy = true, signMessage = str(R.string.vm_kopiruem_fayl), signMeta = null) }
+            _state.update { it.copy(signBusy = true, signMessage = str(R.string.vm_kopiruem_fayl)) }
             val outcome = withContext(Dispatchers.IO) {
                 suspendRunCatching {
                     val name = queryDisplayName(ctx, uri)

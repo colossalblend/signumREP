@@ -32,8 +32,9 @@ internal enum class DiagEvent {
     KEYRING_ITEM_MISSING, KEYRING_DECRYPT_FAILED, NOT_LOGGED_IN, PASSWORD_TOKEN_EXPIRED,
     SAP_SIGNER_FAILED, ANISETTE_UNAVAILABLE, BAD_PASSWORD, NOT_PURCHASED, STOREFRONT_MISMATCH,
     DEVICE_NOT_FOUND, DEVICE_TRUST_FAILED, APP_VERIFICATION_FAILED, NETWORK_TIMEOUT,
-    NETWORK_UNREACHABLE, SEARCH_FAILED, UNCLASSIFIED,
+    NETWORK_UNREACHABLE, SEARCH_FAILED, PLIST_INVALID, UNCLASSIFIED,
     INSTALL_API_INTERNAL, INSTALL_DEVICE_FULL, INSTALL_INCOMPATIBLE, INSTALL_PACKAGE_INVALID,
+    LOCAL_STORAGE_FULL, INSTALL_UNCONFIRMED, STORE_RATE_LIMITED, STORE_UNAVAILABLE,
     PAIR_VALIDATED, PAIR_TLS_ALERT, USB_PERMISSION_FAILED, USB_HANDSHAKE;
 
     companion object {
@@ -141,7 +142,7 @@ internal class DiagJournal(private val file: File) {
                 if (target.length < MAX_BYTES && DiagFilter.allowed(line.substringAfter("] "))) target.appendLine(line)
             }
             // Все допустимые строки — ASCII. Переписываем только старый или оборванный файл.
-            if (file.length() != (auto.toString() + manual).toByteArray().size.toLong()) replace(auto.toString(), manual.toString())
+            if (file.length() != (auto.length + manual.length).toLong()) replace(auto.toString(), manual.toString())
         }
     }
 
@@ -347,7 +348,7 @@ object DiagLog {
     private fun captureLogcat(): String {
         val process = runCatching {
             ProcessBuilder("logcat", "--pid=${android.os.Process.myPid()}", "-d", "-v", "tag", "-t", "96",
-                "SignumPair:I", "SignumUsb:E", "SignumMux:I", "*:S").start()
+                "SignumPair:I", "SignumUsb:E", "SignumMux:I", "*:S").redirectErrorStream(true).start()
         }.getOrNull() ?: return ""
         // Читаем сразу: ожидание завершения перед чтением блокируется при заполнении pipe.
         val read = FutureTask<String> {

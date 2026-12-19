@@ -32,7 +32,7 @@ object AppleUsb {
         context.getSystemService(Context.USB_SERVICE) as UsbManager
 
     fun allDevices(context: Context): List<UsbDevice> =
-        manager(context).deviceList.values.toList()
+        (context.getSystemService(Context.USB_SERVICE) as? UsbManager)?.deviceList?.values?.toList().orEmpty()
 
     fun listAppleDevices(context: Context): List<UsbDevice> =
         allDevices(context).filter { looksLikeIphone(it) }

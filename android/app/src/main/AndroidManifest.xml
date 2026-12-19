@@ -18,7 +18,7 @@
     <!-- Своё обновление ставим сами: Signum распространяется файлом, и
          без этого разрешения системный установщик не открыть. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-feature android:name="android.hardware.usb.host" android:required="true" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <application
         android:name="pw.appbank.signum.SignumApp"

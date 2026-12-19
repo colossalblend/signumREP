@@ -261,7 +261,6 @@ class LockdownClient(
                 pipe.write(ByteBuffer.allocate(4).putInt(xml.size).array() + xml)
                 val size = ByteBuffer.wrap(pipe.readExact(4, 1_500)).int
                 if (size !in 1..(8 * 1024 * 1024)) return null
-                // Plist.parse пишет диагностический дамп при ошибке разбора.
                 val reply = com.dd.plist.PropertyListParser.parse(pipe.readExact(size, 2_500)) as? NSDictionary
                 val png = reply?.data("pngData") ?: continue
                 if (png.size >= 24 && ByteBuffer.wrap(png).long == 0x89504E470D0A1A0AuL.toLong()) return png
@@ -366,8 +365,6 @@ class LockdownClient(
         val bytes = raw.data("Value")
             ?: raw.str("Value")?.toByteArray(Charsets.US_ASCII)
             ?: error("Не удалось получить данные iPhone")
-        val head = bytes.take(24).toByteArray().toString(Charsets.US_ASCII)
-        android.util.Log.i("SignumPair", "DevicePublicKey size=${bytes.size} head=$head")
         return parseRsaPublic(bytes)
     }
 

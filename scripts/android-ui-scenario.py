@@ -7,16 +7,20 @@ App Store, ввод и отмена Apple ID без отправки данны�
 тексты видны на экране, снимает экран и проверяет, что процесс жив.
 
 Результат: out/scenario.txt (читаемый журнал), out/scenario.json (шаги),
-out/ui-*.png. Код выхода 0 всегда — вердикт выносит android-smoke.yml по
-строкам VERDICT в журнале.
+out/ui-*.png. Ошибки сценария и VERDICT проверяет android-smoke.yml.
 
 Запуск: python3 scripts/android-ui-scenario.py <package> <out-dir>
 """
 import json
+import io
+import os
+import pathlib
+import plistlib
 import re
 import subprocess
 import sys
 import time
+import zipfile
 import xml.etree.ElementTree as ET
 
 PKG = sys.argv[1] if len(sys.argv) > 1 else "com.appbank.signum"
@@ -231,6 +235,80 @@ def restart():
     return False
 
 
+def share_fixture():
+    """Use DocumentsUI and the installed APK's real server, without a Store account or iPhone."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Payload/Fixture.app/Info.plist", plistlib.dumps({
+            "CFBundleIdentifier": "org.example.signum.fixture", "CFBundleName": "Signum Fixture",
+            "CFBundleExecutable": "Fixture", "CFBundleShortVersionString": "1.5", "MinimumOSVersion": "16.1",
+        }))
+        z.writestr("Payload/Fixture.app/Fixture", os.urandom(170000))
+    data = buf.getvalue()
+    name = "Fixture.ipa"
+    fixture = pathlib.Path(os.environ["RUNNER_TEMP"]) / name
+    fixture.write_bytes(data)
+    remote = f"/storage/emulated/0/Download/{name}"
+    subprocess.run(["adb", "push", str(fixture), remote], check=True, timeout=30)
+    adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", f"file://{remote}")
+    adb("shell", "content", "call", "--uri", "content://media", "--method", "scan_file", "--arg", remote)
+    if not tap_label("Файл", exact=True):
+        raise RuntimeError("Нет вкладки Файл")
+    nodes = wait_until(lambda ns: find(ns, "Выбрать файл"), 15)
+    if not tap_label("Выбрать файл", nodes=nodes):
+        raise RuntimeError("Нет выбора IPA")
+    nodes = wait_until(lambda ns: find(ns, "Fixture"), 12, every=1)
+    if not find(nodes, "Fixture"):
+        for label in ("Show roots", "Показать корневые каталоги", "Open navigation drawer", "Открыть панель навигации"):
+            if tap_label(label, nodes=nodes):
+                break
+        roots = dump()
+        for label in ("Downloads", "Загрузки", "Скачанные файлы"):
+            if tap_label(label, nodes=roots):
+                break
+        nodes = wait_until(lambda ns: find(ns, "Fixture"), 15, every=1)
+    if not tap_label("Fixture", nodes=nodes):
+        step("08b-picker-missing")
+        raise RuntimeError("DocumentsUI не показал тестовый IPA")
+    nodes = wait_until(lambda ns: find(ns, "org.example.signum.fixture"), 20, every=1)
+    step("08b-ipa-import")
+    if not find(nodes, "org.example.signum.fixture") or not tap_label("Установить на iPhone", nodes=nodes):
+        raise RuntimeError("Не удалось импортировать IPA")
+    wifi = "Передача IPA по Wi-Fi"
+    nodes = wait_until(lambda ns: find(ns, wifi), 12, every=1)
+    step("08c-method")
+    if not tap_label(wifi, nodes=nodes):
+        raise RuntimeError("Окно выбора способа передачи не открылось")
+    def endpoint(ns):
+        return next((m for t in texts(ns) if (m := re.search(r'http://(10\.0\.2\.\d+):(\d{1,5})/([a-f0-9-]{36})', t))), None)
+    nodes = wait_until(endpoint, 24, every=1)
+    step("08d-ipa-wifi")
+    match = endpoint(nodes)
+    if not match:
+        raise RuntimeError("Нет адреса передачи IPA")
+    host, port, session = match.groups()
+    # Read the device's own LAN socket. The emulator's console redirection uses
+    # Ethernet even if Signum bound the Wi-Fi interface, so run the client in Android.
+    def get(path, offset=None):
+        headers = f"Range: bytes={offset}-\r\n" if offset is not None else ""
+        req = f"GET /{session}/{path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n{headers}\r\n"
+        result = subprocess.run(["adb", "shell", "-T", "toybox", "nc", host, port],
+                                input=req.encode(), capture_output=True, check=True, timeout=20)
+        head, sep, body = result.stdout.partition(b"\r\n\r\n")
+        assert sep and head.startswith(b"HTTP/1.1 200 " if offset is None else b"HTTP/1.1 206 "), head[:150]
+        return body
+    try:
+        assets = plistlib.loads(get("manifest.plist"))["items"][0]["assets"]
+        assert assets[0]["url"] == f"http://{host}:{port}/{session}/app.ipa"
+        assert b"/app.ipa" in get("")
+        assert get("app.ipa") == data
+        assert get("app.ipa", 65536) == data[65536:]
+        log("IPA import, manifest, full and resumed delivery: OK")
+    finally:
+        adb("shell", "input", "keyevent", "4")
+        adb("shell", "rm", "-f", remote)
+
+
 # ── Сценарий ────────────────────────────────────────────────────────────────
 
 log(f"Android {adb('shell', 'getprop', 'ro.build.version.release').strip()} "
@@ -306,11 +384,16 @@ else:
     step("05-app-card", "карточка не найдена")
 restart()
 
-# 5. Остальные вкладки.
-for tab in ("Аккаунт", "Установки", "Очередь", "iPhone", "Устройства", "Файл", "Настройки"):
-    if tap_label(tab, exact=True):
-        time.sleep(3)
-        step(f"06-tab-{tab}")
+# 5. Переходим именно по элементам навигации и проверяем содержимое каждой вкладки.
+for tab, marker in (("Аккаунт", "Войти в Apple ID"), ("Очередь", "Очередь пуста"), ("iPhone", "iPhone не найден"),
+                    ("Файл", "Выбрать файл"), ("Настройки", "Оформление")):
+    nodes = wait_until(lambda ns: find(ns, tab, exact=True), 12, every=1)
+    if not tap_label(tab, exact=True, nodes=nodes):
+        raise RuntimeError(f"Не найдена вкладка {tab}")
+    nodes = wait_until(lambda ns: find(ns, marker), 15, every=1)
+    step(f"06-tab-{tab}")
+    if not find(nodes, marker):
+        raise RuntimeError(f"Вкладка {tab}: нет {marker}")
 
 # Signum по умолчанию использует тёмную тему независимо от системной.
 if tap_label("Светлая", exact=True):
@@ -320,7 +403,7 @@ if tap_label("Светлая", exact=True):
         time.sleep(3)
         step("06-light-catalog")
 else:
-    log("Светлая тема: переключатель не найден, снимки пропущены")
+    raise RuntimeError("Переключатель светлой темы не найден")
 
 # 6. Проверяем форму и сброс полей. Сам протокол с 2FA проверяет NativeEngineFlowTest.
 tap_label("Аккаунт", exact=True)
@@ -348,7 +431,7 @@ if len(fields) >= 2:
         raise RuntimeError("Кнопка отмены входа не найдена")
     wait_until(lambda ns: not find(ns, "Отмена", exact=True) and len(edits(ns)) >= 2, 10, every=1)
     cleared = step("08-login-cancelled")
-    if find(cleared, "Отмена", exact=True) or len(edits(cleared)) < 2:
+    if find(cleared, "Отмена", exact=True) or len(edits(cleared)) < 2 or find(cleared, "smoke@example.invalid"):
         raise RuntimeError("Форма входа не сбросилась после отмены")
 else:
     step("07-login-missing", f"полей ввода найдено: {len(fields)}")
@@ -358,6 +441,8 @@ else:
 # Нужен root (эмулятор userdebug); при выходе из приложения файл отправляется
 # и удаляется, поэтому читаем до перезапуска.
 diag_tail("вход", 60)
+
+share_fixture()
 
 # 7. Повторный запуск после всего — приложение открывается.
 restart()

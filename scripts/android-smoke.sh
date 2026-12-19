@@ -98,6 +98,9 @@ if python3 "${GITHUB_WORKSPACE:-.}/scripts/android-ui-scenario.py" "$PKG" "$OUT"
   sed -n 's/^\[[0-9:]*\] VERDICT /scenario /p' "$OUT/scenario.txt" >> "$OUT/status.txt"
 else
   echo "scenario script failed" >> "$OUT/status.txt"
+  tail -n 16 "$OUT/scenario-console.txt"
+  kill "$LOGCAT_PID" 2>/dev/null
+  exit 1
 fi
 
 # Несколько проходов monkey с разными зёрнами: каждый останавливается на
