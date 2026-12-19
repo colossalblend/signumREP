@@ -47,6 +47,7 @@ import pw.appbank.signum.ui.components.PrimaryButton
 import pw.appbank.signum.ui.components.SecondaryButton
 import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.TextAction
+import pw.appbank.signum.ui.components.formatBytes
 import pw.appbank.signum.ui.theme.signumColors
 import java.io.File
 import androidx.compose.ui.res.stringResource
@@ -138,7 +139,7 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
                 InfoRow("Bundle ID", meta.bundleId)
                 meta.version?.let { InfoRow(stringResource(R.string.sign_versiya), it) }
                 meta.minIos?.let { InfoRow(stringResource(R.string.sign_minimalnaya_ios), it) }
-                InfoRow(stringResource(R.string.sign_razmer), formatSize(fileSize))
+                InfoRow(stringResource(R.string.sign_razmer), formatBytes(fileSize))
                 Spacer(Modifier.height(12.dp))
                 PrimaryButton(
                     stringResource(R.string.sign_ustanovit_na_iphone),
@@ -178,13 +179,4 @@ fun SigningScreen(vm: SignumViewModel, goInstalls: () -> Unit) {
             text = stringResource(R.string.sign_android_stavit_ipa_kak),
         )
     }
-}
-
-@Composable
-private fun formatSize(bytes: Long): String = when {
-    bytes < 1024 -> stringResource(R.string.size_bytes, bytes)
-    bytes < 1024 * 1024 -> stringResource(R.string.size_kb, bytes / 1024)
-    bytes < 1024L * 1024 * 1024 ->
-        stringResource(R.string.size_mb, String.format(java.util.Locale.ROOT, "%.1f", bytes / 1048576.0))
-    else -> stringResource(R.string.size_gb, String.format(java.util.Locale.ROOT, "%.2f", bytes / 1073741824.0))
 }

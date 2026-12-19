@@ -65,7 +65,7 @@ fun WifiServerSheet(
     val c = signumColors
     val copy = rememberCopyText()
     // Размер файла читаем один раз, а не на каждой перекомпоновке.
-    val sizeMb = remember(serving.ipa) { serving.ipa.length() / 1_048_576 }
+    val size = remember(serving.ipa) { serving.ipa.length() }
     // «Назад» останавливает сервер — то же, что крестик: иначе окно оставалось
     // висеть, а «Назад» уводил экран под ним.
     BackHandler(onBack = onStop)
@@ -115,7 +115,7 @@ fun WifiServerSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                stringResource(R.string.wifi_versiya_mb, serving.version, sizeMb),
+                stringResource(R.string.wifi_version_size, serving.version, formatBytes(size)),
                 color = c.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,

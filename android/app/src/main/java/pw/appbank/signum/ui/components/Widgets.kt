@@ -857,6 +857,15 @@ fun ProgressBar(progress: Float, modifier: Modifier = Modifier, color: Color? = 
     )
 }
 
+@Composable
+internal fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> stringResource(R.string.size_bytes, bytes)
+    bytes < 1024 * 1024 -> stringResource(R.string.size_kb, bytes / 1024)
+    bytes < 1024L * 1024 * 1024 ->
+        stringResource(R.string.size_mb, String.format(java.util.Locale.forLanguageTag("ru"), "%.1f", bytes / 1048576.0))
+    else -> stringResource(R.string.size_gb, String.format(java.util.Locale.forLanguageTag("ru"), "%.2f", bytes / 1073741824.0))
+}
+
 /** Строка «название — значение» для сведений об устройстве и файле. */
 @Composable
 fun InfoRow(label: String, value: String, modifier: Modifier = Modifier) {

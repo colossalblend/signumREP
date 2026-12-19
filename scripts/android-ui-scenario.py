@@ -314,6 +314,9 @@ def share_fixture():
                 break
     wait_until(lambda ns: find(ns, "org.example.signum.fixture") and find(ns, "Установить на iPhone"), 20, every=1)
     nodes = step("08b-ipa-import")
+    size = f"{len(data) // 1024} КБ"
+    if not find(nodes, size):
+        raise RuntimeError(f"В карточке импортированного IPA нет размера {size}")
     if not find(nodes, "org.example.signum.fixture") or not tap_label("Установить на iPhone", nodes=nodes):
         raise RuntimeError("Не удалось импортировать IPA")
     wifi = "Передача IPA по Wi-Fi"
@@ -324,10 +327,12 @@ def share_fixture():
     def endpoint(ns):
         return next((m for t in texts(ns) if (m := re.search(r'http://(10\.0\.2\.\d+):(\d{1,5})/([a-f0-9-]{36})', t))), None)
     nodes = wait_until(endpoint, 24, every=1)
-    step("08d-ipa-wifi")
+    nodes = step("08d-ipa-wifi")
     match = endpoint(nodes)
     if not match:
         raise RuntimeError("Нет адреса передачи IPA")
+    if not find(nodes, size):
+        raise RuntimeError(f"Размер на экране передачи не совпадает с импортированным IPA: {size}")
     host, port, session = match.groups()
     # Read the device's own LAN socket. The emulator's console redirection uses
     # Ethernet even if Signum bound the Wi-Fi interface, so run the client in Android.

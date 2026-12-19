@@ -414,7 +414,7 @@
     <!-- WifiServerSheet -->
     <string name="wifi_wi_fi_server_ustanovki">Wi-Fi сервер установки</string>
     <string name="wifi_ostanovit_server">Остановить сервер</string>
-    <string name="wifi_versiya_mb">версия %1$s · %2$s МБ</string>
+    <string name="wifi_version_size">версия %1$s · %2$s</string>
     <string name="wifi_otkroyte_kameru_iphone_i">Откройте камеру iPhone и наведите на код, или введите ссылку в Safari:</string>
     <string name="wifi_skopirovat_ssylku">Скопировать ссылку</string>
     <string name="wifi_ne_zakryvayte_signum_i">Не закрывайте Signum и не отключайте Wi-Fi, пока iPhone скачивает приложение.</string>

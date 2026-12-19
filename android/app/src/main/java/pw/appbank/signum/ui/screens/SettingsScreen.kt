@@ -55,6 +55,7 @@ import pw.appbank.signum.ui.components.SelectField
 import pw.appbank.signum.ui.components.SettingsTextField
 import pw.appbank.signum.ui.components.StatusLine
 import pw.appbank.signum.ui.components.ToggleRow
+import pw.appbank.signum.ui.components.formatBytes
 import pw.appbank.signum.ui.theme.dynamicColorAvailable
 import pw.appbank.signum.ui.theme.signumColors
 import androidx.compose.ui.res.stringResource
@@ -462,15 +463,4 @@ fun SettingsScreen(
             }
         }
     }
-}
-
-@Composable
-private fun formatBytes(n: Long): String = when {
-    n < 1024 -> stringResource(R.string.size_bytes, n)
-    n < 1024 * 1024 -> stringResource(R.string.size_kb, n / 1024)
-    n < 1024L * 1024 * 1024 -> stringResource(R.string.size_mb, n / (1024 * 1024))
-    else -> stringResource(
-        R.string.size_gb,
-        String.format(java.util.Locale.forLanguageTag("ru"), "%.1f", n / (1024.0 * 1024 * 1024)),
-    )
 }
