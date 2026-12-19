@@ -143,7 +143,7 @@ function localizeError(message: string): string {
   if (
     lower.includes("anisette")
     || lower.includes("x-apple-i-md")
-    || (lower.includes("adi") && lower.includes("fail"))
+    || (/\badi\b/.test(lower) && lower.includes("fail"))
   ) {
     return "Не удалось подготовить вход в Apple ID. Полностью закройте Signum и войдите снова.";
   }

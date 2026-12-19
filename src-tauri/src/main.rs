@@ -73,7 +73,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const APP_VERSION: &str = "1.2.5";
-const APP_BUILD: &str = "46";
+const APP_BUILD: &str = "47";
 const DEFAULT_API: &str = "https://api.appbank.pw/signum";
 const FALLBACK_API: Option<&str> = Some("https://apiz.appbank.pw/signum");
 const HAPP_APP_STORE_ID: &str = "6504287215";
@@ -11419,6 +11419,9 @@ fn friendly_apple_store_error(clean: &str) -> Option<String> {
     if is_local_socket_blocked_error(&clean.to_ascii_lowercase()) {
         return Some(local_socket_blocked_message().into());
     }
+    if clean.to_ascii_lowercase().contains("sign in to the itunes store") {
+        return Some("App Store запросил повторный вход. В Signum откройте «Аккаунт» и войдите снова. Затем повторите загрузку.".into());
+    }
     if is_password_token_expired_error(clean) {
         return Some(password_token_expired_message());
     }
@@ -11510,6 +11513,17 @@ fn mentions_anisette_failure(lowered: &str) -> bool {
 const INSTALL_ALREADY_PRESENT: &str = "Такое приложение уже установлено на iPhone. Для обновления выберите совместимую сборку с той же подписью.";
 const INSTALL_TRANSFER_FAILED: &str = "Не удалось установить связь с iPhone или передать файл. Проверьте подключение, разблокируйте iPhone и подтвердите доверие к компьютеру.";
 const INSTALL_UNCONFIRMED: &str = "iPhone не подтвердил завершение установки. Проверьте приложение на iPhone перед повторной попыткой.";
+const INSTALL_UNKNOWN_IOS: &str = "iOS не сообщила точную причину отказа.";
+const INSTALL_STORE_SIGN_IN: &str = "Проверьте вход в App Store на iPhone: «Настройки» → ваше имя → «Медиаматериалы и покупки». Если входа нет, войдите и повторите установку в Signum.";
+const INSTALL_COORDINATOR: &str = "На iPhone уже начата установка этого приложения";
+const INSTALL_COORDINATOR_HINT: &str = "Дождитесь окончания загрузки или восстановления на iPhone. Если загрузка зависла, отмените только её, не удаляя приложение. Проверьте результат перед повтором в Signum.";
+
+fn device_install_advice(error: String, store_ipa: bool) -> String {
+    if store_ipa && error.starts_with(INSTALL_UNKNOWN_IOS) {
+        return error.replacen(INSTALL_UNKNOWN_IOS, &format!("{INSTALL_UNKNOWN_IOS} {INSTALL_STORE_SIGN_IN}"), 1);
+    }
+    error
+}
 
 /// Only numeric OS diagnostics belong in the short message. ErrorDescription
 /// can also contain a path, device identifier, account or the entire plist.
@@ -11532,6 +11546,11 @@ fn ios_error_numbers(text: &str) -> String {
 /// response, including subsequent LegacyErrorString / NSUnderlyingError lines.
 fn ios_install_reason(lower: &str) -> Option<&'static str> {
     let has = |markers: &[&str]| markers.iter().any(|marker| lower.contains(*marker));
+    static COORDINATOR: OnceLock<Regex> = OnceLock::new();
+    if COORDINATOR.get_or_init(|| Regex::new(r"\bixerrordomain\s+code\s*=\s*46\b").unwrap()).is_match(lower)
+        || has(&["coordinated app install already exists", "a coordinated install exists but its process scoping differs"]) {
+        return Some(INSTALL_COORDINATOR);
+    }
     static NO_SPACE: OnceLock<Regex> = OnceLock::new();
     if NO_SPACE.get_or_init(|| Regex::new(
         r"\b(?:afc write error:\s*18|nsposixerrordomain\s+code\s*=\s*28|nscocoaerrordomain\s+code\s*=\s*640|enospc)\b"
@@ -11583,6 +11602,9 @@ fn ios_install_reason(lower: &str) -> Option<&'static str> {
         "invalidinfoplist", "failed to extract archive", "failed to unzip", "invalid archive", "invalidipa"]) {
         return Some("iPhone не смог распаковать приложение или прочитать его содержимое. Проверьте IPA или скачайте приложение заново.");
     }
+    if has(&["no active app store account", "no active itunes account", "not signed in to the app store", "sign in to the itunes store"]) {
+        return Some(INSTALL_STORE_SIGN_IN);
+    }
     if has(&["installationalreadyinprogress", "installation already in progress", "another installation is in progress", "installerbusy"]) {
         return Some("На iPhone уже идёт установка. Дождитесь её завершения и проверьте приложение перед повторной попыткой.");
     }
@@ -11593,6 +11615,13 @@ fn friendly_ideviceinstaller_error(clean: &str) -> Option<String> {
     let lower = clean.to_lowercase();
     let wrapped = lower.contains("apiinternalerror");
     let mut reason = ios_install_reason(&lower);
+    if reason == Some(INSTALL_COORDINATOR) {
+        let owner = if lower.contains("creator app store") { " через App Store" }
+            else if lower.contains("creator airtraffic") { " при синхронизации (AirTraffic)" } else { "" };
+        let codes = ios_error_numbers(clean);
+        let suffix = if codes.is_empty() { String::new() } else { format!(" ({codes})") };
+        return Some(format!("{INSTALL_COORDINATOR}{owner}{suffix}.\n\nЧто сделать: {INSTALL_COORDINATOR_HINT}"));
+    }
     if wrapped {
         if reason.is_none() {
             reason = if lower.contains("bundleidconflictwithotheridentifier") {
@@ -11607,10 +11636,11 @@ fn friendly_ideviceinstaller_error(clean: &str) -> Option<String> {
                 None
             };
         }
-        let message = reason.unwrap_or("iOS не сообщила точную причину отказа. Проверьте состояние приложения на iPhone. Если ошибка повторится, отправьте журнал установки в поддержку.");
+        let message = reason.unwrap_or(INSTALL_UNKNOWN_IOS);
         let numbers = ios_error_numbers(clean);
         let suffix = if numbers.is_empty() { String::new() } else { format!(", {numbers}") };
-        return Some(format!("{message} (iOS: APIInternalError{suffix})"));
+        let help = if reason.is_none() { " Проверьте состояние приложения на iPhone. Если ошибка повторится, отправьте журнал установки в поддержку." } else { "" };
+        return Some(format!("{message}{help} (iOS: APIInternalError{suffix})"));
     }
     if let Some(message) = reason {
         return Some(message.into());
@@ -17825,7 +17855,9 @@ async fn install_verified_on_device(
         let result = install_attempt(app, job_id, path, progress_from, progress_to, &tools, udid, network, before.as_ref(), &verified).await;
         let Err(error) = result else { return Ok(()); };
         ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
-        if !install_ready::reconnect(&error, retried) { return Err(error); }
+        if !install_ready::reconnect(&error, retried) {
+            return Err(device_install_advice(error, verified.ipa.is_store_ipa()));
+        }
         retried = true;
         install_ready::park(app, job_id, progress_from, "Связь прервалась. Подключите тот же iPhone для продолжения.").await;
     }
@@ -25426,6 +25458,38 @@ mod tests {
             assert!(!install_failure_allows_upgrade_retry(&error, false));
             assert!(!install_ready::reconnect(&error, false));
         }
+    }
+
+    #[test]
+    fn api_internal_46_reports_competing_installs_without_upgrade_or_reconnect() {
+        let _detailed = with_detailed_errors(false);
+        for owner in ["App Store", "AirTraffic"] {
+            for command in ["Install", "Upgrade"] {
+                let raw = format!("ERROR: {command} failed. Got error \"APIInternalError\" with code 0x00000000: Error Domain=IXErrorDomain Code=46 \"A coordinated app install already exists for [org.example.app] with scope IXCoordinatorScopeGlobal (creator {owner}) but request by mobile_installation_proxy had scope requirement IXCoordinatorScopeRequirementRequired\"");
+                let error = finish_installer("ideviceinstaller", &[raw], InstallerEnd::Exit(Some(128))).unwrap_err();
+                assert!(error.contains(owner) && error.contains("IXErrorDomain Code=46") && error.contains("не удаляя приложение"), "{error}");
+                assert!(!error.contains("org.example") && !error.contains("Переподключите"));
+                assert!(!install_failure_allows_upgrade_retry(&error, false) && !install_ready::reconnect(&error, false));
+                assert_eq!(device_install_advice(error.clone(), true), error);
+            }
+        }
+        assert_eq!(ios_install_reason("ixerrordomain code = 46"), Some(INSTALL_COORDINATOR));
+        assert_eq!(ios_install_reason("ixerrordomain code=460"), None);
+        assert_eq!(ios_install_reason("miinstallererrordomain code=46"), None);
+    }
+
+    #[test]
+    fn api_internal_account_check_is_specific_to_store_installs() {
+        let store_reply = "failureType 2042: Sign In to the iTunes Store";
+        assert!(friendly_apple_store_error(store_reply).unwrap().contains("В Signum"));
+        assert!(friendly_ideviceinstaller_error(store_reply).unwrap().contains("Медиаматериалы и покупки"));
+        let unknown = friendly_ideviceinstaller_error("APIInternalError").unwrap();
+        assert_eq!(device_install_advice(unknown.clone(), false), unknown);
+        let store = device_install_advice(unknown, true);
+        assert!(store.contains("Медиаматериалы и покупки") && store.contains("не сообщила точную причину"));
+        assert!(!install_failure_allows_upgrade_retry(&store, false));
+        let full = friendly_ideviceinstaller_error("APIInternalError: ENOSPC").unwrap();
+        assert_eq!(device_install_advice(full.clone(), true), full);
     }
 
     #[test]

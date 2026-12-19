@@ -324,6 +324,12 @@ pub(super) struct IpaContents {
     store_license: bool,
 }
 
+impl IpaContents {
+    pub(super) fn is_store_ipa(&self) -> bool {
+        self.store_license && self.store_metadata.as_ref().is_some_and(|meta| !meta.is_empty())
+    }
+}
+
 pub(super) struct Verified {
     pub ipa: IpaContents,
     stamp: (u64, SystemTime),
@@ -749,10 +755,12 @@ mod tests {
         let mut extension = inspect(Cursor::new(archive("Payload/App.app", "Program",
             Some("Payload/App.app/PlugIns/Widget.appex/SC_Info/Widget.sinf"))), &cancel).unwrap();
         extension.store_metadata = Some(metadata.clone());
+        assert!(!extension.is_store_ipa());
         assert!(validate_catalog(&extension, &input, None).unwrap_err().contains("SC_Info"));
         let mut ready = inspect(Cursor::new(archive("Payload/App.app", "Program",
             Some("Payload/App.app/SC_Info/Program.sinf"))), &cancel).unwrap();
         ready.store_metadata = Some(metadata);
+        assert!(ready.is_store_ipa());
         assert!(validate_catalog(&ready, &input, Some("OWNER@example.invalid")).is_ok());
         assert!(validate_catalog(&ready, &input, Some("other@example.invalid")).is_err());
         input.external_version_id = Some("21".into());

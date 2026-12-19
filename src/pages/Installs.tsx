@@ -540,6 +540,7 @@ const JobRow = memo(JobRowImpl);
 
 function errorHint(message: string, exportJob = false): string {
   const value = message.toLowerCase();
+  if (!exportJob && (value.includes("apiinternalerror") || value.includes("медиаматериалы и покупки") || value.includes("ixerrordomain"))) return "";
   if (!exportJob && (value.includes("iphone") || value.includes("устройств"))) return "разблокируйте iPhone, проверьте кабель и нажмите «Доверять устройству».";
   if (value.includes("apple id") || value.includes("сесс") || value.includes("войдите") || value.includes("2fa")) return "откройте «Аккаунт», обновите вход и повторите задачу.";
   if (value.includes("мест") || value.includes("disk") || value.includes("space")) return "освободите место на компьютере или выберите другую папку загрузок.";
