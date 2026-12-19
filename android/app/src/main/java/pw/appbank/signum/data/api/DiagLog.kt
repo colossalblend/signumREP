@@ -156,14 +156,15 @@ object DiagLog {
                 return "logcat: timeout"
             }
             val raw = process.inputStream.bufferedReader().use { it.readText() }
-            raw.lineSequence()
+            val lines = raw.lineSequence()
                 .filter { line ->
                     val lower = line.lowercase()
                     "signum" in lower || "com.appbank.signum" in lower ||
                         "androidruntime" in lower || "anr in" in lower ||
                         "fatal exception" in lower || "fatal signal" in lower
                 }
-                .takeLast(1200)
+                .toList()
+            lines.takeLast(1200)
                 .joinToString("\n") { redact(it) }
                 .ifBlank { "logcat: no matching Signum lines" }
         } catch (e: Exception) {
