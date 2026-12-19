@@ -38,12 +38,13 @@ object AutoLog {
         if (previous != null && now - previous < DEDUP_MS) return
         if (recent.size >= MAX_PER_HOUR) return
         recent[key] = now
+        DiagLog.note("auto", "$headline $shown")
         val log = buildString {
             if (extra.isNotBlank()) append("raw:\n").append(extra).append("\n\n")
             append("ui-ru:\n").append(shown)
         }
         scope.launch {
-            suspendRunCatching { post(source, headline.take(800), log.take(4000)) }
+            suspendRunCatching { post(source, headline.take(800), log.take(4000) + "\n\n--- Android logcat ---\n" + DiagLog.captureLogcat().take(120_000)) }
         }
     }
 

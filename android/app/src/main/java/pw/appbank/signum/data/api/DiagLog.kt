@@ -1,6 +1,7 @@
 package pw.appbank.signum.data.api
 
 import android.content.Context
+import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -10,6 +11,7 @@ import pw.appbank.signum.data.models.APP_BUILD
 import pw.appbank.signum.data.models.APP_VERSION
 import pw.appbank.signum.data.models.API_BASES
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Запись для поддержки.
@@ -32,6 +34,7 @@ object DiagLog {
     @Volatile private var active = false
     @Volatile private var autoSession = false
     private val lock = Any()
+    @Volatile private var crashHandlerInstalled = false
 
     /** Разрешена ли самостоятельная запись. По умолчанию — да. */
     fun autoEnabled(): Boolean = prefs()?.getBoolean(PREF_AUTO, true) ?: true
@@ -56,9 +59,17 @@ object DiagLog {
         val auto = !manual && autoEnabled()
         autoSession = auto
         active = manual || auto
+        installCrashHandler()
         if (auto) {
-            // Прошлая запись уже отправлена; если приложение сняли из списка
-            // задач, её остаток только запутает следующий отчёт.
+            // Если процесс умер, onActivityStopped не успел отправить старую
+            // сессию. Отправляем её при следующем запуске вместе с logcat, а
+            // затем начинаем чистую текущую сессию.
+            val previous = read()
+            if (previous.isNotBlank()) {
+                Thread({
+                    runCatching { sendSnapshot(previous, "auto-recovery", captureLogcat()) }
+                }, "signum-diag-recovery").apply { isDaemon = true; start() }
+            }
             synchronized(lock) { file()?.delete() }
         }
         if (active) {
@@ -81,8 +92,8 @@ object DiagLog {
             synchronized(lock) { file()?.delete() }
             return
         }
-        runCatching { send() }
-        synchronized(lock) { file()?.delete() }
+        val delivered = runCatching { send() }.getOrDefault(false)
+        if (delivered) synchronized(lock) { file()?.delete() }
     }
 
     fun isActive(): Boolean = active
@@ -131,15 +142,47 @@ object DiagLog {
     fun send(): Boolean {
         val log = read()
         if (log.isBlank()) error("Запись пуста. Включите запись, повторите проблему и отправьте снова.")
+        return sendSnapshot(log, if (autoSession) "auto-session" else "recording", captureLogcat())
+    }
+
+    /** Последние строки Android logcat, отфильтрованные и очищенные от личных данных. */
+    fun captureLogcat(): String {
+        val process = runCatching {
+            Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "threadtime", "-t", "2500"))
+        }.getOrNull() ?: return "logcat: unavailable"
+        return try {
+            if (!process.waitFor(4, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return "logcat: timeout"
+            }
+            val raw = process.inputStream.bufferedReader().use { it.readText() }
+            raw.lineSequence()
+                .filter { line ->
+                    val lower = line.lowercase()
+                    "signum" in lower || "com.appbank.signum" in lower ||
+                        "androidruntime" in lower || "anr in" in lower ||
+                        "fatal exception" in lower || "fatal signal" in lower
+                }
+                .takeLast(1200)
+                .joinToString("\n") { redact(it) }
+                .ifBlank { "logcat: no matching Signum lines" }
+        } catch (e: Exception) {
+            "logcat: ${redact(e.message ?: e.javaClass.simpleName)}"
+        } finally {
+            process.destroy()
+        }
+    }
+
+    private fun sendSnapshot(log: String, source: String, logcat: String): Boolean {
         val body = JSONObject()
             .put("kind", "support")
             // Отличаем самостоятельную запись от включённой руками: в сводке
             // на сервере они считаются отдельно.
-            .put("source", if (autoSession) "auto-session" else "recording")
+            .put("source", source)
             .put("platform", "android")
             .put("version", APP_VERSION)
             .put("build", APP_BUILD)
-            .put("log", log)
+            .put("log", log + "\n\n--- Android logcat ---\n" + logcat.take(300_000))
             .toString()
         // Основной сервер, затем запасной. Отправляем только на свои адреса,
         // чтобы подменённая настройка не увела журнал на чужой сервер.
@@ -163,6 +206,19 @@ object DiagLog {
             }
         }
         throw lastError ?: IllegalStateException("Не удалось отправить отчёт.")
+    }
+
+    private fun installCrashHandler() {
+        if (crashHandlerInstalled) return
+        synchronized(lock) {
+            if (crashHandlerInstalled) return
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                note("crash", "uncaught thread=${thread.name}: ${Log.getStackTraceString(throwable)}")
+                previous?.uncaughtException(thread, throwable)
+            }
+            crashHandlerInstalled = true
+        }
     }
 
     private fun prefs() = app?.getSharedPreferences("signum", Context.MODE_PRIVATE)
@@ -207,6 +263,10 @@ object DiagLog {
         )
         text = text.replace(Regex("(/(?:Users|home|data/user/0)/)[^/\\s]+"), "$1[user]")
         text = text.replace(Regex("\\b[0-9a-fA-F]{40}\\b"), "[id]")
+        text = text.replace(
+            Regex("(?i)([?&](?:devkey|token|password|cookie|authorization|proxy_password)=)[^&\\s]+"),
+            "$1[hidden]",
+        )
         return text
     }
 }
