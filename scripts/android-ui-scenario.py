@@ -80,7 +80,7 @@ def _dump():
                 continue
             nodes = []
             for n in root.iter("node"):
-                m = re.findall(r"\d+", n.get("bounds", ""))
+                m = re.findall(r"-?\d+", n.get("bounds", ""))
                 if len(m) != 4:
                     continue
                 nodes.append({
@@ -88,6 +88,9 @@ def _dump():
                     "desc": n.get("content-desc", ""),
                     "cls": n.get("class", ""),
                     "pkg": n.get("package", ""),
+                    "id": n.get("resource-id", ""),
+                    "enabled": n.get("enabled") == "true",
+                    "focused": n.get("focused") == "true",
                     "bounds": tuple(int(v) for v in m),
                     "clickable": n.get("clickable") == "true",
                 })
@@ -257,8 +260,13 @@ def share_fixture():
     nodes = wait_until(lambda ns: find(ns, "Выбрать файл"), 15)
     if not tap_label("Выбрать файл", nodes=nodes):
         raise RuntimeError("Нет выбора IPA")
-    nodes = wait_until(lambda ns: find(ns, "Fixture"), 12, every=1)
-    if not find(nodes, "Fixture"):
+    def document(ns):
+        # Match the title only, not the adjacent Preview button or text in Signum.
+        return next((n for n in ns if n["pkg"].endswith(".documentsui") and n["enabled"]
+                     and n["text"] in (name, fixture.stem) and n["bounds"][3] > n["bounds"][1]), None)
+
+    nodes = wait_until(document, 12, every=1)
+    if not document(nodes):
         for label in ("Show roots", "Показать корневые каталоги", "Open navigation drawer", "Открыть панель навигации"):
             if tap_label(label, nodes=nodes):
                 break
@@ -266,12 +274,46 @@ def share_fixture():
         for label in ("Downloads", "Загрузки", "Скачанные файлы"):
             if tap_label(label, nodes=roots):
                 break
-        nodes = wait_until(lambda ns: find(ns, "Fixture"), 15, every=1)
-    if not tap_label("Fixture", nodes=nodes):
+        nodes = wait_until(document, 15, every=1)
+    if not document(nodes):
         step("08b-picker-missing")
         raise RuntimeError("DocumentsUI не показал тестовый IPA")
-    nodes = wait_until(lambda ns: find(ns, "org.example.signum.fixture"), 20, every=1)
-    step("08b-ipa-import")
+    for attempt in range(2):
+        row = document(nodes)
+        if not row:
+            break
+        x, y = center(row["bounds"])
+        log(f"DocumentsUI: {row['id']} {row['bounds']}, выбор {name}, попытка {attempt + 1}")
+        if attempt == 0:
+            tap(x, y)
+        else:
+            # API 30's adb tap has TOOL_TYPE_UNKNOWN. Some DocumentsUI versions
+            # accept only finger/stylus taps; focus the actual row and use Enter.
+            for _ in range(24):
+                row = document(nodes)
+                if not row:
+                    break
+                x, y = center(row["bounds"])
+                focused = next((n for n in nodes if n["focused"] and n["pkg"] == row["pkg"]), None)
+                if focused:
+                    l, t, r, b = focused["bounds"]
+                    log(f"DocumentsUI focus: {focused['id']} {(l, t, r, b)}")
+                    if l <= x < r and t <= y < b and b-t <= H//4:
+                        adb("shell", "input", "keyevent", "KEYCODE_ENTER")
+                        break
+                adb("shell", "input", "keyevent", "KEYCODE_TAB")
+                nodes = dump()
+        nodes = dump()
+        if any(n["pkg"] == PKG for n in nodes):
+            break
+        for label in ("OPEN", "Open", "Открыть", "ОТКРЫТЬ"):
+            button = find(nodes, label, exact=True)
+            if button and button["pkg"].endswith(".documentsui") and button["enabled"]:
+                tap(*center(button["bounds"]))
+                nodes = dump()
+                break
+    wait_until(lambda ns: find(ns, "org.example.signum.fixture") and find(ns, "Установить на iPhone"), 20, every=1)
+    nodes = step("08b-ipa-import")
     if not find(nodes, "org.example.signum.fixture") or not tap_label("Установить на iPhone", nodes=nodes):
         raise RuntimeError("Не удалось импортировать IPA")
     wifi = "Передача IPA по Wi-Fi"
