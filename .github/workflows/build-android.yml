@@ -68,11 +68,22 @@ jobs:
           test -s assets/startup/signum-intro.webp
           test -s android/app/src/main/res/drawable/signum_icon.png
 
+      - name: Encode Android logo MP4 preview
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -y -loglevel error -framerate 60 -i build/android-artwork-frames/frame-%03d.png \
+            -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -movflags +faststart \
+            build/android-artwork/signum-animation.mp4
+          test -s build/android-artwork/signum-animation.mp4
+          rm -rf build/android-artwork-frames
+
       - name: Upload artwork previews
         uses: actions/upload-artifact@v4
         with:
           name: android-artwork
-          path: build/android-artwork/*.png
+          path: build/android-artwork/*
           if-no-files-found: warn
           retention-days: 14
 

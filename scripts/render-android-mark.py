@@ -71,6 +71,12 @@ if __name__ == '__main__':
         assert elapsed == DURATION
     preview = ROOT / 'build/android-artwork'
     preview.mkdir(parents=True, exist_ok=True)
+    frame_dir = ROOT / 'build/android-artwork-frames'
+    frame_dir.mkdir(parents=True, exist_ok=True)
+    for old in frame_dir.glob('frame-*.png'):
+        old.unlink()
+    for index, image in enumerate(frames):
+        image.save(frame_dir / f'frame-{index:03d}.png')
     sheet = Image.new('RGB', (5*224, 240), '#0B1221')
     for column, index in enumerate((0, 42, 72, 98, FRAMES-1)):
         tile = frames[index].resize((168, 168), Image.Resampling.LANCZOS)
