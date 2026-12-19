@@ -9,7 +9,7 @@ from PIL import Image, ImageFilter
 
 def encode(platform, source, output):
     android = platform == 'Android'
-    milliseconds = 2400 if android else 3600
+    milliseconds = 3600
     count = milliseconds * 60 // 1000
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -19,10 +19,7 @@ def encode(platform, source, output):
         alpha = mark.convert('RGBA').getchannel('A')
         assert alpha.getextrema() == (0, 255), 'Expected transparent Signum artwork'
         xy = ((canvas.width - mark.width) // 2, (canvas.height - mark.height) // 2)
-        if android:
-            glow = Image.radial_gradient('L').point(lambda i: round(56 * (1-i/255)))
-            canvas.paste('#435EFF', (0, 0, *canvas.size), glow.resize(canvas.size))
-        else:
+        if not android:
             shadow = Image.new('L', canvas.size)
             shadow.paste(alpha, (xy[0], xy[1]+40))
             shadow = shadow.filter(ImageFilter.GaussianBlur(80)).point(lambda i: round(.24*i))

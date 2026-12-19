@@ -6,6 +6,7 @@ name: Signum logo previews
     paths:
       - .github/workflows/preview-signum-logo.yml
       - scripts/preview-signum-logo.py
+      - assets/startup/signum-intro.webp
 permissions:
   contents: read
 jobs:
@@ -20,9 +21,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg
           python3 -m venv "$RUNNER_TEMP/preview"
           source "$RUNNER_TEMP/preview/bin/activate"
-          python3 -m pip install Pillow numpy
+          python3 -m pip install Pillow
           python3 scripts/preview-signum-logo.py Windows assets/startup/signum-intro.webp build/preview/Signum-Windows.mp4
-          python3 scripts/render-android-mark.py
           python3 scripts/preview-signum-logo.py Android assets/startup/signum-intro.webp build/preview/Signum-Android.mp4
           sha256sum build/preview/*.mp4
       - uses: actions/upload-artifact@v4

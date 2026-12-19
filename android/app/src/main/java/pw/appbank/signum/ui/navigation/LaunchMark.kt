@@ -14,9 +14,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.input.pointer.pointerInput
@@ -33,8 +30,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val INTRO_DURATION_MS = 2400L
-
 @Composable
 internal fun LaunchMark(ready: Boolean, onFinish: () -> Unit) {
     val context = LocalContext.current
@@ -42,54 +37,34 @@ internal fun LaunchMark(ready: Boolean, onFinish: () -> Unit) {
     val opacity = remember { Motion(1f) }
     val loaded by rememberUpdatedState(ready)
     var mark by remember { mutableStateOf<Drawable?>(null) }
-    val installed = remember { kotlinx.coroutines.CompletableDeferred<Unit>() }
     LaunchedEffect(Unit) {
-        launch { shown.animateTo(1f, tween(320)) }
+        launch { shown.animateTo(1f, tween(490)) }
         if (Build.VERSION.SDK_INT >= 28) {
             mark = withContext(Dispatchers.IO) {
                 try {
                     ImageDecoder.decodeDrawable(ImageDecoder.createSource(context.assets, "signum-intro.webp"))
                 } catch (_: java.io.IOException) { null }
             }
-            if (mark is AnimatedImageDrawable && withTimeoutOrNull(600) { installed.await() } == null) {
-                mark = null
-            }
+            (mark as? AnimatedImageDrawable)?.apply { repeatCount = 0; start() }
         }
-        delay(if (mark is Animatable) INTRO_DURATION_MS else 400L)
+        delay(if (mark is Animatable) 3600 else 650)
         withTimeoutOrNull(950) { snapshotFlow { loaded }.first { it } }
-        opacity.animateTo(0f, tween(240))
+        opacity.animateTo(0f, tween(340))
         onFinish()
     }
     DisposableEffect(Unit) { onDispose { (mark as? Animatable)?.stop() } }
     Box(
         Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value }.background(colorResource(R.color.signum_launch_background))
-            .drawWithCache {
-                val glow = Brush.radialGradient(
-                    colors = listOf(Color(0x38435EFF), Color(0x12435EFF), Color(0x00435EFF)),
-                    radius = minOf(size.minDimension * 0.72f, 320.dp.toPx()).coerceAtLeast(1f),
-                )
-                onDrawBehind { drawRect(glow) }
-            }
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
             factory = { ImageView(it).apply { setImageResource(R.drawable.signum_icon) } },
-            update = { view ->
-                val drawable = mark
-                if (drawable != null && view.drawable !== drawable) {
-                    view.setImageDrawable(drawable)
-                    if (Build.VERSION.SDK_INT >= 28 && drawable is AnimatedImageDrawable) {
-                        drawable.repeatCount = 0
-                        drawable.start()
-                        installed.complete(Unit)
-                    }
-                }
-            },
+            update = { view -> mark?.let { if (view.drawable !== it) view.setImageDrawable(it) } },
             modifier = Modifier.size(96.dp),
         )
         Text("Signum", modifier = Modifier.offset(y = 84.dp).graphicsLayer { alpha = shown.value },
-            color = Color.White, fontSize = 28.sp,
+            color = androidx.compose.ui.graphics.Color.White, fontSize = 28.sp,
             fontWeight = FontWeight.SemiBold, letterSpacing = (-1).sp)
     }
 }
