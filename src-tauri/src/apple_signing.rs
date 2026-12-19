@@ -2255,11 +2255,15 @@ mod repack_tests {
             ("Payload/Test.app/SC_Info/Test.sinf", "original"),
             ("iTunesMetadata.plist", "metadata"),
         ] {
-            zip.start_file(name, SimpleFileOptions::default().unix_permissions(0o755)).unwrap();
+            // A Store IPA carries Unix modes even when this test runs on Windows.
+            let mode = if name == "Payload/Test.app/Test" { 0o755 } else { 0o644 };
+            zip.start_file(name, SimpleFileOptions::default().system(zip::System::Unix).unix_permissions(mode)).unwrap();
             zip.write_all(body.as_bytes()).unwrap();
         }
         drop(zip.finish().unwrap());
         let before = fs::read(&path).unwrap();
+        let mut source = ZipArchive::new(Cursor::new(&before)).unwrap();
+        assert_eq!(source.by_name("Payload/Test.app/Test").unwrap().unix_mode().unwrap() & 0o777, 0o755);
         assert!(prepare_store_install(&path, &AtomicBool::new(true)).is_err());
         assert_eq!(before, fs::read(&path).unwrap());
         prepare_store_install(&path, &AtomicBool::new(false)).unwrap();
@@ -2268,6 +2272,20 @@ mod repack_tests {
         assert!(out.by_name("META-INF/com.apple.ZipMetadata.plist").is_err());
         assert_eq!(out.len(), 4);
         assert_eq!(out.by_name("Payload/Test.app/Test").unwrap().unix_mode().unwrap() & 0o777, 0o755);
+        assert_eq!(out.by_name("iTunesMetadata.plist").unwrap().unix_mode().unwrap() & 0o777, 0o644);
+        for i in 0..out.len() {
+            let mut copy = out.by_index_raw(i).unwrap();
+            let original_index = source.index_for_name_raw(copy.name_raw()).unwrap();
+            let mut original = source.by_index_raw(original_index).unwrap();
+            assert_eq!(copy.unix_mode(), original.unix_mode());
+            assert_eq!(copy.crc32(), original.crc32());
+            assert_eq!(copy.compressed_size(), original.compressed_size());
+            let mut data = Vec::new();
+            original.read_to_end(&mut data).unwrap();
+            let mut raw = Vec::new();
+            copy.read_to_end(&mut raw).unwrap();
+            assert_eq!(raw, data);
+        }
         let mut text = String::new();
         out.by_name("Payload/Test.app/SC_Info/Test.sinf").unwrap().read_to_string(&mut text).unwrap();
         assert_eq!(text, "original");
