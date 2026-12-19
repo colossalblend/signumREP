@@ -19,10 +19,9 @@ scripts/build-ipatool-cpp.sh --android arm64-v8a --ndk "$NDK" \
 `applicationInfo.nativeLibraryDir`. `useLegacyPackaging = true` обязателен,
 поскольку процесс должен быть доступен как отдельный исполняемый файл.
 
-Сборка проверяет, что APK подписан release-ключом, содержит только
-`libipatool.so` из нативных Store-компонентов и не содержит старый
-`libsapsigner.so` или `assets/sap`. x86_64 ABI намеренно не добавляется:
-нативный Android-рецепт выпускается для arm64-v8a.
+Сборка проверяет, что APK подписан release-ключом, содержит `libipatool.so`
+для `arm64-v8a` и `x86_64`, и не содержит старый `libsapsigner.so` или
+`assets/sap`. Android сам выбирает библиотеку под ABI устройства.
 
 ## Изоляция аккаунтов
 

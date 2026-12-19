@@ -21,6 +21,8 @@ import pw.appbank.signum.data.models.AppSettings
  */
 object ProxyConfig {
 
+    internal fun validPort(port: Int): Boolean = port in 1..65535
+
     @Volatile
     private var current: Settings? = null
 
@@ -36,7 +38,7 @@ object ProxyConfig {
     fun apply(settings: AppSettings): Boolean {
         val next = if (!settings.proxyEnabled ||
             settings.proxyHost.isBlank() ||
-            settings.proxyPort <= 0
+            !validPort(settings.proxyPort)
         ) {
             null
         } else {
@@ -62,8 +64,17 @@ object ProxyConfig {
      */
     fun wrap(builder: OkHttpClient.Builder): OkHttpClient.Builder {
         val settings = current ?: return builder
+        // Settings can survive an older build or be edited by an automation
+        // client. Never let a malformed port crash the main thread while the
+        // HTTP clients are being rebuilt.
+        if (!validPort(settings.port) || settings.host.isBlank()) return builder
         val type = if (settings.kind.startsWith("http")) Proxy.Type.HTTP else Proxy.Type.SOCKS
-        builder.proxy(Proxy(type, InetSocketAddress.createUnresolved(settings.host, settings.port)))
+        runCatching {
+            builder.proxy(Proxy(type, InetSocketAddress.createUnresolved(settings.host, settings.port)))
+        }.onFailure {
+            current = null
+            return builder
+        }
 
         if (settings.user.isNotEmpty()) {
             val credential = Credentials.basic(settings.user, settings.password)

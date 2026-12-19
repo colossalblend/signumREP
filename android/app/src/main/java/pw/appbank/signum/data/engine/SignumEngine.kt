@@ -346,13 +346,14 @@ class SignumEngine(context: Context) {
     }
 
     fun saveSettings(next: AppSettings) {
-        settings.save(next)
-        _settings.value = next
-        Errors.detailed = next.detailedErrors
+        val normalized = next.copy(proxyPort = next.proxyPort.takeIf { ProxyConfig.validPort(it) } ?: 0)
+        settings.save(normalized)
+        _settings.value = normalized
+        Errors.detailed = normalized.detailedErrors
         // Прокси нельзя подменить у готового клиента OkHttp, поэтому при смене
         // настройки клиентов пересобираем. Иначе человек нажал бы «Сохранить»,
         // а запросы продолжали бы идти напрямую.
-        if (ProxyConfig.apply(next)) {
+        if (ProxyConfig.apply(normalized)) {
             Http.rebuild()
         }
     }
@@ -619,7 +620,8 @@ class SignumEngine(context: Context) {
                 IpaTweaks.metadata(dest).version?.trim()?.takeIf { it.isNotEmpty() },
             ).joinToString(" ").ifBlank { adam }
             val saved = settings.exportToDownloads(dest, pretty)
-            CatalogDownloadFiles.cleanup(dest)
+            native.dropPartials(dest)
+            CatalogDownloadFiles.cleanup(dest, keepPartials = false)
             progress(
                 100f,
                 "done",
@@ -630,7 +632,8 @@ class SignumEngine(context: Context) {
         progress(71f, "device", str(R.string.eng_podklyuchaem_iphone))
         installOnPhone(dest, work.title) { pct, stage, msg -> progress(pct, stage, msg) }
         if (settings.load().installMethod != "server") {
-            CatalogDownloadFiles.cleanup(dest)
+            native.dropPartials(dest)
+            CatalogDownloadFiles.cleanup(dest, keepPartials = false)
         }
     }
 

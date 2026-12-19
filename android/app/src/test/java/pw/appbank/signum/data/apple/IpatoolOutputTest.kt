@@ -351,6 +351,7 @@ class IpatoolOutputTest {
         assertEquals("socks5h://[::1]:9050", IpatoolOutput.proxyUrl("socks5", "::1", 9050, "", ""))
         assertNull(IpatoolOutput.proxyUrl("http", " ", 80, "", ""))
         assertNull(IpatoolOutput.proxyUrl("http", "h", 0, "", ""))
+        assertNull(IpatoolOutput.proxyUrl("http", "h", 65536, "", ""))
     }
 
     @Test

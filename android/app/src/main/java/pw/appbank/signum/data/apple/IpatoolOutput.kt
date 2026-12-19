@@ -106,8 +106,10 @@ object IpatoolOutput {
                 ex(Kind.BAD_CREDENTIALS, "Apple не принял Apple ID или пароль.")
             "login error" in lower || "login failed" in lower ->
                 ex(Kind.LOGIN_FAILED, "Не удалось войти в Apple ID.")
+            "no space left" in lower || "disk full" in lower || "not enough space" in lower ->
+                ex(Kind.DOWNLOAD_FAILED, "На телефоне недостаточно места для IPA.")
             "download failed" in lower || "download error" in lower ->
-                ex(Kind.DOWNLOAD_FAILED, "Не удалось скачать IPA.")
+                ex(Kind.DOWNLOAD_FAILED, "Не удалось скачать IPA. Проверьте сеть, свободное место и повторите попытку.")
             else ->
                 ex(Kind.UNKNOWN, "Ошибка нативного движка ipatool.")
         }

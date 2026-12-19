@@ -95,7 +95,7 @@ emulator smoke test. Локальные Gradle-сборки и эмулятор�
 - Apple Mobile Device Support / iTunes / iCloud — для USB и anisette
 
 Для Android нативный App Store-движок `libipatool.so` собирается в GitHub
-Actions из `third_party/ipatool-cpp` и автоматически кладётся в APK. Старые
+Actions для `arm64-v8a` и `x86_64`, затем автоматически кладётся в APK. Старые
 `libsapsigner.so` и `assets/sap/*` больше не используются.
 
 ## Сторонние компоненты и источники

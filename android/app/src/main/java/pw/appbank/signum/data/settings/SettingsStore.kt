@@ -54,7 +54,7 @@ class SettingsStore(context: Context) {
         proxyEnabled = prefs.getBoolean("proxy_enabled", false),
         proxyKind = prefs.getString("proxy_kind", "socks5") ?: "socks5",
         proxyHost = prefs.getString("proxy_host", "") ?: "",
-        proxyPort = prefs.getInt("proxy_port", 0),
+        proxyPort = prefs.getInt("proxy_port", 0).takeIf { it in 1..65535 } ?: 0,
         proxyUser = prefs.getString("proxy_user", "") ?: "",
         proxyPassword = prefs.getString("proxy_password", "") ?: "",
         installMethod = normalizeInstallMethod(prefs.getString("install_method", "usb")),
@@ -81,7 +81,7 @@ class SettingsStore(context: Context) {
             putBoolean("proxy_enabled", settings.proxyEnabled)
             putString("proxy_kind", settings.proxyKind)
             putString("proxy_host", settings.proxyHost)
-            putInt("proxy_port", settings.proxyPort)
+            putInt("proxy_port", settings.proxyPort.takeIf { it in 1..65535 } ?: 0)
             putString("proxy_user", settings.proxyUser)
             putString("proxy_password", settings.proxyPassword)
             putString("install_method", normalizeInstallMethod(settings.installMethod))

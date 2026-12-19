@@ -218,7 +218,8 @@ fun SettingsScreen(
                 SettingsTextField(
                     value = if (s.proxyPort == 0) "" else s.proxyPort.toString(),
                     onCommit = { text ->
-                        vm.saveSettings(vm.state.value.settings.copy(proxyPort = text.toIntOrNull() ?: 0))
+                        val port = text.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0
+                        vm.saveSettings(vm.state.value.settings.copy(proxyPort = port))
                     },
                     label = stringResource(R.string.set_port),
                     keyboard = KeyboardOptions(keyboardType = KeyboardType.Number),
