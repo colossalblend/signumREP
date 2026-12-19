@@ -1174,14 +1174,16 @@ private fun OfferDialog(
                 tone = if (store) NoticeTone.Success else NoticeTone.Warning,
             )
         }
-        if (offer.deviceCompatible == false) {
+        val requiredIos = chosenStore?.minIos ?: offer.minIos.takeIf { chosenStore == null || chosenStore.isLatest }
+        if (!requiredIos.isNullOrBlank() && !offer.deviceIos.isNullOrBlank() &&
+            CatalogResolve.compareIos(offer.deviceIos, requiredIos) < 0) {
             Spacer(Modifier.height(10.dp))
             Notice(
                 title = stringResource(R.string.cat_iphone_ne_podderzhivaet_eto),
                 text = stringResource(
                     R.string.cat_nuzhna_ios_ustanovit_mozhno,
-                    offer.minIos.orEmpty(),
-                    offer.deviceIos?.let { stringResource(R.string.cat_u_vas, it) } ?: "",
+                    requiredIos,
+                    stringResource(R.string.cat_u_vas, offer.deviceIos),
                 ),
                 tone = NoticeTone.Warning,
             )

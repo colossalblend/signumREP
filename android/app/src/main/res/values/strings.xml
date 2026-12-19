@@ -378,7 +378,7 @@
     <string name="cat_prilozheniya">приложения</string>
     <string name="cat_prilozheniy">приложений</string>
     <string name="cat_skopirovat">Скопировать</string>
-    <string name="cat_nuzhna_ios_ustanovit_mozhno">Нужна iOS %1$s%2$s. Установить можно, но приложение не запустится.</string>
+    <string name="cat_nuzhna_ios_ustanovit_mozhno">Нужна iOS %1$s%2$s. Для установки выберите более раннюю сборку. Скачать IPA можно и без iPhone.</string>
     <string name="cat_u_vas">, у вас %1$s</string>
     <string name="cat_ne_zapustitsya_na_ios">Не запустится на iOS %1$s</string>
     <string name="cat_ustroystva">устройства</string>

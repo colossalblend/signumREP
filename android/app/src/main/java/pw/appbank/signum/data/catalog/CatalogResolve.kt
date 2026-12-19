@@ -9,6 +9,12 @@ import pw.appbank.signum.data.models.CatalogVersion
 import pw.appbank.signum.data.models.InstalledApp
 
 object CatalogResolve {
+    fun storeTarget(storeId: String?, bundleId: String?): String? {
+        val id = storeId?.trim().orEmpty()
+        if (StoreSearch.isAdamId(id) && id.first() != '0') return id
+        return bundleId?.trim()?.takeIf { StoreSearch.isBundleId(it) && !it.startsWith("app.store.") }
+    }
+
     val FALLBACK_TITLES = mapOf(
         "appbank" to "AppBank",
         "sber" to "Сбер",
@@ -85,8 +91,6 @@ object CatalogResolve {
             !version.minIos.isNullOrBlank() &&
             !deviceIos.isNullOrBlank()
         val message = when {
-            version.inStore && incompatible ->
-                "Версия из App Store требует iOS ${version.minIos}. Установить можно, но на этом iPhone приложение не запустится. Можно выбрать другую версию."
             version.inStore ->
                 "Версия доступна в App Store и будет привязана к Apple ID перед установкой."
             else ->

@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import pw.appbank.signum.data.catalog.CatalogResolve
 import pw.appbank.signum.data.apple.IpatoolOutput.IpatoolException
 import pw.appbank.signum.data.apple.IpatoolOutput.Kind
 
@@ -34,6 +35,14 @@ class IpatoolOutputTest {
         } finally {
             file.delete()
         }
+    }
+
+    @Test
+    fun catalogUsesBundleWhenNumericIdIsUnavailableButNotForPlaceholders() {
+        assertEquals("389801252", CatalogResolve.storeTarget("389801252", "org.example.reader"))
+        assertEquals("org.example.reader", CatalogResolve.storeTarget(null, " org.example.reader "))
+        assertNull(CatalogResolve.storeTarget("NONE", "app.store.389801252"))
+        assertNull(CatalogResolve.storeTarget("00000000", "NONE"))
     }
 
     @Test

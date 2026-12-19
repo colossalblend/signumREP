@@ -361,7 +361,7 @@ class SignumEngine(context: Context) {
     suspend fun resolveCatalogInstall(app: CatalogApp, deviceIos: String?): CatalogInstallOffer =
         withContext(Dispatchers.IO) {
             val detail = suspendRunCatching { api.fetchCatalogAppDetail(app.id) }.getOrElse { error ->
-                if (!app.app_store_id.isNullOrBlank()) {
+                if (CatalogResolve.storeTarget(app.app_store_id, app.bundle_id) != null) {
                     return@withContext resolveOffer(
                         appId = app.id,
                         title = app.title,
@@ -476,11 +476,14 @@ class SignumEngine(context: Context) {
         // ipatool serializes access to its session. Don't queue a process per version.
         val owner = activeEmailOrFail()
         val owned = mutableMapOf<String, Boolean>()
-        versions.filter { version ->
+        versions.mapNotNull { version ->
             ensureActive()
-            if (!version.hasIdentity) return@filter false
-            val adam = store.resolveAdamId(version.appStoreId, version.bundleId) ?: return@filter false
-            owned.getOrPut(adam) { runInterruptible { native.listVersionIds(owner, adam, force).isNotEmpty() } }
+            val target = CatalogResolve.storeTarget(version.appStoreId, version.bundleId) ?: return@mapNotNull null
+            val adam = if (pw.appbank.signum.data.catalog.StoreSearch.isAdamId(target)) target
+                else suspendRunCatching { store.resolveAdamId(null, target) }.getOrNull()
+            val lookup = adam ?: target
+            val hasVersions = owned.getOrPut(lookup) { runInterruptible { native.listVersionIds(owner, lookup, force).isNotEmpty() } }
+            if (hasVersions) version.copy(appStoreId = adam) else null
         }
     }
 
@@ -509,9 +512,6 @@ class SignumEngine(context: Context) {
         } else {
             str(R.string.eng_etoy_versii_uzhe_net)
         }
-        val iosNote = if (incompatible) {
-            str(R.string.eng_telefon_ne_podderzhivaet_etu, minIos, deviceIos)
-        } else ""
         return CatalogInstallOffer(
             appId = appId,
             appTitle = title,
@@ -523,7 +523,7 @@ class SignumEngine(context: Context) {
             iconUrl = icon,
             inStore = inStore,
             source = if (inStore) "app_store" else "restore",
-            message = msg + iosNote,
+            message = msg,
             aliases = aliases,
             deviceCompatible = if (incompatible) false else null,
             deviceIos = deviceIos,

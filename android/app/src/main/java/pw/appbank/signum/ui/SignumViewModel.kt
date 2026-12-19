@@ -769,8 +769,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     fun chooseOfferDownload(): Boolean {
         val state = _state.value
         val offer = state.offer ?: return false
-        val id = offer.appStoreId?.trim() ?: return false
-        if (!StoreSearch.isAdamId(id)) return false
+        val id = CatalogResolve.storeTarget(offer.appStoreId, offer.bundleId) ?: return false
         val accounts = state.auth.accounts.filter { it.sessionSaved }.map { it.email }
         val active = state.auth.email
         if (accounts.size < 2 || active !in accounts) return false
@@ -1159,11 +1158,10 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     private suspend fun queueCatalogApp(app: CatalogApp): Boolean {
         val deviceIos = _state.value.selectedDevice?.productVersion
         val offer = suspendRunCatching { engine.resolveCatalogInstall(app, deviceIos) }.getOrNull() ?: return false
-        val adam = offer.appStoreId?.trim().orEmpty()
-        if (adam.isEmpty()) return false
+        val target = CatalogResolve.storeTarget(offer.appStoreId, offer.bundleId) ?: return false
         engine.enqueueInstall(
             title = offer.title,
-            adamId = adam,
+            adamId = target.takeIf(StoreSearch::isAdamId),
             bundleId = offer.bundleId,
             inStore = offer.inStore,
             alreadyOwned = !offer.inStore,
@@ -1353,8 +1351,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
 
     fun queueOffer(install: Boolean, onQueued: () -> Unit = {}): Boolean {
         val offer = _state.value.offer ?: return false
-        val adam = offer.appStoreId?.trim().orEmpty()
-        if (adam.isEmpty()) {
+        if (CatalogResolve.storeTarget(offer.appStoreId, offer.bundleId) == null) {
             _state.update {
                 it.copy(offerError = str(R.string.vm_ne_udalos_opredelit_prilozhenie))
             }
@@ -1374,8 +1371,8 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     /** Сама постановка в очередь карточки приложения — уже после выбора способа. */
     private fun queueOfferNow(install: Boolean) {
         val offer = _state.value.offer ?: return
-        val adam = offer.appStoreId?.trim().orEmpty()
-        if (adam.isEmpty()) return
+        val target = CatalogResolve.storeTarget(offer.appStoreId, offer.bundleId) ?: return
+        val adam = target.takeIf(StoreSearch::isAdamId)
         val chosen = _state.value.chosenVersion
         val jobId = engine.enqueueInstall(
             title = offer.title,
