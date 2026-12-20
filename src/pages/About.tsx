@@ -20,6 +20,8 @@ const LIBRARY_GROUPS: Array<{ title: string; items: Library[] }> = [
       { name: "ipatool", role: "Резервный движок и история покупок без кода", url: "https://github.com/majd/ipatool" },
       { name: "sapsigner", role: "FairPlay и подпись запросов к App Store", url: "https://github.com/t0rr3sp3dr0/sapsigner" },
       { name: "Unicorn Engine", role: "Эмуляция для sapsigner и kbsync", url: "https://github.com/unicorn-engine/unicorn" },
+      { name: "3uFPSync", role: "Новый метод установки IPA: авторизация 3u и пересборка SINF (бета)", url: "https://github.com/khanhduytran0/3uFPSync" },
+      { name: "3uFPSync-iOS", role: "Протокол AirFair, ATC и клиент установки 3u (бета)", url: "https://github.com/soci-art/3uFPSync-iOS" },
     ],
   },
   {

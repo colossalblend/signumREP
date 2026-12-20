@@ -4,6 +4,8 @@
     <!-- AboutScreen -->
     <string name="about_apple_id_i_app">Apple ID и App Store</string>
     <string name="about_ipatool_role">Нативный клиент App Store с доработками Signum: вход, выбор версии и загрузка IPA</string>
+    <string name="about_threeu_role">Новый метод установки IPA: авторизация 3u и пересборка SINF (бета)</string>
+    <string name="about_threeu_ios_role">Протокол AirFair, ATC и клиент установки 3u (бета)</string>
     <string name="about_fairplay_i_podpis_zaprosov">FairPlay и подпись запросов к App Store</string>
     <string name="about_unicorn_role">Компонент нативного движка ipatool</string>
     <string name="about_iphone_po_usb">iPhone по USB</string>

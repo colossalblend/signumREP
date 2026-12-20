@@ -75,7 +75,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const APP_VERSION: &str = "1.2.5";
-const APP_BUILD: &str = "52";
+const APP_BUILD: &str = "53";
 const DEFAULT_API: &str = "https://api.appbank.pw/signum";
 const FALLBACK_API: Option<&str> = Some("https://apiz.appbank.pw/signum");
 const HAPP_APP_STORE_ID: &str = "6504287215";

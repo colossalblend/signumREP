@@ -74,6 +74,8 @@ private val LIBRARY_GROUPS = listOf(
     R.string.about_apple_id_i_app to listOf(
         Library("ipatool 1.3.8", R.string.about_ipatool_role, "https://github.com/Sorvigolova/ipatool"),
         Library("Unicorn Engine", R.string.about_unicorn_role, "https://github.com/unicorn-engine/unicorn"),
+        Library("3uFPSync", R.string.about_threeu_role, "https://github.com/khanhduytran0/3uFPSync"),
+        Library("3uFPSync-iOS", R.string.about_threeu_ios_role, "https://github.com/soci-art/3uFPSync-iOS"),
     ),
     R.string.about_iphone_po_usb to listOf(
         Library("libimobiledevice", R.string.about_protokoly_usbmux_lockdown_i, "https://github.com/libimobiledevice/libimobiledevice"),
