@@ -27,6 +27,9 @@ function statusLabel(job: InstallJob): string {
   if (job.phase === "shared" && job.status === "running") return "Передача по Wi-Fi";
   const exportJob = job.kind === "export";
   if (job.status === "running") {
+    if (job.phase === "preparing" || job.phase === "purchase") return "Подготовка";
+    if (job.phase === "region") return "Регион Apple ID";
+    if (job.phase === "export") return "Экспорт";
     if (job.phase === "waiting_device") return "Ожидание подключения iPhone";
     if (job.phase === "verifying") return "Проверка IPA";
     if (job.phase === "download") return job.paused ? "На паузе" : "Загрузка";
@@ -59,12 +62,17 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function applyProgress(job: InstallJob, { job_id, ...progress }: ProgressEvent): InstallJob {
+  return { ...job, ...progress, error: progress.error, error_hint: progress.error_hint };
+}
+
 export default function Installs() {
   const navigate = useNavigate();
   const [jobs, setJobs] = useState<InstallJob[]>([]);
   // До первого ответа очереди показываем заглушку, а не «Очередь пуста».
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const jobsRef = useRef<InstallJob[]>([]);
+  const pendingSnapshot = useRef<Map<string, ProgressEvent> | null>(null);
   jobsRef.current = jobs;
   const [history, setHistory] = useState<ActionHistoryEntry[]>([]);
   const [queuePaused, setQueuePaused] = useState(false);
@@ -85,47 +93,67 @@ export default function Installs() {
       .catch(() => setActivation({ appTitle: pending.appTitle, data: pending.activation }));
   }, []);
 
-  const load = useCallback(() => Promise.all([
-    command<InstallJob[]>("list_install_jobs").then(next => {
+  const loadJobs = useCallback(() => {
+    const updates = new Map<string, ProgressEvent>();
+    pendingSnapshot.current = updates;
+    return command<InstallJob[]>("list_install_jobs").then(next => {
+      // Поздний ответ опроса не должен возвращать уже запущенную задачу в очередь.
+      if (pendingSnapshot.current !== updates) return;
+      next = next.map(job => {
+        const progress = updates.get(job.id);
+        return progress ? applyProgress(job, progress) : job;
+      });
       // Опрос идёт каждые 3 с: не перерисовываем список, если ничего не поменялось.
       setJobs(current => sameJson(current, next) ? current : next);
       for (const job of next) {
         if (job.status === "done") tryShowPostInstallActivation(job.id, job);
       }
-    }).catch(() => undefined).finally(() => setJobsLoaded(true)),
+    }).catch(() => undefined).finally(() => {
+      if (pendingSnapshot.current === updates) {
+        pendingSnapshot.current = null;
+        setJobsLoaded(true);
+      }
+    });
+  }, [tryShowPostInstallActivation]);
+
+  const load = useCallback(() => Promise.all([
+    loadJobs(),
     command<ActionHistoryEntry[]>("list_action_history")
       .then(next => setHistory(current => sameJson(current, next) ? current : next)).catch(() => undefined),
     command<{ paused: boolean }>("get_install_queue_status").then(status => setQueuePaused(status.paused)).catch(() => undefined),
-  ]), [tryShowPostInstallActivation]);
+  ]), [loadJobs]);
 
   useEffect(() => {
-    void load();
+    let disposed = false;
     // В свёрнутом/скрытом окне не опрашиваем; при возврате — сразу обновляем.
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 3000);
     const onVisible = () => { if (!document.hidden) void load(); };
     document.addEventListener("visibilitychange", onVisible);
     const unlisten = listen<ProgressEvent>("install-progress", ({ payload }) => {
-      if (document.hidden) return; // onVisible fetches the latest snapshot once.
+      if (disposed || document.hidden) return; // onVisible fetches the latest snapshot once.
       // Новая задача — перечитываем список. Вызов вынесен из функции-апдейтера:
       // в StrictMode React вызывает её дважды, и запрос уходил бы два раза.
       if (!jobsRef.current.some(j => j.id === payload.job_id)) {
-        void load();
+        void loadJobs();
         return;
       }
-      const { job_id, ...progress } = payload;
-      setJobs(current => current.map(job => job.id === job_id
-        ? { ...job, ...progress, error: progress.error, error_hint: progress.error_hint }
-        : job));
+      pendingSnapshot.current?.set(payload.job_id, payload);
+      setJobs(current => current.map(job => job.id === payload.job_id ? applyProgress(job, payload) : job));
       if (payload.status === "done" && payload.phase !== "shared") {
         tryShowPostInstallActivation(payload.job_id);
       }
     });
+    // Сначала подписываемся, затем получаем снимок: иначе пропускаем старт до следующего опроса.
+    const initialLoad = () => { if (!disposed) void load(); };
+    void unlisten.then(initialLoad, initialLoad);
     return () => {
+      disposed = true;
+      pendingSnapshot.current = null;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
-      void unlisten.then(fn => fn());
+      void unlisten.then(fn => fn(), () => undefined);
     };
-  }, [load, tryShowPostInstallActivation]);
+  }, [load, loadJobs, tryShowPostInstallActivation]);
 
   const tourDemo = useTourDemo();
   const tourSignal = useTourSignal();
@@ -213,6 +241,7 @@ export default function Installs() {
   // перерисовывать весь список.
   const reloadJobs = useCallback(async () => { await load(); }, [load]);
   const shownJobs = useMemo(() => (tourJob ? [tourJob, ...jobs] : jobs), [jobs, tourJob]);
+  const queuedCount = jobs.filter(job => job.status === "queued").length;
   const filteredJobs = useMemo(() => shownJobs.filter(job => {
     if (jobFilter === "active") return job.status === "queued" || job.status === "running";
     if (jobFilter === "failed") return job.status === "failed";
@@ -254,7 +283,7 @@ export default function Installs() {
             {queuePaused ? <Play size={15} /> : <Pause size={15} />}{queuePaused ? "Продолжить очередь" : "Пауза после текущей"}
           </button>
           {jobs.some(job => job.status === "failed" && job.retryable) && <button className="btn-secondary" disabled={queueBusy} onClick={() => void manageQueue("retry_failed_install_jobs")}><RotateCcw size={15} />Повторить все ошибки</button>}
-          {jobs.some(job => job.status === "queued") && <button className="btn-secondary" disabled={queueBusy} onClick={() => void manageQueue("cancel_pending_install_jobs")}><X size={15} />Отменить ожидающие</button>}
+          {queuedCount > 0 && <button className="btn-secondary" disabled={queueBusy} onClick={() => void manageQueue("cancel_pending_install_jobs")}><X size={15} />Отменить ожидающие</button>}
           <button className="btn-secondary" onClick={() => { void load(); void loadUpdates(); }}>
             <RefreshCw size={15} />Обновить
           </button>
@@ -344,7 +373,7 @@ export default function Installs() {
             )}
           </div>
         </div>
-      ) : filteredJobs.map(job => <div className="cv-row mb-3" key={job.id}><JobRow job={job} demo={job.id === tourInstallJob.id} onChanged={reloadJobs} /></div>)}
+      ) : filteredJobs.map(job => <div className="cv-row mb-3" key={job.id}><JobRow job={job} demo={job.id === tourInstallJob.id} canMove={queuedCount > 1} onChanged={reloadJobs} /></div>)}
       </div>
     </div>
     {history.length > 0 && (
@@ -395,7 +424,7 @@ function DownloadStats({ job }: { job: InstallJob }) {
   </div>;
 }
 
-function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChanged: () => Promise<void>; demo?: boolean }) {
+function JobRowImpl({ job, onChanged, canMove, demo = false }: { job: InstallJob; onChanged: () => Promise<void>; canMove: boolean; demo?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const running = job.status === "running";
@@ -485,7 +514,7 @@ function JobRowImpl({ job, onChanged, demo = false }: { job: InstallJob; onChang
   }
 
   return <div className="panel p-5" data-tour={demo ? "install-job" : undefined}>
-    {job.status === "queued" && !demo && <div className="mb-3 flex justify-end gap-2">
+    {canMove && job.status === "queued" && !demo && <div className="mb-3 flex justify-end gap-2">
       <button className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={busy} onClick={() => void move(-1)} aria-label={`Поднять ${job.title} в очереди`}><ArrowUp size={13} />Выше</button>
       <button className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={busy} onClick={() => void move(1)} aria-label={`Опустить ${job.title} в очереди`}><ArrowDown size={13} />Ниже</button>
     </div>}

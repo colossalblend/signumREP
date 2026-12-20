@@ -93,7 +93,7 @@ jobs:
         run: >-
           cargo test --release --manifest-path src-tauri/Cargo.toml --bin signum --
           install repack api_internal store_listing_upgrade late_ios_refusal ambiguous_output
-          timeout_requires_a_known_change a_bundle_id_clash
+          timeout_requires_a_known_change a_bundle_id_clash queue_pause_reorder paused_download_yields
 
       - name: Verify installer version and payload
         shell: bash

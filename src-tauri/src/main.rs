@@ -73,7 +73,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const APP_VERSION: &str = "1.2.5";
-const APP_BUILD: &str = "47";
+const APP_BUILD: &str = "49";
 const DEFAULT_API: &str = "https://api.appbank.pw/signum";
 const FALLBACK_API: Option<&str> = Some("https://apiz.appbank.pw/signum");
 const HAPP_APP_STORE_ID: &str = "6504287215";
@@ -13146,6 +13146,22 @@ async fn lock_ipatool<'a>(lock: &'a Mutex<()>, label: &'static str) -> IpatoolLe
     }
 }
 
+async fn lock_for_catalog_job<'a>(
+    app: &AppHandle, state: &'a AppState, id: &str, label: &'static str, percent: f64,
+) -> Result<IpatoolLease<'a>, String> {
+    let lease = match state.ipatool_lock.try_lock() {
+        Ok(guard) => IpatoolLease { _mark: mark_ipatool_holder(label, false), _guard: guard },
+        Err(_) => {
+            let holder = ipatool_holder().map(|(name, _)| name).unwrap_or("другой операции с Apple ID");
+            update_job(app, id, "preparing", percent, &format!("Ждём завершения {holder}…"), JobStatus::Running, None).await;
+            lock_ipatool(&state.ipatool_lock, label).await
+        }
+    };
+    ensure_not_cancelled(state, id)?;
+    update_job(app, id, "preparing", percent, "Проверяем вход в Apple ID…", JobStatus::Running, None).await;
+    Ok(lease)
+}
+
 /// Замок для фоновой работы, которая уступает входу: пока вход ждёт замок,
 /// новая не начинается, а начатый ею движок прерывается.
 async fn lock_ipatool_background<'a>(
@@ -19087,6 +19103,10 @@ async fn run_ipatool_download_attempt(
     result
 }
 
+fn needs_catalog_purchase(input: &CatalogInstallInput, prefetched: bool) -> bool {
+    !input.direct_identifier && input.in_store && !input.already_owned && !prefetched
+}
+
 async fn download_catalog_ipa_inner(
     app: &AppHandle,
     job_id: &str,
@@ -19135,10 +19155,13 @@ async fn download_catalog_ipa_inner(
     // - already_owned (история покупок): skip probe + standalone purchase → download --purchase.
     // - !in_store (REMOVED / cover из каталога): NEVER purchase. Probe ownership, then download.
     // - in_store: purchase first, soft-fail to download on «app not found».
-    if let Some(email) = active_account_email(app).filter(|_| !input.direct_identifier) {
-        let _ = apple_region::accept_pending_media_terms(&email).await;
-    }
-    if input.already_owned {
+    let account = active_account_email(app);
+    let prefetched = match (account.as_deref(), normalized_app_store_id(input.app_store_id.as_deref())) {
+        (Some(email), Some(id)) => license_prefetched(email, id),
+        _ => false,
+    };
+    let purchase = needs_catalog_purchase(input, prefetched);
+    if input.already_owned || (input.in_store && prefetched && !input.direct_identifier) {
         update_job(
             app,
             job_id,
@@ -19183,19 +19206,20 @@ async fn download_catalog_ipa_inner(
             job_id,
             "purchase",
             progress_from,
-            "Привязка приложения к Apple ID",
+            if purchase { "Привязка приложения к Apple ID" } else { "Подготовка загрузки из App Store" },
             JobStatus::Running,
             None,
         )
         .await;
     }
     // Purchase ONLY for live store apps. REMOVED / history never hit purchase -i/-b.
-    // Лицензию уже получили заранее, при открытии окна приложения.
-    let prefetched = match (active_account_email(app), normalized_app_store_id(input.app_store_id.as_deref())) {
-        (Some(email), Some(id)) => license_prefetched(&email, id),
-        _ => false,
-    };
-    let purchase_log = if !input.direct_identifier && input.in_store && !input.already_owned && !prefetched {
+    // Повторная загрузка не требует отдельной сессии для условий новой покупки.
+    ensure_not_cancelled(&state, job_id)?;
+    let purchase_log = if purchase {
+        if let Some(email) = account.as_deref() {
+            let _ = apple_region::accept_pending_media_terms(email).await;
+        }
+        ensure_not_cancelled(&state, job_id)?;
         purchase_store_app(app, &tools, &keychain, input).await?
     } else {
         None
@@ -19927,10 +19951,12 @@ async fn prepare_catalog_file(
 ) -> Result<PathBuf, String> {
     let state = app.state::<AppState>();
     require_auth(app)?;
-    let _guard = lock_ipatool(&state.ipatool_lock, "загрузки приложения").await;
-    ensure_not_cancelled(&state, job_id)?;
+    let prepared = state.jobs.lock().await.get(job_id).map_or(0.0, |job| job.percent);
+    let _guard = lock_for_catalog_job(app, &state, job_id, "загрузки приложения", prepared).await?;
     ensure_active_ipatool_session(app).await?;
-    let guard = begin_temporary_region(app, job_id, input, 1.0).await?;
+    ensure_not_cancelled(&state, job_id)?;
+    update_job(app, job_id, "preparing", prepared, "Проверяем доступность приложения в App Store…", JobStatus::Running, None).await;
+    let guard = begin_temporary_region(app, job_id, input, prepared.max(1.0)).await?;
     let operation = download_catalog_ipa_inner(
         app,
         job_id,
@@ -20036,9 +20062,10 @@ async fn process_catalog_export(
     let state = app.state::<AppState>();
     require_auth(app)?;
     ensure_not_cancelled(&state, job_id)?;
-    let _guard = lock_ipatool(&state.ipatool_lock, "экспорта IPA").await;
+    let _guard = lock_for_catalog_job(app, &state, job_id, "экспорта IPA", 0.0).await?;
     if pty_login::live_login_session() { return Err("Сначала завершите вход в Apple ID.".into()); }
     let original = ensure_active_ipatool_session(app).await?;
+    ensure_not_cancelled(&state, job_id)?;
     let target = input.export_account.as_deref().unwrap_or(&original);
     if target.eq_ignore_ascii_case(&original) {
         return export_for_current_account(app, job_id, input).await;
@@ -20052,6 +20079,7 @@ async fn process_catalog_export(
     }
     let _temporary = TemporaryAccount::begin(&original);
     let result = async {
+        update_job(app, job_id, "preparing", 0.0, "Переключаемся на выбранный Apple ID…", JobStatus::Running, None).await;
         switch_saved_account_locked(app, &state, &original, target).await?;
         ensure_not_cancelled(&state, job_id)?;
         let result = export_for_current_account(app, job_id, input).await;
@@ -20075,6 +20103,7 @@ async fn export_for_current_account(
     app: &AppHandle, job_id: &str, input: &CatalogInstallInput,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
+    update_job(app, job_id, "preparing", 0.0, "Готовим загрузку из App Store…", JobStatus::Running, None).await;
     // A file download needs the same storefront as an install: an app that is
     // not sold where the account lives cannot be acquired without borrowing one.
     let region = if input.export_account.is_some() && !input.temporary_us_region && input.temporary_region.is_none() {
@@ -20743,16 +20772,32 @@ async fn install_worker(app: AppHandle) {
     }
 }
 
+// Переход и проверка статуса под одним замком: отменённую задачу не запускаем.
+fn start_install_job(job: &mut InstallJob) -> Option<ProgressEvent> {
+    if !matches!(job.status, JobStatus::Queued) { return None; }
+    job.status = JobStatus::Running;
+    job.phase = "preparing".into();
+    job.message = match job.kind.as_str() {
+        "export" => "Готовим загрузку IPA…",
+        "open_exports" => "Открываем папку экспорта…",
+        _ => "Подготавливаем задачу…",
+    }.into();
+    Some(ProgressEvent {
+        job_id: job.id.clone(), phase: job.phase.clone(), message: job.message.clone(),
+        percent: job.percent, status: job.status.clone(), download: None, error: None, error_hint: None,
+    })
+}
+
 async fn run_install_item(app: AppHandle, item: QueuedInstall) {
         let state = app.state::<AppState>();
-        let should_run = state.jobs.lock().await.get(item.id())
-            .is_some_and(|job| matches!(job.status, JobStatus::Queued));
-        if !should_run {
+        let progress = state.jobs.lock().await.get_mut(item.id()).and_then(start_install_job);
+        let Some(progress) = progress else {
             download_flow::clear(item.id());
             clear_cancel_flag(&state, item.id());
             state.queue.release(item.id()).await;
             return;
-        }
+        };
+        let _ = app.emit("install-progress", progress);
         let (id, result, is_export) = match &item {
             QueuedInstall::Catalog { job_id, input } => {
                 if is_job_cancelled(&state, job_id) {
@@ -25783,6 +25828,60 @@ mod tests {
         fs::write(&path, "broken JSON").unwrap();
         assert!(catalog_reply_with_cache(Some(&path), "main.php", Err("offline".into())).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn install_queue_claim_starts_only_the_selected_job_before_account_checks() {
+        let queue = InstallQueue::default();
+        let mut jobs = HashMap::new();
+        for kind in ["export", "install"] {
+            let input: CatalogInstallInput = serde_json::from_value(serde_json::json!({
+                "title": "Test", "bundle_id": "com.example.reader", "in_store": true
+            })).unwrap();
+            let job: InstallJob = serde_json::from_value(serde_json::json!({
+                "id": kind, "kind": kind, "title": "Test", "subtitle": "", "phase": "queue",
+                "percent": 0, "message": "В очереди", "status": "queued", "created_at": 1
+            })).unwrap();
+            jobs.insert(kind, job);
+            queue.send(if kind == "export" {
+                QueuedInstall::Export { job_id: kind.into(), input }
+            } else {
+                QueuedInstall::Catalog { job_id: kind.into(), input }
+            }).await.unwrap();
+        }
+        for kind in ["export", "install"] {
+            let item = queue.next().await;
+            assert_eq!(item.id(), kind);
+            let job = jobs.get_mut(item.id()).unwrap();
+            let event = start_install_job(job).unwrap();
+            assert_eq!(event.job_id, kind);
+            assert_eq!(event.phase, "preparing");
+            assert_eq!(event.message, job.message);
+            assert!(matches!(event.status, JobStatus::Running));
+            assert!(matches!(job.status, JobStatus::Running));
+            assert!(start_install_job(job).is_none());
+            job.status = JobStatus::Cancelled;
+            assert!(start_install_job(job).is_none());
+            if kind == "export" { assert!(matches!(jobs["install"].status, JobStatus::Queued)); }
+            queue.release(kind).await;
+        }
+    }
+
+    #[test]
+    fn install_redownload_skips_new_purchase_requests() {
+        let mut input: CatalogInstallInput = serde_json::from_value(serde_json::json!({
+            "title": "Test", "bundle_id": "com.example.reader", "in_store": true
+        })).unwrap();
+        assert!(needs_catalog_purchase(&input, false));
+        assert!(!needs_catalog_purchase(&input, true));
+        input.already_owned = true;
+        assert!(!needs_catalog_purchase(&input, false));
+        input.already_owned = false;
+        input.in_store = false;
+        assert!(!needs_catalog_purchase(&input, false));
+        input.in_store = true;
+        input.direct_identifier = true;
+        assert!(!needs_catalog_purchase(&input, false));
     }
 
     #[tokio::test]
