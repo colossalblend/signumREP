@@ -69,7 +69,32 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           ARCH: x86_64
-        run: npm run build:linux-appimage
+          NO_STRIP: "1"
+          LDAI_RUNTIME_FILE: ${{ runner.temp }}/runtime-x86_64
+        run: |
+          set -euo pipefail
+          # Fetch the runtime explicitly: the output plugin's own download has no retries.
+          curl --retry 4 -fsSL https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o "$LDAI_RUNTIME_FILE"
+          echo "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  $LDAI_RUNTIME_FILE" | sha256sum -c -
+          npm run build:linux-appimage -- --verbose
+
+      - name: Verify AppImage contents
+        run: |
+          set -euo pipefail
+          image="$PWD/src-tauri/target/release/bundle/appimage/Signum_1.2.5_amd64.AppImage"
+          cd "$(mktemp -d)"
+          "$image" --appimage-extract >/dev/null
+          test -x squashfs-root/AppRun
+          test -x squashfs-root/usr/bin/signum
+          test -x "$(find squashfs-root/usr -name ipatool-v5 -path '*/linux-x64/*' -print -quit)"
+
+      - name: Preserve verified deb on packaging failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: signum-linux-deb
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: ignore
 
       - name: Checksum both Linux packages
         run: |
