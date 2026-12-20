@@ -17902,7 +17902,13 @@ async fn install_ipa(
     // 3uFPSync (бета): только зашифрованный Store IPA — пересобираем SINF под ключ 3u.
     let mut install_path = path.to_path_buf();
     let mut threeu_temp: Option<PathBuf> = None;
-    if verified.ipa.is_store_ipa() && target.install_mode == "3u" {
+    if install_method != "server" && target.install_mode == "3u" {
+        if !verified.ipa.is_store_ipa() {
+            return Err(
+                "Новый метод (3uFPSync) работает только с зашифрованными IPA из App Store: в файле нет SINF (SC_Info). Выберите «Обычный» способ установки."
+                    .into(),
+            );
+        }
         update_job(app, job_id, "sign", progress_from, "3u: готовим IPA для нового метода…", JobStatus::Running, None).await;
         let state = app.state::<AppState>();
         let out = std::env::temp_dir().join(format!("signum-threeu-{job_id}.ipa"));
@@ -20651,7 +20657,14 @@ async fn process_sign_and_install_inner(
             Some((udid, link)) => {
                 install_ready::renew(app, job_id, &result.signed_ipa, udid, link).await
             }
-            None => install_ipa(app, job_id, &result.signed_ipa, 90.0, 99.0, None).await,
+            None => {
+            // Подписанный IPA — не зашифрованный Store-пакет; 3u-режим к нему не применяется.
+            let state = app.state::<AppState>();
+            if let Some(job) = state.jobs.lock().await.get_mut(job_id) {
+                job.target.install_mode = "normal".into();
+            }
+            install_ipa(app, job_id, &result.signed_ipa, 90.0, 99.0, None).await
+        }
         };
         installed.map_err(|e| {
             if e.starts_with("SIGN_IPA_") {
