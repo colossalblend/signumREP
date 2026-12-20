@@ -66,10 +66,16 @@ jobs:
           dpkg-deb -f "$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)" Version | grep -qx '1.2.5'
 
       - name: Build Linux AppImage
-        continue-on-error: true
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          ARCH: x86_64
         run: npm run build:linux-appimage
+
+      - name: Checksum both Linux packages
+        run: |
+          set -o pipefail
+          cd src-tauri/target/release/bundle
+          sha256sum deb/*.deb appimage/*.AppImage | tee linux-sha256.txt
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -78,4 +84,5 @@ jobs:
           path: |
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
-          if-no-files-found: warn
+            src-tauri/target/release/bundle/linux-sha256.txt
+          if-no-files-found: error
