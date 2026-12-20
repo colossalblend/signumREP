@@ -74,7 +74,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const APP_VERSION: &str = "1.2.5";
-const APP_BUILD: &str = "50";
+const APP_BUILD: &str = "51";
 const DEFAULT_API: &str = "https://api.appbank.pw/signum";
 const FALLBACK_API: Option<&str> = Some("https://apiz.appbank.pw/signum");
 const HAPP_APP_STORE_ID: &str = "6504287215";
@@ -1060,12 +1060,75 @@ fn persist_account_catalog_cache(app: &AppHandle) {
     }
 }
 
+// ideviceinstaller reports the file copy and iOS installation separately.
+// A 100% copy is not a completed installation. Only finish_installer confirms success.
+struct InstallerProgress {
+    link: &'static str,
+    on_device: bool,
+    percent: f64,
+}
+
+impl InstallerProgress {
+    fn new(network: bool) -> Self {
+        Self { link: if network { "Wi-Fi" } else { "USB" }, on_device: false, percent: 0.0 }
+    }
+
+    fn message(&self) -> String {
+        if self.on_device {
+            format!("{} · iPhone устанавливает приложение…", self.link)
+        } else {
+            format!("{} · Передаём IPA с компьютера на iPhone…", self.link)
+        }
+    }
+
+    fn waiting_message(&self) -> &'static str {
+        match (self.on_device, self.link) {
+            (false, "Wi-Fi") => "Wi-Fi · Передаём IPA с компьютера. Если передача затянулась, проверьте доступ к локальной сети в настройках VPN.",
+            (false, _) => "USB · Передаём IPA с компьютера. Большой файл может копироваться несколько минут. Не отключайте кабель.",
+            (true, "Wi-Fi") => "Wi-Fi · Ждём ответа iPhone. Проверьте, нет ли запроса на экране телефона и разрешён ли доступ к локальной сети в VPN.",
+            (true, _) => "USB · Ждём ответа iPhone. Проверьте, нет ли запроса на экране телефона. Не отключайте кабель.",
+        }
+    }
+
+    fn parse(&mut self, line: &str) -> Option<String> {
+        let lower = line.trim().to_ascii_lowercase();
+        if installer_failure_line(&lower) || lower.starts_with("warning:") { return None; }
+        if lower.starts_with("uploading ") || lower.starts_with("copying ") {
+            return (!self.on_device).then(|| self.message());
+        }
+        let status = lower.strip_prefix("install:").or_else(|| lower.strip_prefix("upgrade:"))
+            .or_else(|| lower.strip_prefix("install - ")).or_else(|| lower.strip_prefix("upgrade - "))
+            .map(str::trim);
+        let percent = extract_percent(line);
+        if status.is_none() && !lower.starts_with("installing ") && !lower.starts_with("upgrading ") {
+            // A bare upload counter must not move the iOS installation bar to 100%.
+            if !self.on_device || percent.is_none() || !(lower.ends_with('%') || is_progress_only_line(line)) { return None; }
+        }
+        self.on_device = true;
+        if let Some(value) = percent.filter(|_| !lower.starts_with("installing '") && !lower.starts_with("upgrading '")) {
+            if value < self.percent { return None; }
+            self.percent = value;
+        }
+        let stage = match status.unwrap_or_default().split_whitespace().next().unwrap_or_default() {
+            "preparingforinstallation" | "creatingstagingdirectory" => "iPhone готовится к установке…",
+            "extractingpackage" => "iPhone распаковывает IPA…",
+            "verifyingapplication" | "verifyingpackage" | "inspectingpackage" => "iPhone проверяет приложение…",
+            "sandboxingapplication" | "creatingcontainer" => "iPhone готовит данные приложения…",
+            "generatingapplicationmap" | "postflightingapplication" => "iPhone завершает установку…",
+            "complete" | "complete." => "Ждём подтверждения установки…",
+            _ => return Some(self.message()),
+        };
+        Some(format!("{} · {stage}", self.link))
+    }
+}
+
 #[derive(Clone)]
 struct ProcessProgress {
     app: AppHandle,
     job_id: String,
     download_limit_kib: u32,
     phase: String,
+    installer: Option<Arc<Mutex<InstallerProgress>>>,
     from: f64,
     to: f64,
     last_raw: Arc<StdMutex<f64>>,
@@ -1084,6 +1147,7 @@ impl ProcessProgress {
             job_id,
             download_limit_kib: 0,
             phase,
+            installer: None,
             from,
             to,
             last_raw: Arc::new(StdMutex::new(0.0)),
@@ -1091,6 +1155,22 @@ impl ProcessProgress {
             last_activity: Arc::new(StdMutex::new(Instant::now())),
             idle_timeout: false,
         }
+    }
+
+    fn installer(app: &AppHandle, id: &str, from: f64, to: f64, network: bool) -> Self {
+        let mut progress = Self::new(app.clone(), id.into(), "install".into(), from, to);
+        progress.installer = Some(Arc::new(Mutex::new(InstallerProgress::new(network))));
+        progress
+    }
+
+    async fn explain_install_wait(&self) {
+        let Some(installer) = &self.installer else { return };
+        let progress = installer.lock().await;
+        if self.idle_for() < Duration::from_secs(30) { return; }
+        let percent = self.from + (self.to - self.from) * progress.percent / 100.0;
+        diag_log::note("install", &format!("no output for 30s: link={} on_device={} percent={}",
+            progress.link, progress.on_device, progress.percent));
+        update_job(&self.app, &self.job_id, "install", percent, progress.waiting_message(), JobStatus::Running, None).await;
     }
 
     /// Таймаут процесса — по бездействию. IPA_Downloader вообще не ограничивает
@@ -1182,6 +1262,14 @@ impl ProcessProgress {
     async fn publish(&self, line: &str) {
         let clean = strip_ansi(line);
         if clean.is_empty() {
+            return;
+        }
+        if let Some(installer) = &self.installer {
+            let mut progress = installer.lock().await;
+            if let Some(message) = progress.parse(&clean) {
+                let percent = self.from + (self.to - self.from) * progress.percent / 100.0;
+                update_job(&self.app, &self.job_id, "install", percent, &message, JobStatus::Running, None).await;
+            }
             return;
         }
         if let Some((raw, message, total_bytes)) = parse_download_progress(&clean) {
@@ -16274,12 +16362,16 @@ fn installed_app_list_attempts(udid: Option<&str>, prefer_wifi: bool) -> Vec<Vec
 }
 
 async fn list_apps_for_device(app: &AppHandle, udid: Option<&str>) -> Result<Vec<InstalledApp>, String> {
+    list_apps_on_link(app, udid, selected_device_connection(app) == "wifi").await
+}
+
+async fn list_apps_on_link(app: &AppHandle, udid: Option<&str>, prefer_wifi: bool) -> Result<Vec<InstalledApp>, String> {
     if demo_active() { return Ok(Vec::new()); }
     let tools = resolve_tool_paths(app)?;
     require_idevice_tools(&tools)?;
     let mut last_err = String::new();
     let mut unavailable = None;
-    for args in installed_app_list_attempts(udid, selected_device_connection(app) == "wifi") {
+    for args in installed_app_list_attempts(udid, prefer_wifi) {
         let network = args[0] == "-n";
         if unavailable == Some(network) { continue; }
         match run_process(
@@ -17117,6 +17209,15 @@ fn is_local_auth_command(program: &str, args: &[String]) -> bool {
 ///   HTTPS_PROXY/HTTP_PROXY.
 /// * ALL_PROXY — только если человек сам настроил SOCKS-прокси.
 fn apply_child_proxy_env(command: &mut StdCommand, program: &str, args: &[String]) {
+    // These tools talk to usbmux and the paired device. Do not probe a web proxy
+    // or pass Signum's HTTP credentials to a local device helper.
+    let exe = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    if matches!(exe.strip_suffix(".exe").unwrap_or(&exe), "ideviceinstaller" | "ideviceinfo" | "idevice_id" | "idevicepair") {
+        for key in PROXY_ENV_KEYS {
+            command.env_remove(key).env_remove(key.to_ascii_lowercase());
+        }
+        return;
+    }
     let restore_launch_value = |command: &mut StdCommand, key: &str| {
         match launch_proxy_env()
             .iter()
@@ -17357,6 +17458,7 @@ async fn run_process_inner(
     let mut link_check = Instant::now();
     let mut missing_link = false;
     let mut install_complete_since: Option<Instant> = None;
+    let mut explained_wait = false;
     let login_command = is_login_command(args);
     let status = loop {
         // «Отменить» в форме входа: движок входа убиваем сразу, а не ждём
@@ -17413,6 +17515,14 @@ async fn run_process_inner(
                 && ideviceinstaller_install_completed(&output.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
             {
                 install_complete_since = Some(Instant::now());
+            }
+            if let Some(sink) = progress.as_ref().filter(|_| install_complete_since.is_none()) {
+                if sink.idle_for() < Duration::from_secs(30) {
+                    explained_wait = false;
+                } else if !explained_wait {
+                    sink.explain_install_wait().await;
+                    explained_wait = true;
+                }
             }
             if let Some(udid) = install_target.filter(|_| install_complete_since.is_none() && link_check.elapsed() >= Duration::from_secs(2)) {
                 link_check = Instant::now();
@@ -17876,14 +17986,18 @@ async fn install_verified_on_device(
             if replacement.ipa.digest != verified.ipa.digest { return Err("IPA изменился во время ожидания. Выберите файл заново.".into()); }
             verified = replacement;
         }
+        let network = device.connection == "wifi";
+        let link = if network { "Wi-Fi" } else { "USB" };
+        update_job(app, job_id, "device", progress_from, &format!("{link} · Проверяем версию iOS и свободное место…"), JobStatus::Running, None).await;
         verified.preflight(&tools, &device).await?;
         ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
         let udid = &device.udid;
-        let before = installed_snapshot_before_install(app, udid).await;
-        update_job(app, job_id, "install", progress_from, "Установка на iPhone", JobStatus::Running, None).await;
+        update_job(app, job_id, "device", progress_from, &format!("{link} · Проверяем установленные приложения…"), JobStatus::Running, None).await;
+        let before = installed_snapshot_before_install(app, udid, network).await;
+        ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
         install_ready::require_manual_retry(app, job_id).await?;
         if !verified.unchanged(path) { return Err("IPA изменился перед установкой.".into()); }
-        let network = device.connection == "wifi";
+        update_job(app, job_id, "install", progress_from, &InstallerProgress::new(network).message(), JobStatus::Running, None).await;
         let result = install_attempt(app, job_id, path, progress_from, progress_to, &tools, udid, network, before.as_ref(), &verified).await;
         let Err(error) = result else { return Ok(()); };
         ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
@@ -17900,13 +18014,7 @@ async fn install_attempt(
     tools: &ToolPaths, udid: &str, network: bool, installed_before: Option<&HashMap<String, InstalledApp>>,
     verified: &install_ready::Verified,
 ) -> Result<(), String> {
-    let progress = ProcessProgress::new(
-        app.clone(),
-        job_id.into(),
-        "install".into(),
-        progress_from,
-        progress_to,
-    );
+    let progress = ProcessProgress::installer(app, job_id, progress_from, progress_to, network);
     let base = vec!["install".into(), path.to_string_lossy().into_owned()];
     let device_args = |base: Vec<String>| installer_args(udid, network, base);
     let args = device_args(base);
@@ -17936,6 +18044,7 @@ async fn install_attempt(
             progress_to,
             installed_before,
             udid,
+            network,
         )
         .await
         {
@@ -17954,18 +18063,13 @@ async fn install_attempt(
     ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
     if !verified.unchanged(path) { return Err("IPA изменился перед обновлением.".into()); }
     diag_log::note("install", "ApplicationAlreadyInstalled: one in-place upgrade");
+    update_job(app, job_id, "install", progress_from, &InstallerProgress::new(network).message(), JobStatus::Running, None).await;
     let upgrade = device_args(vec!["upgrade".into(), path.to_string_lossy().into_owned()]);
     match run_process(
         &tools.ideviceinstaller,
         &upgrade,
         Duration::from_secs(360),
-        Some(ProcessProgress::new(
-            app.clone(),
-            job_id.into(),
-            "install".into(),
-            progress_from,
-            progress_to,
-        )),
+        Some(ProcessProgress::installer(app, job_id, progress_from, progress_to, network)),
     )
     .await
     {
@@ -17982,6 +18086,7 @@ async fn install_attempt(
                     progress_to,
                     installed_before,
                     udid,
+                    network,
                 )
                 .await
             {
@@ -18002,8 +18107,9 @@ async fn install_attempt(
 async fn installed_snapshot_before_install(
     app: &AppHandle,
     udid: &str,
+    network: bool,
 ) -> Option<HashMap<String, InstalledApp>> {
-    match tokio::time::timeout(Duration::from_secs(8), list_apps_for_device(app, Some(udid))).await {
+    match tokio::time::timeout(Duration::from_secs(8), list_apps_on_link(app, Some(udid), network)).await {
         Ok(Ok(apps)) => Some(
             apps.into_iter()
                 .filter(|item| !item.is_placeholder)
@@ -18027,6 +18133,7 @@ async fn ipa_landed_on_device_after_timeout(
     progress: f64,
     installed_before: Option<&HashMap<String, InstalledApp>>,
     udid: &str,
+    network: bool,
 ) -> bool {
     // Без снимка «до» ответ телефона ничего не доказывает — не тратим время.
     if installed_before.is_none_or(|apps| apps.is_empty()) || ipa.version.is_none() {
@@ -18051,7 +18158,7 @@ async fn ipa_landed_on_device_after_timeout(
         }
         // Сам опрос тоже ограничен: зависший телефон иначе добавил бы к
         // шести минутам ожидания ещё несколько.
-        let Some(installed) = installed_snapshot_before_install(app, udid).await
+        let Some(installed) = installed_snapshot_before_install(app, udid, network).await
         else {
             continue;
         };
@@ -20961,7 +21068,7 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
             }
             Err(error) => {
                 let failed_phase = job_snapshot.as_ref().map(|job| job.phase.as_str()).unwrap_or("failed");
-                if !matches!(failed_phase, "install" | "verifying" | "waiting_device" | "restore_data")
+                if !matches!(failed_phase, "install" | "device" | "verifying" | "waiting_device" | "restore_data")
                     && is_keychain_integrity_error(&error)
                 {
                     clear_auth_state(&app);
@@ -22615,7 +22722,8 @@ async fn smart_auto_update_once(
         );
     }
 
-    for update in collect_app_updates(app).await? {
+    let Some(updates) = optional_app_updates(app).await else { return Ok(()) };
+    for update in updates? {
         let key = (update.bundle_id.clone(), update.remote_version.clone());
         if !notified.insert(key) {
             continue;
@@ -22789,12 +22897,23 @@ fn toggle_frozen_app(app: AppHandle, app_id: String) -> Result<Vec<String>, Stri
     Ok(frozen)
 }
 
+fn local_install_active(job: &InstallJob) -> bool {
+    matches!(job.status, JobStatus::Queued | JobStatus::Running)
+        && matches!(job.retry_payload, Some(RetryPayload::Local(..)))
+}
+
+async fn optional_app_updates(app: &AppHandle) -> Option<Result<Vec<AppUpdateFoundEvent>, String>> {
+    // Opening the queue for a local IPA must not start a catalog or device scan.
+    if app.state::<AppState>().jobs.lock().await.values().any(local_install_active) { return None; }
+    if !demo_active() && stored_auth_email(app).is_none() { return None; }
+    device_insights::idle(app, collect_app_updates(app)).await
+}
+
 /// Everything the catalog says is newer than what the iPhone has.
 #[tauri::command]
 async fn list_app_updates(app: AppHandle, requests: State<'_, CatalogRequests>, request_id: String) -> Result<Vec<AppUpdateFoundEvent>, String> {
     requests.run(request_id, async {
-        require_auth(&app)?;
-        device_insights::idle(&app, collect_app_updates(&app)).await.unwrap_or_else(|| Ok(Vec::new()))
+        optional_app_updates(&app).await.unwrap_or_else(|| Ok(Vec::new()))
     }).await
 }
 
@@ -26963,6 +27082,60 @@ Download error: storefront blocked";
         // Без подписчика — честная ошибка, а не пустая папка.
         assert!(stage_engine_with_signer(&v4.join("ipatool"), &v2.join("missing"), &stage).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_install_progress_is_not_an_internet_download() {
+        let mut usb = InstallerProgress::new(false);
+        assert!(usb.parse("Uploading App.ipa --> PublicStaging/App.ipa").unwrap().contains("USB"));
+        assert!(usb.parse("100%").is_none());
+        assert_eq!(usb.percent, 0.0);
+        assert!(usb.waiting_message().contains("кабель"));
+        assert!(!usb.waiting_message().contains("VPN"));
+        assert!(usb.parse("Installing 'com.example.test'").unwrap().contains("iPhone"));
+        let message = usb.parse("Install: VerifyingApplication (30%)").unwrap();
+        assert_eq!(message, "USB · iPhone проверяет приложение…");
+        assert_eq!(usb.percent, 30.0);
+        assert!(usb.parse("Install: Installing (10%)").is_none());
+        assert!(usb.parse("ERROR: Install failed (100%)").is_none());
+        assert_eq!(usb.percent, 30.0);
+        assert!(usb.waiting_message().contains("ответа iPhone"));
+        assert!(usb.parse("Install: Complete (100%)").unwrap().contains("подтверждения"));
+        let mut wifi = InstallerProgress::new(true);
+        assert!(wifi.waiting_message().contains("VPN"));
+        assert!(wifi.parse("Upgrade: ExtractingPackage (30%)").unwrap().contains("Wi-Fi · iPhone распаковывает"));
+        assert!(wifi.parse("Upgrade - Installing (85%)").unwrap().contains("устанавливает"));
+        assert_eq!(wifi.percent, 85.0);
+        assert!(parse_download_progress("PROGRESS:30").unwrap().1.contains("Загрузка IPA"));
+    }
+
+    #[test]
+    fn local_install_helpers_do_not_inherit_web_proxy_settings() {
+        for program in [r"C:\Tools\ideviceinstaller.exe", "ideviceinfo", "idevice_id.exe", "idevicepair"] {
+            let mut command = StdCommand::new(program);
+            for key in PROXY_ENV_KEYS { command.env(key, "http://localhost:9000"); }
+            apply_child_proxy_env(&mut command, program, &[]);
+            for key in PROXY_ENV_KEYS {
+                assert!(command.get_envs().any(|(name, value)| name.eq_ignore_ascii_case(std::ffi::OsStr::new(key)) && value.is_none()));
+            }
+        }
+    }
+
+    #[test]
+    fn local_install_defers_catalog_updates_until_finished() {
+        let mut job: InstallJob = serde_json::from_value(serde_json::json!({
+            "id": "a", "title": "Local", "subtitle": "", "phase": "queue", "percent": 0,
+            "message": "", "status": "queued", "created_at": 1
+        })).unwrap();
+        assert!(!local_install_active(&job));
+        job.retry_payload = Some(RetryPayload::Local("test.ipa".into(), None));
+        assert!(local_install_active(&job));
+        job.status = JobStatus::Running;
+        assert!(local_install_active(&job));
+        for status in [JobStatus::Cancelled, JobStatus::Done, JobStatus::Failed] {
+            job.status = status;
+            assert!(!local_install_active(&job));
+        }
     }
 
     #[test]
