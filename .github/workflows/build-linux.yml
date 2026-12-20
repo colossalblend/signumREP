@@ -34,7 +34,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl wget file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev usbmuxd libimobiledevice-utils ideviceinstaller
+          sudo apt-get install -y build-essential curl wget file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev usbmuxd libimobiledevice-utils ideviceinstaller libminizip1
 
       - name: Install npm dependencies
         run: npm ci
@@ -49,21 +49,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download tools-b42 -R "$GITHUB_REPOSITORY" -p signum-tools-linux-b42.tar.gz -D "$RUNNER_TEMP"
-          tar -xzf "$RUNNER_TEMP/signum-tools-linux-b42.tar.gz"
+          # This job produces amd64 packages. Do not send ARM executables to linuxdeploy.
+          tar --exclude='linux_arm64' -xzf "$RUNNER_TEMP/signum-tools-linux-b42.tar.gz"
           git restore -- linux_x64/SOURCE.json
           python3 scripts/install-device-tools.py engine-dist linux-x64
 
-      - name: chmod helper binaries
+      - name: Resolve bundled helper libraries before packaging
         run: |
-          find linux_x64 linux_arm64 -type f -exec chmod +x {} +
+          set -euo pipefail
+          find linux_x64 -type f -exec chmod +x {} +
+          # zsign runs independently of the device helpers' LD_LIBRARY_PATH.
+          test -s linux_x64/libminizip.so.1
+          patchelf --set-rpath '$ORIGIN' linux_x64/zsign
+          ldd linux_x64/zsign | tee "$RUNNER_TEMP/zsign-libs"
+          grep -E 'libminizip.so.1 => .*/linux_x64/libminizip.so.1 ' "$RUNNER_TEMP/zsign-libs"
+          if grep -q 'not found' "$RUNNER_TEMP/zsign-libs"; then exit 1; fi
 
       - name: Build Linux deb package
         run: npm run build:linux-deb
 
       - name: Verify Linux deb package
         run: |
-          test -n "$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)"
-          dpkg-deb -f "$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)" Version | grep -qx '1.2.5'
+          deb=src-tauri/target/release/bundle/deb/Signum_1.2.5_amd64.deb
+          dpkg-deb -f "$deb" Version | grep -qx '1.2.5'
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/check-deb"
+          tools="$RUNNER_TEMP/check-deb/usr/lib/Signum/resources/linux-x64"
+          test -x "$tools/ipatool-v5"
+          ldd "$tools/zsign" | grep -E 'libminizip.so.1 => .*/linux-x64/libminizip.so.1 '
 
       - name: Build Linux AppImage
         env:
@@ -86,7 +98,11 @@ jobs:
           "$image" --appimage-extract >/dev/null
           test -x squashfs-root/AppRun
           test -x squashfs-root/usr/bin/signum
-          test -x "$(find squashfs-root/usr -name ipatool-v5 -path '*/linux-x64/*' -print -quit)"
+          tools=squashfs-root/usr/lib/Signum/resources/linux-x64
+          test -x "$tools/ipatool-v5"
+          LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib" ldd "$tools/zsign" | tee zsign-libs
+          grep -E 'libminizip.so.1 => .*/squashfs-root/usr/.*libminizip.so.1 ' zsign-libs
+          if grep -q 'not found' zsign-libs; then exit 1; fi
 
       - name: Preserve verified deb on packaging failure
         if: failure()
