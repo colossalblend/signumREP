@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 class JobCancelledException : Exception("Отменено")
 
-class InstallDestination(val method: String, udid: String?, val host: String) {
+class InstallDestination(val method: String, udid: String?, val host: String, val threeU: Boolean = false) {
     @Volatile var udid: String? = udid
         private set
 

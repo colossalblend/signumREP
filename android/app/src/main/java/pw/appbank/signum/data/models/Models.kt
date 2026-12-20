@@ -371,6 +371,12 @@ data class AppSettings(
     val proxyPassword: String = "",
     /** Способ установки приложений на iPhone: usb | wifi | server. */
     val installMethod: String = "usb",
+    /** Режим установки: normal — обычная; 3u — новый метод 3uFPSync (бета). */
+    val installMode: String = "normal",
+    /** 32-hex FairPlay-ключ исходного Apple ID для 3u-метода (если SINF не от c1f2). */
+    val threeUSourceCredential: String = "",
+    /** UDID iPhone, для которого уже выполнена 3u-авторизация. */
+    val threeUAuthorizedUdid: String? = null,
     /** IP iPhone для установки напрямую по Wi-Fi (метод wifi). */
     val wifiHost: String = "",
     val wifiDeviceUdid: String? = null,

@@ -81,7 +81,7 @@ class SignumEngine(context: Context) {
 
     val jobs = JobQueue(destination = {
         val s = _settings.value
-        InstallDestination(s.installMethod, s.selectedDeviceUdid, s.wifiHost.trim())
+        InstallDestination(s.installMethod, s.selectedDeviceUdid, s.wifiHost.trim(), s.installMode == "3u")
     }) { work, progress ->
         when (work) {
             is QueuedWork.CatalogInstall -> runCatalog(work, progress)
@@ -656,42 +656,97 @@ class SignumEngine(context: Context) {
         destination: InstallDestination,
         onProgress: (Float, String, String) -> Unit,
     ) {
-        when (destination.method) {
-            "wifi" -> {
-                val host = destination.host
-                if (host.isEmpty()) {
-                    error(str(R.string.eng_ukazhite_ip_iphone_v))
+        if (destination.method == "server") {
+            shareOnPhone(jobId, ipa, title, destination, onProgress)
+            return
+        }
+        val useThreeU = destination.threeU
+        val workIpa = if (useThreeU) prepareThreeU(jobId, ipa, onProgress) else ipa
+        val authorizedUdid = settings.load().threeUAuthorizedUdid
+        val remember: (String) -> Unit = { udid ->
+            val s = settings.load()
+            if (s.threeUAuthorizedUdid != udid) {
+                saveSettings(s.copy(threeUAuthorizedUdid = udid))
+            }
+        }
+        try {
+            when (destination.method) {
+                "wifi" -> {
+                    val host = destination.host
+                    if (host.isEmpty()) {
+                        error(str(R.string.eng_ukazhite_ip_iphone_v))
+                    }
+                    installer.install(
+                        workIpa, InstallMethod.WifiDevice(host), destination.udid,
+                        destination::bind,
+                        threeU = useThreeU, threeUAuthorizedUdid = authorizedUdid,
+                        onThreeUAuthorized = remember,
+                    ) { pct, msg ->
+                        onProgress(pct, "install", msg)
+                    }
                 }
-                installer.install(ipa, InstallMethod.WifiDevice(host), destination.udid, destination::bind) { pct, msg ->
+                else -> installer.install(
+                    workIpa, expectedUdid = destination.udid, onIdentified = destination::bind,
+                    threeU = useThreeU, threeUAuthorizedUdid = authorizedUdid,
+                    onThreeUAuthorized = remember,
+                ) { pct, msg ->
                     onProgress(pct, "install", msg)
                 }
             }
-            "server" -> {
-                // A batch shares one app at a time. Never replace the link while it is in use.
-                while (_wifiServer.value != null) {
-                    onProgress(90f, "device", "Завершите предыдущую передачу по Wi-Fi, чтобы получить следующую ссылку.")
-                    Thread.sleep(500)
-                }
-                val meta = runCatching { IpaTweaks.metadata(ipa) }.getOrNull()
-                onProgress(95f, "device", "Готовим ссылку для передачи IPA…")
-                val serving = installServer.start(
-                    jobId = jobId,
-                    ipa = ipa,
-                    title = meta?.name?.takeIf { !it.isNullOrBlank() } ?: title.ifBlank { ipa.nameWithoutExtension },
-                    bundleId = meta?.bundleId.orEmpty(),
-                    version = meta?.version?.takeIf { !it.isNullOrBlank() } ?: "1.0",
-                )
-                try {
-                    onProgress(100f, "shared", "Подготовлена ссылка для скачивания IPA. Установка не запускалась.")
-                    _wifiServer.value = serving
-                } catch (e: Exception) {
-                    installServer.stop()
-                    throw e
-                }
+        } finally {
+            if (useThreeU && workIpa != ipa) {
+                runCatching { workIpa.delete() }
             }
-            else -> installer.install(ipa, expectedUdid = destination.udid, onIdentified = destination::bind) { pct, msg ->
-                onProgress(pct, "install", msg)
-            }
+        }
+    }
+
+    private fun prepareThreeU(
+        jobId: String,
+        ipa: File,
+        onProgress: (Float, String, String) -> Unit,
+    ): File {
+        onProgress(72f, "install", "3u: готовим IPA для нового метода…")
+        val dir = File(settings.cacheDir(), "threeu").apply { mkdirs() }
+        val out = File(dir, "3u-$jobId.ipa")
+        try {
+            pw.appbank.signum.data.threeu.SinfPersonalizer.personalize(
+                ipa, out, settings.load().threeUSourceCredential,
+                checkCancelled = { jobs.throwIfCancelled(jobId) },
+            )
+        } catch (e: Exception) {
+            out.delete()
+            throw e
+        }
+        return out
+    }
+
+    private fun shareOnPhone(
+        jobId: String,
+        ipa: File,
+        title: String,
+        destination: InstallDestination,
+        onProgress: (Float, String, String) -> Unit,
+    ) {
+        // A batch shares one app at a time. Never replace the link while it is in use.
+        while (_wifiServer.value != null) {
+            onProgress(90f, "device", "Завершите предыдущую передачу по Wi-Fi, чтобы получить следующую ссылку.")
+            Thread.sleep(500)
+        }
+        val meta = runCatching { IpaTweaks.metadata(ipa) }.getOrNull()
+        onProgress(95f, "device", "Готовим ссылку для передачи IPA…")
+        val serving = installServer.start(
+            jobId = jobId,
+            ipa = ipa,
+            title = meta?.name?.takeIf { !it.isNullOrBlank() } ?: title.ifBlank { ipa.nameWithoutExtension },
+            bundleId = meta?.bundleId.orEmpty(),
+            version = meta?.version?.takeIf { !it.isNullOrBlank() } ?: "1.0",
+        )
+        try {
+            onProgress(100f, "shared", "Подготовлена ссылка для скачивания IPA. Установка не запускалась.")
+            _wifiServer.value = serving
+        } catch (e: Exception) {
+            installServer.stop()
+            throw e
         }
     }
 

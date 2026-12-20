@@ -1321,9 +1321,10 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
     }
 
     /** Пользователь выбрал способ установки: запоминаем его и ставим приложение. */
-    fun pickInstallMethod(method: String, host: String) {
+    fun pickInstallMethod(method: String, host: String, mode: String = "normal") {
         val state = _state.value
         if (method !in setOf("usb", "wifi", "server")) return
+        if (mode != "3u" && mode != "normal") return
         if (method == "usb" && (state.devicesLoading || state.selectedDevice == null || state.deviceMessage.isNotBlank())) {
             retryInstallDeviceSearch()
             return
@@ -1342,6 +1343,7 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         DiagLog.event(if (method == "usb") DiagEvent.DELIVERY_USB else DiagEvent.DELIVERY_WIFI)
         val next = settings.copy(
             installMethod = method,
+            installMode = if (mode == "3u") "3u" else "normal",
             selectedDeviceUdid = if (method == "usb") state.selectedDevice?.udid else settings.selectedDeviceUdid,
             wifiHost = if (method == "wifi") host.trim() else settings.wifiHost,
         )
@@ -2182,7 +2184,9 @@ class SignumViewModel(val engine: SignumEngine) : ViewModel() {
         sharedInstall = session
         withInstallMethod(true) {
             val s = engine.settingsFlow.value
-            val target = pw.appbank.signum.data.jobs.InstallDestination(s.installMethod, s.selectedDeviceUdid, s.wifiHost)
+            val target = pw.appbank.signum.data.jobs.InstallDestination(
+                s.installMethod, s.selectedDeviceUdid, s.wifiHost, s.installMode == "3u",
+            )
             if (engine.installShared(session, target)) {
                 DiagLog.event(DiagEvent.WIFI_TO_DEVICE)
                 onQueued()

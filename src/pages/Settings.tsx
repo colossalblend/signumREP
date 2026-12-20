@@ -55,6 +55,8 @@ const empty: AppSettings = {
   proxy_password: "",
   selected_device_udid: undefined,
   keep_history_session: true,
+  install_mode: "normal",
+  three_u_source_credential: "",
 };
 
 const keychainModes: Array<{ mode: IpatoolKeychainMode; label: string; hint: string }> = [
@@ -131,6 +133,8 @@ function settingsSnapshot(s: AppSettings): string {
     ipatool_keychain_passphrase: s.ipatool_keychain_mode === "custom" ? (s.ipatool_keychain_passphrase ?? "") : "",
     selected_device_udid: s.selected_device_udid ?? null,
     keep_history_session: s.keep_history_session !== false,
+    install_mode: s.install_mode === "3u" ? "3u" : "normal",
+    three_u_source_credential: (s.three_u_source_credential ?? "").trim(),
   });
 }
 
@@ -713,6 +717,52 @@ export default function Settings() {
               type="password"
               value={settings.ipatool_keychain_passphrase ?? ""}
               onChange={e => setSettings(s => ({ ...s, ipatool_keychain_passphrase: e.target.value }))}
+            />
+          </label>
+        )}
+      </section>
+
+      <section className="panel mt-5 p-6">
+        <SectionTitle icon={<PackageOpen />} title="Установка IPA" />
+        <p className="mt-3 text-xs leading-5 text-slate-500">
+          Режим установки на iPhone. Его же можно выбрать в окне выбора способа установки.
+        </p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {([["normal", "Обычный"], ["3u", "Новый метод"]] as const).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setSettings(s => ({ ...s, install_mode: mode }))}
+              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-semibold transition ${
+                (settings.install_mode === "3u" ? "3u" : "normal") === mode
+                  ? "border-brand-400/35 bg-brand-500/10 text-brand-200"
+                  : "border-white/[0.08] bg-black/10 text-slate-400"
+              }`}
+            >
+              {label}
+              {mode === "3u" && (
+                <span className="rounded-full bg-amber-400/15 px-1.5 py-px text-[9px] font-bold uppercase text-amber-300">бета</span>
+              )}
+            </button>
+          ))}
+        </div>
+        <p className="mt-2 text-[11px] leading-4 text-slate-500">
+          {settings.install_mode === "3u"
+            ? "3uFPSync (бета): iPhone считает приложение купленным — переустановка каждые 7 дней не нужна. Нужны интернет и серверы 3u; подходят только зашифрованные IPA из App Store."
+            : "Обычная установка IPA с текущей подписью."}
+        </p>
+        {settings.install_mode === "3u" && (
+          <label className="mt-4 block">
+            <span className="mb-2 block text-xs text-slate-500">FairPlay-ключ исходного Apple ID (необязательно, 32 hex)</span>
+            <input
+              className="field font-mono"
+              maxLength={32}
+              placeholder="только если IPA не из 3uTools"
+              value={settings.three_u_source_credential ?? ""}
+              onChange={e => setSettings(s => ({
+                ...s,
+                three_u_source_credential: e.target.value.replace(/[^0-9a-fA-F]/g, "").slice(0, 32),
+              }))}
             />
           </label>
         )}

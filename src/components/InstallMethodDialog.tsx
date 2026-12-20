@@ -2,13 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { Cable, Check, LoaderCircle, QrCode, RefreshCw } from "lucide-react";
 import { connectionLabel } from "./DeviceWifiPanel";
 import { useEffect, useRef, useState } from "react";
-import { resolveInstallMethod, setInstallMethodListener, type InstallSource } from "../lib/installMethod";
+import { resolveInstallMethod, setInstallMethodListener, type InstallSource, type InstallMode } from "../lib/installMethod";
 import type { DeviceInfo } from "../types";
 
 export default function InstallMethodDialog() {
   const [source, setSource] = useState<InstallSource | null>(null);
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [selected, setSelected] = useState("");
+  const [mode, setMode] = useState<InstallMode>("normal");
   const request = useRef(0);
 
   function detectDevices() {
@@ -51,7 +52,7 @@ export default function InstallMethodDialog() {
   const recommended = found || canWait ? "usb" : "server";
 
   function pick(method: "usb" | "server") {
-    resolveInstallMethod(method);
+    resolveInstallMethod(method, method === "server" ? "normal" : mode);
   }
 
   return (
@@ -66,6 +67,37 @@ export default function InstallMethodDialog() {
               : source === "catalog" ? "Скачать можно сейчас. Для установки подключите iPhone."
               : canWait ? "Установка начнётся после подключения iPhone." : "Для подписи подключите iPhone."}
         </div>
+
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setMode("normal")}
+            className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
+              mode === "normal"
+                ? "border-brand-400/40 bg-brand-500/10 text-brand-200"
+                : "border-white/[0.08] bg-black/10 text-slate-400 hover:border-white/20"
+            }`}
+          >
+            Обычный
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("3u")}
+            className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
+              mode === "3u"
+                ? "border-brand-400/40 bg-brand-500/10 text-brand-200"
+                : "border-white/[0.08] bg-black/10 text-slate-400 hover:border-white/20"
+            }`}
+          >
+            Новый метод
+            <span className="rounded-full bg-amber-400/15 px-1.5 py-px text-[9px] font-bold uppercase text-amber-300">бета</span>
+          </button>
+        </div>
+        <p className="mt-2 text-[11px] leading-4 text-slate-400">
+          {mode === "3u"
+            ? "3uFPSync (бета): iPhone считает приложение купленным — переустановка каждые 7 дней не нужна. Нужны интернет и серверы 3u; подходят только зашифрованные IPA из App Store."
+            : "Обычная установка IPA с текущей подписью."}
+        </p>
 
         <div className="mt-4 grid gap-2">
           <button

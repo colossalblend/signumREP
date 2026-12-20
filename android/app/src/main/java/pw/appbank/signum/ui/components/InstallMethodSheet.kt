@@ -55,10 +55,11 @@ import com.appbank.signum.R
 fun InstallMethodSheet(
     device: DeviceInfo?,
     detecting: Boolean,
-    onPick: (method: String, host: String) -> Unit,
+    onPick: (method: String, host: String, mode: String) -> Unit,
     shared: Boolean,
     wifiDevice: String?,
     wifiHost: String,
+    mode: String = "normal",
     onRetry: () -> Unit,
     onCancel: () -> Unit,
     deviceMessage: String = "",
@@ -68,6 +69,7 @@ fun InstallMethodSheet(
     val usbReady = !detecting && (connection == "usb" || connection == "both")
     val name = device?.deviceName?.takeIf { it.isNotBlank() } ?: "iPhone"
     var ip by remember(wifiDevice, wifiHost) { mutableStateOf(wifiHost) }
+    var selectedMode by remember(mode) { mutableStateOf(if (mode == "3u") "3u" else "normal") }
     // «Назад» закрывает окно, а не листает экран под ним.
     BackHandler(onBack = onCancel)
     Box(
@@ -115,6 +117,29 @@ fun InstallMethodSheet(
                 color = c.muted,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            ) {
+                ModeChip("Обычный", selectedMode == "normal", beta = false, modifier = Modifier.weight(1f)) {
+                    selectedMode = "normal"
+                }
+                ModeChip("Новый метод", selectedMode == "3u", beta = true, modifier = Modifier.weight(1f)) {
+                    selectedMode = "3u"
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (selectedMode == "3u") {
+                    "3uFPSync (бета): iPhone считает приложение купленным — переустановка каждые 7 дней не нужна. " +
+                        "Нужны интернет и серверы 3u; только зашифрованные IPA из App Store."
+                } else {
+                    "Обычная установка IPA с текущей подписью."
+                },
+                color = if (selectedMode == "3u") c.warning else c.muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
             Spacer(Modifier.height(14.dp))
             MethodCard(
                 title = "Установка по USB",
@@ -129,7 +154,7 @@ fun InstallMethodSheet(
                     Icon(Icons.Filled.Usb, contentDescription = null, tint = if (usbReady) c.brandSoft else c.muted, modifier = Modifier.size(20.dp))
                 },
                 enabled = usbReady,
-                onClick = { onPick("usb", "") },
+                onClick = { onPick("usb", "", selectedMode) },
             )
             if (wifiDevice != null) {
                 Spacer(Modifier.height(14.dp))
@@ -144,7 +169,7 @@ fun InstallMethodSheet(
                         if (shared) " При выборе способа ссылка на файл закроется." else "",
                     recommended = false, badge = "", enabled = wifiAddress(ip) != null,
                     icon = { Icon(Icons.Filled.Wifi, null, tint = c.brandSoft, modifier = Modifier.size(20.dp)) },
-                    onClick = { onPick("wifi", ip) },
+                    onClick = { onPick("wifi", ip, selectedMode) },
                 )
             }
             if (!shared) {
@@ -157,7 +182,7 @@ fun InstallMethodSheet(
                     icon = {
                         Icon(Icons.Filled.QrCode2, contentDescription = null, tint = c.brandSoft, modifier = Modifier.size(20.dp))
                     },
-                    onClick = { onPick("server", "") },
+                    onClick = { onPick("server", "", "normal") },
                 )
             }
             if (wifiDevice == null) {
@@ -190,6 +215,34 @@ fun InstallMethodSheet(
             }
             Spacer(Modifier.height(8.dp))
             SecondaryButton(stringResource(R.string.acc_otmena), onClick = onCancel, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun ModeChip(
+    title: String,
+    selected: Boolean,
+    beta: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = signumColors
+    Row(
+        modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) c.selection else c.inset)
+            .border(if (selected) 1.5.dp else 1.dp, if (selected) c.brand.copy(alpha = 0.7f) else c.border, RoundedCornerShape(12.dp))
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+    ) {
+        Text(title, color = if (selected) c.text else c.muted, style = MaterialTheme.typography.labelLarge)
+        if (beta) {
+            Spacer(Modifier.width(6.dp))
+            StatusChip("бета", c.warning)
         }
     }
 }

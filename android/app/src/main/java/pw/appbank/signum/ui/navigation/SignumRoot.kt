@@ -407,11 +407,12 @@ fun SignumRoot(engine: SignumEngine) {
                         !state.settings.wifiDeviceUdid.isNullOrBlank() && state.settings.wifiDeviceUdid == state.settings.selectedDeviceUdid
                     },
                     wifiHost = state.settings.wifiHost,
-                    onPick = { method, host ->
+                    mode = state.settings.installMode,
+                    onPick = { method, host, mode ->
                         val latest = vm.state.value
                         val sameDevice = target != null && latest.selectedDevice?.udid == target.udid && target in latest.devices
                         if (method == "server" || method == "wifi" || (sameDevice && !latest.devicesLoading && latest.deviceMessage.isBlank())) {
-                            vm.pickInstallMethod(method, host)
+                            vm.pickInstallMethod(method, host, mode)
                         }
                     },
                     onRetry = vm::retryInstallDeviceSearch,

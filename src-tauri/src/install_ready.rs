@@ -8,6 +8,8 @@ pub(super) const LINK_LOST: &str = "Связь прервалась: iPhone от
 pub(super) struct Target {
     pub udid: Option<String>,
     pub method: String,
+    /// Режим установки: normal — обычный; 3u — 3uFPSync (бета).
+    pub install_mode: String,
     pub download: Option<PathBuf>,
     pub account: Option<String>,
     pub preserve_data: bool,
@@ -31,13 +33,21 @@ impl Target {
     }
 
     pub fn new(app: &AppHandle, requested: Option<String>) -> Self {
+        let settings = load_settings(app).ok();
+        let method = settings
+            .as_ref()
+            .map(|s| s.install_method.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "usb".into());
+        let install_mode = settings
+            .as_ref()
+            .map(|s| s.install_mode.trim().to_ascii_lowercase())
+            .filter(|m| m == "3u")
+            .unwrap_or_else(|| "normal".into());
         Self {
             udid: requested.or_else(|| selected_device_udid(app)),
-            method: load_settings(app)
-                .map(|s| s.install_method.trim().to_ascii_lowercase())
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "usb".into()),
+            method,
+            install_mode,
             ..Self::default()
         }
     }
@@ -56,6 +66,9 @@ pub(super) async fn target(app: &AppHandle, id: &str) -> Result<Target, String> 
         let fallback = Target::new(app, target.udid.or(requested));
         target.udid = fallback.udid;
         target.method = fallback.method;
+        if target.install_mode.is_empty() {
+            target.install_mode = fallback.install_mode;
+        }
     }
     Ok(target)
 }

@@ -112,7 +112,7 @@ jobs:
           print(summary)
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
               print('JVM:', summary, file=out)
-          for name in ['IpaDeliveryTest', 'NativeEngineFlowTest', 'InstallServerTest', 'WifiDeviceTest', 'InstallFailureTest', 'JobQueueTest', 'DiagFilterTest', 'AppleSessionRedirectTest']:
+          for name in ['IpaDeliveryTest', 'NativeEngineFlowTest', 'InstallServerTest', 'WifiDeviceTest', 'InstallFailureTest', 'JobQueueTest', 'DiagFilterTest', 'AppleSessionRedirectTest', 'ThreeUPackTest', 'SinfPersonalizerTest']:
               suite = next(s for s in suites if s.attrib['name'].endswith('.' + name))
               print(name, suite.attrib['tests'], 'tests')
               assert int(suite.attrib['tests']) and not int(suite.attrib['skipped'])
