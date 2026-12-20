@@ -22,7 +22,7 @@ import java.util.concurrent.TimeoutException
  * запись afsync.rs → FinishedSyncingMetadata. После этого в FairPlay keybag
  * появляется запись 3u, и IPA с пересобранным SINF ставится как купленный.
  */
-object ThreeUAuth {
+internal object ThreeUAuth {
     private const val ATC_MAX_FRAME = 16 * 1024 * 1024
 
     fun authorize(
