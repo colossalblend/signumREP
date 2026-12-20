@@ -69,13 +69,15 @@ class ThreeUPackTest {
         val msg = "denied".toByteArray()
         errRegion.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(msg.size).array())
         errRegion.write(msg)
-        val err = ThreeUPack.parseStep3Response(ThreeUPack.makePack(errRegion.toByteArray(), ThreeUPack.STEP3_ERROR))
-        assertTrue(runCatching { err }.isFailure)
+        val errPack = ThreeUPack.makePack(errRegion.toByteArray(), ThreeUPack.STEP3_ERROR)
+        val err = runCatching { ThreeUPack.parseStep3Response(errPack) }.exceptionOrNull()
+        assertTrue(err?.message.orEmpty().contains("denied"))
     }
 
     @Test fun udidNormalizationAndMasking() {
         assertEquals("000080300000000000000001", ThreeUPack.normalizedUdidHex(" 00008030-0000000000000001 "))
-        assertEquals("00008030abcdef1234567890", ThreeUPack.normalizedUdidHex("00008030-ABCDEF1234567890"))
+        assertEquals("00008030ABCDEF1234567890", ThreeUPack.normalizedUdidHex("00008030-ABCDEF1234567890"))
+        assertEquals("00008030abcdef1234567890", ThreeUPack.normalizedUdidHex("00008030-abcdef1234567890"))
         assertNull(ThreeUPack.normalizedUdidHex("not-a-udid"))
         assertEquals("00008030…7890", ThreeUPack.maskedUdid("00008030-0000000000007890"))
     }

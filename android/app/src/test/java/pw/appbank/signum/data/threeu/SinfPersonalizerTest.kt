@@ -44,16 +44,17 @@ class SinfPersonalizerTest {
         val credKey = SinfPersonalizer.credentialBytes(credentialHex).map { (it.toInt() xor 0x30).toByte() }.toByteArray()
         val iviv = ByteArray(16) { 7 }
         val workKey = ByteArray(16) { 0x11 }
+        // name 12 байт (8 текста + 4 нуля): clear = 4 + 12 + 12 + 24 + 24 + 20 = 96, кратно 16 без внешнего паддинга.
+        val namePayload = "OldBuyer".toByteArray() + ByteArray(4)
         val clear = java.io.ByteArrayOutputStream()
         clear.write("itun".toByteArray(Charsets.US_ASCII))
         clear.write(atom("user", byteArrayOf(0, 0, 0, 0x0a)))
         clear.write(atom("key ", byteArrayOf(0, 0, 0, 0x0a)))
         clear.write(atom("key ", workKey))
         clear.write(atom("iviv", iviv))
-        clear.write(atom("name", "OldBuyer".toByteArray()))
-        clear.write(atom("righ", byteArrayOf(1, 2, 3)))
-        var clearBytes = clear.toByteArray()
-        if (clearBytes.size % 16 != 0) clearBytes += ByteArray(16 - clearBytes.size % 16)
+        clear.write(atom("name", namePayload))
+        val clearBytes = clear.toByteArray()
+        require(clearBytes.size % 16 == 0) { "test clear must be 16-byte aligned: ${clearBytes.size}" }
         val iv = md5("OldBuyer".toByteArray() + iviv)
         var cipher = aes(clearBytes, credKey, iv, encrypt = true)
         if (withTruncatedTrailer) cipher += ByteArray(8)
