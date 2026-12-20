@@ -176,6 +176,48 @@ fun SettingsScreen(
         }
 
         Panel {
+            SectionTitle("Установка IPA")
+            Spacer(Modifier.height(8.dp))
+            SegmentedControl(
+                options = listOf("normal" to "Обычный", "3u" to "Новый метод · бета"),
+                selected = s.installMode,
+                onSelect = { vm.saveSettings(vm.state.value.settings.copy(installMode = it)) },
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (s.installMode == "3u") {
+                    "3uFPSync (бета): iPhone считает приложение купленным — переустановка каждые 7 дней не нужна. Нужны интернет и серверы 3u; подходят только зашифрованные IPA из App Store."
+                } else {
+                    "Обычная установка IPA с текущей подписью. Режим также можно выбрать в окне выбора способа установки."
+                },
+                color = c.muted,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+            if (s.installMode == "3u") {
+                Spacer(Modifier.height(8.dp))
+                SettingsTextField(
+                    value = s.threeUSourceCredential,
+                    onCommit = { vm.saveSettings(vm.state.value.settings.copy(threeUSourceCredential = it.trim())) },
+                    label = "FairPlay-ключ исходного Apple ID (необязательно, 32 hex)",
+                    placeholder = "только если IPA не из 3uTools",
+                    filter = { raw -> raw.filter { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }.take(32) },
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (s.threeUAuthorizedUdid.isNullOrBlank()) {
+                        "Устройство ещё не авторизовано 3u — это произойдёт при первой установке новым методом."
+                    } else {
+                        "3u-авторизация выполнена для iPhone ${s.threeUAuthorizedUdid}."
+                    },
+                    color = c.muted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+            }
+        }
+
+        Panel {
             SectionTitle(stringResource(R.string.set_obnovleniya_signum))
             Spacer(Modifier.height(2.dp))
             ToggleRow(

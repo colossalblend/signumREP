@@ -56,6 +56,8 @@ internal fun installFailure(code: String, description: String, storeIpa: Boolean
             "invalidinfoplist" in detail || "zipmetadata" in detail || "invalid archive" in detail ->
             "iPhone не смог прочитать пакет приложения. Скачайте IPA заново или выберите другую сборку."
         "applicationalreadyinstalled" in detail -> "Приложение уже установлено. Проверьте версию на iPhone."
+        "fairplay keybag" in detail || "matching key in the fairplay" in detail ->
+            "iPhone не принял ключ 3u (FairPlay keybag). Повторите установку — Signum заново авторизует устройство."
         "no active app store account" in detail || "no active itunes account" in detail ||
             "not signed in to the app store" in detail || "sign in to the itunes store" in detail -> STORE_SIGN_IN
         "apiinternalerror" in detail -> "iOS не указала точную причину отказа (APIInternalError). " +
@@ -180,6 +182,53 @@ internal class AfcClient(private val stream: BytePipe) {
         recv()
     }
 
+    /** Чтение файла целиком (AFC_OP_FILE_OPEN → AFC_OP_READ → FILE_CLOSE). */
+    fun readFile(path: String, maxBytes: Int = 16 * 1024 * 1024): ByteArray {
+        val handle = fileOpen(path, AFC_FOPEN_RD)
+        val out = java.io.ByteArrayOutputStream()
+        try {
+            while (true) {
+                val req = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                    .putLong(handle)
+                    .putLong(1_048_576L)
+                    .array()
+                send(AFC_OP_READ, req)
+                val (op, data) = recv()
+                if (op == AFC_OP_DATA) {
+                    if (data.isEmpty()) break
+                    if (out.size() + data.size > maxBytes) error("Файл на iPhone слишком большой для чтения.")
+                    out.write(data)
+                } else if (op == AFC_OP_STATUS) {
+                    if (statusCode(data) != 0L) error("Не удалось прочитать файл с iPhone")
+                    break
+                } else {
+                    break
+                }
+            }
+        } finally {
+            runCatching { fileClose(handle) }
+        }
+        return out.toByteArray()
+    }
+
+    /** Запись файла целиком: создаёт/перезаписывает файл на устройстве. */
+    fun writeFile(path: String, data: ByteArray) {
+        runCatching { remove(path) }
+        val handle = fileOpen(path, AFC_FOPEN_WR)
+        try {
+            var offset = 0
+            while (offset < data.size) {
+                val end = minOf(offset + AFC_WRITE_CHUNK, data.size)
+                fileWrite(handle, data.copyOfRange(offset, end))
+                offset = end
+            }
+        } catch (e: Exception) {
+            runCatching { fileClose(handle) }
+            throw e
+        }
+        fileClose(handle)
+    }
+
     private fun fileOpen(path: String, mode: Long): Long {
         val pathBytes = cString(path)
         val payload = ByteBuffer.allocate(8 + pathBytes.size).order(ByteOrder.LITTLE_ENDIAN)
@@ -244,12 +293,15 @@ internal class AfcClient(private val stream: BytePipe) {
     companion object {
         const val AFC_MAGIC = 0x4141504C36414643L
         const val AFC_OP_STATUS = 1L
+        const val AFC_OP_DATA = 2L
         const val AFC_OP_REMOVE_PATH = 8L
         const val AFC_OP_MAKE_DIR = 9L
         const val AFC_OP_FILE_OPEN = 13L
         const val AFC_OP_FILE_OPEN_RESULT = 14L
+        const val AFC_OP_READ = 15L
         const val AFC_OP_WRITE = 16L
         const val AFC_OP_FILE_CLOSE = 20L
+        const val AFC_FOPEN_RD = 1L
         const val AFC_FOPEN_WR = 4L
         const val AFC_E_OBJECT_EXISTS = 16L
         const val AFC_E_NO_SPACE_LEFT = 18L
@@ -270,7 +322,10 @@ class IpaInstaller(
     private val devices: DeviceService,
 ) {
     fun install(ipa: File, method: InstallMethod = InstallMethod.Usb, expectedUdid: String? = null,
-                onIdentified: (String) -> Unit = {}, onProgress: (Float, String) -> Unit) {
+                onIdentified: (String) -> Unit = {},
+                threeU: Boolean = false, threeUAuthorizedUdid: String? = null,
+                onThreeUAuthorized: (String) -> Unit = {},
+                onProgress: (Float, String) -> Unit) {
         if (!ipa.exists() || ipa.length() < 1000) error("Файл приложения не найден")
         val pkg = readInstallPackage(ipa)
         val remote = "PublicStaging/Signum-${UUID.randomUUID()}.ipa"
@@ -289,6 +344,17 @@ class IpaInstaller(
             pkg.checkDevice(info.productVersion, lock.freeStorage())
             val afc = AfcClient(lock.openService("com.apple.afc", mux, info.udid))
             afc.makeDir("PublicStaging")
+            var usedSavedAuth = false
+            if (threeU) {
+                usedSavedAuth = !threeUAuthorizedUdid.isNullOrBlank() && matchesUdid(threeUAuthorizedUdid, info.udid)
+                if (!usedSavedAuth) {
+                    onProgress(72f, "3u: авторизуем устройство…")
+                    pw.appbank.signum.data.threeu.ThreeUAuth.authorize(lock, mux, info.udid, wifi, afc) { msg ->
+                        onProgress(72f, msg)
+                    }
+                    onThreeUAuthorized(info.udid)
+                }
+            }
             try {
                 afc.upload(ipa, remote) { p, msg ->
                     wifi?.checkAlive()
@@ -299,7 +365,18 @@ class IpaInstaller(
                 wifi?.checkAlive()
                 onProgress(92f, "Отправляем запрос на установку…")
                 submitted = true
-                installPackage(inst, remote, pkg.options, onProgress)
+                try {
+                    installPackage(inst, remote, pkg.options, onProgress)
+                } catch (e: Exception) {
+                    if (!threeU || !usedSavedAuth || !isKeybagMismatch(e.message)) throw e
+                    // Сохранённая авторизация 3u устарела — переавторизуем и ставим ещё раз.
+                    onProgress(92f, "3u: авторизация устарела, повторяем…")
+                    pw.appbank.signum.data.threeu.ThreeUAuth.authorize(lock, mux, info.udid, wifi, afc) { msg ->
+                        onProgress(92f, msg)
+                    }
+                    onThreeUAuthorized(info.udid)
+                    installPackage(inst, remote, pkg.options, onProgress)
+                }
             } finally {
                 runCatching { afc.remove(remote) }
             }
@@ -318,6 +395,11 @@ class IpaInstaller(
                 error("Нет связи с выбранным iPhone по Wi-Fi. Разблокируйте его, проверьте IP и синхронизацию по Wi-Fi или используйте USB.")
             }
         }
+    }
+
+    private fun isKeybagMismatch(message: String?): Boolean {
+        val lower = message.orEmpty().lowercase()
+        return "keybag" in lower || "matching key" in lower || "fairplay" in lower || "e8008018" in lower
     }
 
     private fun installPackage(inst: ServicePlist, remote: String, options: Map<String, Any>, onProgress: (Float, String) -> Unit) {

@@ -3,18 +3,24 @@
 // шлюзом (перехват enqueue-команд), и диалогом выбора.
 
 export type InstallMethod = "usb" | "server";
+export type InstallMode = "normal" | "3u";
+
+export interface InstallChoice {
+  method: InstallMethod;
+  mode: InstallMode;
+}
 
 export type InstallSource = "catalog" | "local" | "signing";
 type Listener = (source: InstallSource | null) => void;
 
 let listener: Listener | null = null;
-let resolver: ((method: InstallMethod | null) => void) | null = null;
+let resolver: ((choice: InstallChoice | null) => void) | null = null;
 
 /**
  * Показывает диалог выбора способа установки и ждёт решения пользователя.
  * Второй вызок, пока диалог открыт, не создаёт новый диалог.
  */
-export function pickInstallMethod(source: InstallSource): Promise<InstallMethod | null> {
+export function pickInstallMethod(source: InstallSource): Promise<InstallChoice | null> {
   if (resolver) {
     return Promise.resolve(null);
   }
@@ -25,11 +31,11 @@ export function pickInstallMethod(source: InstallSource): Promise<InstallMethod 
 }
 
 /** Пользователь сделал выбор (null = закрыл диалог — установка отменена). */
-export function resolveInstallMethod(method: InstallMethod | null) {
+export function resolveInstallMethod(method: InstallMethod | null, mode: InstallMode = "normal") {
   const resolve = resolver;
   resolver = null;
   listener?.(null);
-  resolve?.(method);
+  resolve?.(method ? { method, mode: method === "server" ? "normal" : mode } : null);
 }
 
 export function isInstallMethodPicking() {

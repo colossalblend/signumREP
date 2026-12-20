@@ -25,6 +25,7 @@ mod existing_export;
 mod history_secrets;
 mod install_server;
 mod install_ready;
+mod threeu;
 #[cfg(windows)]
 mod launch_window;
 mod ipa_inspect;
@@ -74,7 +75,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const APP_VERSION: &str = "1.2.5";
-const APP_BUILD: &str = "51";
+const APP_BUILD: &str = "52";
 const DEFAULT_API: &str = "https://api.appbank.pw/signum";
 const FALLBACK_API: Option<&str> = Some("https://apiz.appbank.pw/signum");
 const HAPP_APP_STORE_ID: &str = "6504287215";
@@ -372,6 +373,15 @@ struct AppSettings {
     /// server — локальный Wi-Fi сервер: iPhone скачивает приложение сам.
     #[serde(default)]
     install_method: String,
+    /// Режим установки IPA: normal — обычный; 3u — новый метод 3uFPSync (бета).
+    #[serde(default)]
+    install_mode: String,
+    /// 32-hex FairPlay-ключ исходного Apple ID для 3u-метода (если SINF не от c1f2).
+    #[serde(default)]
+    three_u_source_credential: String,
+    /// UDID iPhone, для которого уже выполнена 3u-авторизация.
+    #[serde(default)]
+    three_u_authorized_udid: Option<String>,
     #[serde(default = "default_true")]
     logo_animation: bool,
     #[serde(default = "default_true")]
@@ -5377,6 +5387,9 @@ fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
         selected_device_connection: None,
         keep_history_session: true,
         install_method: "usb".into(),
+        install_mode: "normal".into(),
+        three_u_source_credential: String::new(),
+        three_u_authorized_udid: None,
         ipatool_engine: default_ipatool_engine(),
         favorite_app_ids: Vec::new(),
         frozen_app_ids: Vec::new(),
@@ -5531,6 +5544,11 @@ fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
         settings.theme = normalize_theme(&settings.theme);
         settings.design = normalize_design(&settings.design);
         settings.accent = normalize_accent(&settings.accent);
+        settings.install_mode = if settings.install_mode.trim().eq_ignore_ascii_case("3u") {
+            "3u".into()
+        } else {
+            "normal".into()
+        };
         migrate_ipatool_settings(&raw, &mut settings)?;
         let changed = sanitize_saved_device_udid(&mut settings);
         #[cfg(windows)]
@@ -5689,6 +5707,42 @@ fn set_install_method(app: AppHandle, method: String) -> Result<(), String> {
     };
     let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(settings_path(&app)?, raw).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Выбор режима установки в диалоге: normal — обычный, 3u — новый метод (бета).
+#[tauri::command]
+fn set_install_mode(app: AppHandle, mode: String) -> Result<(), String> {
+    let mut settings = load_settings(&app)?;
+    settings.install_mode = if mode.trim().eq_ignore_ascii_case("3u") {
+        "3u".into()
+    } else {
+        "normal".into()
+    };
+    let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    fs::write(settings_path(&app)?, raw).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn threeu_authorized_for(app: &AppHandle, udid: &str) -> bool {
+    load_settings(app)
+        .ok()
+        .and_then(|s| s.three_u_authorized_udid)
+        .is_some_and(|u| u.eq_ignore_ascii_case(udid))
+}
+
+fn remember_threeu_authorized(app: &AppHandle, udid: &str) -> Result<(), String> {
+    let mut settings = load_settings(app)?;
+    if settings
+        .three_u_authorized_udid
+        .as_deref()
+        .is_some_and(|u| u.eq_ignore_ascii_case(udid))
+    {
+        return Ok(());
+    }
+    settings.three_u_authorized_udid = Some(udid.to_string());
+    let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    fs::write(settings_path(app)?, raw).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -9193,6 +9247,9 @@ async fn fetch_purchase_history(
             selected_device_connection: None,
             keep_history_session: true,
             install_method: "usb".into(),
+            install_mode: "normal".into(),
+            three_u_source_credential: String::new(),
+            three_u_authorized_udid: None,
             ipatool_engine: default_ipatool_engine(),
         favorite_app_ids: Vec::new(),
         frozen_app_ids: Vec::new(),
@@ -17946,9 +18003,9 @@ async fn install_ipa(
     let install_method = match delivery {
         Some(IpaDelivery::Usb) => "usb".to_owned(),
         Some(IpaDelivery::Server) => "server".to_owned(),
-        None => target.method,
+        None => target.method.clone(),
     };
-    let verified = install_ready::verify(app, job_id, path, progress_from).await?;
+    let mut verified = install_ready::verify(app, job_id, path, progress_from).await?;
     if install_method == "server" {
         install_ready::require_manual_retry(app, job_id).await?;
         if !verified.unchanged(path) { return Err("IPA изменился перед передачей.".into()); }
@@ -17969,7 +18026,54 @@ async fn install_ipa(
             }
         }
     }
-    install_verified_on_device(app, job_id, path, progress_from, progress_to, verified, install_method == "wifi").await
+    // 3uFPSync (бета): только зашифрованный Store IPA — пересобираем SINF под ключ 3u.
+    let mut install_path = path.to_path_buf();
+    let mut threeu_temp: Option<PathBuf> = None;
+    if install_method != "server" && target.install_mode == "3u" {
+        if !verified.ipa.is_store_ipa() {
+            return Err(
+                "Новый метод (3uFPSync) работает только с зашифрованными IPA из App Store: в файле нет SINF (SC_Info). Выберите «Обычный» способ установки."
+                    .into(),
+            );
+        }
+        update_job(app, job_id, "sign", progress_from, "3u: готовим IPA для нового метода…", JobStatus::Running, None).await;
+        let state = app.state::<AppState>();
+        let out = std::env::temp_dir().join(format!("signum-threeu-{job_id}.ipa"));
+        let cancel = job_cancel_flag(&state, job_id);
+        let source = load_settings(app).map(|s| s.three_u_source_credential).unwrap_or_default();
+        let input = path.to_path_buf();
+        let out_for_task = out.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            threeu::personalize_ipa(&input, &out_for_task, &source, &cancel)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        match prepared {
+            Ok(result) => {
+                diag_log::note("install", &format!(
+                    "3u: SINF изменено {} из {} (пропущено {})", result.modified, result.total, result.skipped
+                ));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&out);
+                return Err(e);
+            }
+        }
+        match install_ready::verify(app, job_id, &out, progress_from).await {
+            Ok(v) => {
+                verified = v;
+                install_path = out.clone();
+                threeu_temp = Some(out);
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&out);
+                return Err(e);
+            }
+        }
+    }
+    let result = install_verified_on_device(app, job_id, &install_path, progress_from, progress_to, verified, install_method == "wifi").await;
+    if let Some(tmp) = threeu_temp { let _ = fs::remove_file(tmp); }
+    result
 }
 
 async fn install_verified_on_device(
@@ -18014,20 +18118,43 @@ async fn install_attempt(
     tools: &ToolPaths, udid: &str, network: bool, installed_before: Option<&HashMap<String, InstalledApp>>,
     verified: &install_ready::Verified,
 ) -> Result<(), String> {
-    let progress = ProcessProgress::installer(app, job_id, progress_from, progress_to, network);
+    let three_u = verified.ipa.is_store_ipa()
+        && install_ready::target(app, job_id).await.is_ok_and(|t| t.install_mode == "3u");
+    let mut saved_auth = false;
+    if three_u {
+        saved_auth = threeu_authorized_for(app, udid);
+        if !saved_auth {
+            update_job(app, job_id, "install", progress_from, "3u: авторизуем iPhone…", JobStatus::Running, None).await;
+            threeu::authorize(udid, network).await?;
+            remember_threeu_authorized(app, udid)?;
+        }
+    }
     let base = vec!["install".into(), path.to_string_lossy().into_owned()];
     let device_args = |base: Vec<String>| installer_args(udid, network, base);
     let args = device_args(base);
-    let install_error = match run_process(
-        &tools.ideviceinstaller,
-        &args,
-        Duration::from_secs(360),
-        Some(progress),
-    )
-    .await
-    {
-        Ok(_) => return Ok(()),
-        Err(error) => error,
+    let mut auth_retried = false;
+    let install_error = loop {
+        let progress = ProcessProgress::installer(app, job_id, progress_from, progress_to, network);
+        match run_process(
+            &tools.ideviceinstaller,
+            &args,
+            Duration::from_secs(360),
+            Some(progress),
+        )
+        .await
+        {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                if three_u && !auth_retried && saved_auth && threeu::is_keybag_mismatch(&error) {
+                    auth_retried = true;
+                    update_job(app, job_id, "install", progress_from, "3u: ключ 3u устарел, авторизуем iPhone заново…", JobStatus::Running, None).await;
+                    threeu::authorize(udid, network).await?;
+                    remember_threeu_authorized(app, udid)?;
+                    continue;
+                }
+                break error;
+            }
+        }
     };
     let cancelled = is_job_cancelled(&app.state::<AppState>(), job_id);
     if cancelled {
@@ -20667,7 +20794,14 @@ async fn process_sign_and_install_inner(
             Some((udid, link)) => {
                 install_ready::renew(app, job_id, &result.signed_ipa, udid, link).await
             }
-            None => install_ipa(app, job_id, &result.signed_ipa, 90.0, 99.0, None).await,
+            None => {
+            // Подписанный IPA — не зашифрованный Store-пакет; 3u-режим к нему не применяется.
+            let state = app.state::<AppState>();
+            if let Some(job) = state.jobs.lock().await.get_mut(job_id) {
+                job.target.install_mode = "normal".into();
+            }
+            install_ipa(app, job_id, &result.signed_ipa, 90.0, 99.0, None).await
+        }
         };
         installed.map_err(|e| {
             if e.starts_with("SIGN_IPA_") {
@@ -28128,6 +28262,7 @@ fn main() {
             install_server::stop_install_server,
             install_server::get_install_server_state,
             set_install_method,
+            set_install_mode,
             get_ipatool_random_passphrase,
             regenerate_ipatool_random_passphrase,
             engine_home::list_ipa_downloader_accounts,

@@ -662,6 +662,12 @@ export interface AppSettings {
 
   /** Как устанавливать приложения на iPhone: usb | wifi | server. */
   install_method?: "usb" | "wifi" | "server";
+  /** Режим установки IPA: normal — обычный; 3u — 3uFPSync (бета). */
+  install_mode?: "normal" | "3u";
+  /** 32-hex FairPlay-ключ исходного Apple ID для 3u-метода. */
+  three_u_source_credential?: string;
+  /** UDID iPhone, для которого уже выполнена 3u-авторизация. */
+  three_u_authorized_udid?: string | null;
 
   /** Дизайн интерфейса: основной или Windows 11 (Fluent 2). Пусто — основной. */
   design?: "default" | "win11" | "";

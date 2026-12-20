@@ -58,6 +58,9 @@ class SettingsStore(context: Context) {
         proxyUser = prefs.getString("proxy_user", "") ?: "",
         proxyPassword = prefs.getString("proxy_password", "") ?: "",
         installMethod = normalizeInstallMethod(prefs.getString("install_method", "usb")),
+        installMode = normalizeInstallMode(prefs.getString("install_mode", "normal")),
+        threeUSourceCredential = prefs.getString("threeu_source_credential", "").orEmpty(),
+        threeUAuthorizedUdid = prefs.getString("threeu_authorized_udid", null),
         wifiHost = prefs.getString("wifi_host", "") ?: "",
         wifiDeviceUdid = prefs.getString("wifi_device_udid", null),
         wifiDeviceName = prefs.getString("wifi_device_name", "").orEmpty(),
@@ -87,6 +90,9 @@ class SettingsStore(context: Context) {
             putString("proxy_user", settings.proxyUser)
             putString("proxy_password", settings.proxyPassword)
             putString("install_method", normalizeInstallMethod(settings.installMethod))
+            putString("install_mode", normalizeInstallMode(settings.installMode))
+            putString("threeu_source_credential", settings.threeUSourceCredential.trim())
+            putString("threeu_authorized_udid", settings.threeUAuthorizedUdid)
             putString("wifi_host", settings.wifiHost.trim())
             putString("wifi_device_udid", settings.wifiDeviceUdid)
             putString("wifi_device_name", settings.wifiDeviceName)
@@ -99,6 +105,9 @@ class SettingsStore(context: Context) {
             "server" -> "server"
             else -> "usb"
         }
+
+    private fun normalizeInstallMode(raw: String?): String =
+        if (raw?.trim()?.lowercase() == "3u") "3u" else "normal"
 
     /**
      * Секрет этой установки для нативного движка (IPATOOL_MACHINE_ID): из него

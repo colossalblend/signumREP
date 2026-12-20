@@ -457,12 +457,13 @@ const INSTALL_METHOD_COMMANDS = new Set([
 export async function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
   const signOnly = name === "enqueue_sign_and_install" && (args?.input as { install?: boolean } | undefined)?.install === false;
   if (INSTALL_METHOD_COMMANDS.has(name) && !signOnly) {
-    const method = await pickInstallMethod(name === "enqueue_sign_and_install" ? "signing"
+    const picked = await pickInstallMethod(name === "enqueue_sign_and_install" ? "signing"
       : name === "enqueue_local_install" ? "local" : "catalog");
-    if (!method) {
+    if (!picked) {
       throw new Error("Установка отменена");
     }
-    await invoke("set_install_method", { method });
+    await invoke("set_install_method", { method: picked.method });
+    await invoke("set_install_mode", { mode: picked.mode });
   }
   try {
     return await invoke<T>(name, args);
