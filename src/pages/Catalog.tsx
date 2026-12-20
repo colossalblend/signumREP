@@ -18,6 +18,7 @@ import CachedImage from "../components/CachedImage";
 import { refreshFeed } from "../lib/catalogFeed";
 import AccountPurchase from "../components/AccountPurchase";
 import { useDownloadAccount } from "../components/DownloadAccount";
+import { useCatalogExport } from "../components/ExistingExport";
 import { matchesStoreTarget, parseStoreTarget } from "../lib/storeSearch";
 import { startupReady } from "../lib/startup";
 import TestFlightModal from "../components/TestFlightModal";
@@ -125,6 +126,7 @@ export default function Catalog() {
 
 function AccountCatalog() {
   const download = useDownloadAccount();
+  const ipaExport = useCatalogExport();
   const [apps, setApps] = useState<CatalogApp[]>([]);
   const [groups, setGroups] = useState<CatalogGroup[]>([]);
   const [banners, setBanners] = useState<CatalogBanner[]>([]);
@@ -788,7 +790,7 @@ function AccountCatalog() {
     try {
       const email = await download.choose();
       if (!email) return;
-      await command<string>("enqueue_catalog_export", { input: {
+      const queued = await ipaExport.enqueue({
         export_account: email,
         title: selected.title,
         bundle_id: selected.bundle_id,
@@ -799,7 +801,8 @@ function AccountCatalog() {
         external_version_id: chosenVersion?.externalVersionId,
         already_owned: versionConfirmedOnAccount,
         temporary_us_region: temporaryUsRegion,
-      }});
+      }, selected.icon_url);
+      if (!queued) return;
     } catch (e) {
       setActionError(errorMessage(e));
       return;
@@ -955,6 +958,7 @@ function AccountCatalog() {
   return (
     <div className="mx-auto max-w-[1500px] p-7 lg:p-9">
       {download.picker}
+      {ipaExport.dialog}
       <PageHeader title="Каталог" subtitle={catalogSubtitle} actions={
         <div className="flex flex-wrap gap-2">
           {selectMode ? (

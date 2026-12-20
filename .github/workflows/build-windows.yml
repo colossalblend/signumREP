@@ -17,6 +17,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  export-dialog:
+    name: Export dialog (Edge)
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm install --prefix .ci-browser --ignore-scripts --no-save playwright-core@1.56.1
+      - run: node scripts/existing-export.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: export-dialog-previews
+          path: export-previews/*.png
+          retention-days: 7
   engine:
     uses: ./.github/workflows/build-ipatool-cpp.yml
     with:
@@ -93,7 +112,7 @@ jobs:
         run: >-
           cargo test --release --manifest-path src-tauri/Cargo.toml --bin signum --
           install repack api_internal store_listing_upgrade late_ios_refusal ambiguous_output
-          timeout_requires_a_known_change a_bundle_id_clash queue_pause_reorder paused_download_yields
+          timeout_requires_a_known_change a_bundle_id_clash queue_pause_reorder paused_download_yields existing_export
 
       - name: Verify installer version and payload
         shell: bash

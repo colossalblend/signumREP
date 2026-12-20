@@ -5,6 +5,7 @@ import {
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import Checkbox from "../components/Checkbox";
+import { useCatalogExport } from "../components/ExistingExport";
 import { AppleAvatar, AppleName } from "../components/AppleProfile";
 import { readAppleAuth, refreshProfiles, saveProfileName } from "../lib/appleAccounts";
 import IpaDownloaderImport from "../components/IpaDownloaderImport";
@@ -186,6 +187,7 @@ type LoginStep = "credentials" | "two_factor" | "history_two_factor";
 const LOGIN_CANCELLED = "Вход отменён. Если Apple успеет его завершить, аккаунт появится в списке сам.";
 
 export default function Account() {
+  const ipaExport = useCatalogExport();
   const navigate = useNavigate();
   const location = useLocation();
   const [email, setEmail] = useState("");
@@ -933,9 +935,10 @@ export default function Account() {
   }
 
   async function enqueueHistoryItem(item: PurchaseHistoryApp, install: boolean) {
-    await command<string>(install ? "enqueue_catalog_install" : "enqueue_catalog_export", {
-      input: historyQueueInput(item),
-    });
+    const input = historyQueueInput(item);
+    if (!install) return ipaExport.enqueue(input, item.artwork);
+    await command<string>("enqueue_catalog_install", { input });
+    return true;
   }
 
   async function queueInstallFromHistory(item: PurchaseHistoryApp) {
@@ -957,7 +960,8 @@ export default function Account() {
     setHistoryActionId(key);
     setHistoryError("");
     try {
-      await enqueueHistoryItem(item, false);
+      setHistoryMessage("");
+      if (!await enqueueHistoryItem(item, false)) return;
       setHistoryMessage(`«${item.name}» в очереди загрузки. Список можно не обновлять.`);
     } catch (e) {
       setHistoryError(errorMessage(e));
@@ -981,12 +985,12 @@ export default function Account() {
     if (!items.length) return;
     setHistoryBatchBusy(install ? "install" : "export");
     setHistoryError("");
+    setHistoryMessage("");
     let ok = 0;
     const failed: string[] = [];
     for (const item of items) {
       try {
-        await enqueueHistoryItem(item, install);
-        ok += 1;
+        if (await enqueueHistoryItem(item, install)) ok += 1;
       } catch (e) {
         failed.push(item.name);
         setHistoryError(errorMessage(e));
@@ -1451,6 +1455,7 @@ export default function Account() {
 
   return (
     <div className="mx-auto max-w-3xl p-7 lg:p-9">
+      {ipaExport.dialog}
       <PageHeader
         title="Аккаунт"
         subtitle={hasAccountProfile ? `Выбран ${activeEmail}` : "Apple ID, история покупок и добавление аккаунтов"}

@@ -21,6 +21,7 @@ mod download_flow;
 #[cfg(windows)]
 mod downloads_migration;
 mod engine_home;
+mod existing_export;
 mod history_secrets;
 mod install_server;
 mod install_ready;
@@ -73,7 +74,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const APP_VERSION: &str = "1.2.5";
-const APP_BUILD: &str = "49";
+const APP_BUILD: &str = "50";
 const DEFAULT_API: &str = "https://api.appbank.pw/signum";
 const FALLBACK_API: Option<&str> = Some("https://apiz.appbank.pw/signum");
 const HAPP_APP_STORE_ID: &str = "6504287215";
@@ -28046,6 +28047,7 @@ fn main() {
             app_data_backup::import_app_data_file,
             app_data_backup::cancel_app_data_operation,
             file_open::take_opened_files,
+            existing_export::find_existing_export,
             enqueue_catalog_export,
             enqueue_open_exports_folder,
             get_exports_dir,

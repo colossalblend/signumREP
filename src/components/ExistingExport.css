@@ -1,0 +1,19 @@
+.existing-export::backdrop { background: rgb(5 10 20 / 58%); backdrop-filter: blur(5px); }
+.existing-export footer { background: var(--surface-dialog-footer, color-mix(in srgb, var(--app-bg) 45%, transparent)); }
+.existing-export button:focus-visible { outline: 2px solid rgb(var(--accent-text)); outline-offset: 3px; }
+html[data-design="win11"] .existing-export { border-radius: 8px; }
+html.lite .existing-export::backdrop { backdrop-filter: none; }
+
+@keyframes export-enter { from { opacity: 0; transform: translateY(12px) scale(.98); } }
+@keyframes export-check { from { opacity: 0; transform: scale(.5); } 70% { transform: scale(1.12); } }
+@keyframes export-dim { from { opacity: 0; } }
+@keyframes export-leave { to { opacity: 0; transform: translateY(6px) scale(.99); } }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.lite-reduce-motion) .existing-export[open] { animation: export-enter 230ms var(--ease-out); }
+  html:not(.lite-reduce-motion) .existing-export[open]::backdrop { animation: export-dim 180ms ease-out; }
+  .existing-export[open] .existing-export-check { animation: export-check 280ms var(--ease-out) 110ms backwards; }
+  .existing-export[open] .existing-export-file { animation: export-enter 220ms var(--ease-out) 60ms backwards; }
+  html:not(.lite-reduce-motion) .existing-export[open][data-closing] { animation: export-leave 140ms var(--ease-in) forwards; }
+  html:not(.lite-reduce-motion) .existing-export[open][data-closing]::backdrop { animation: export-dim 140ms ease-in reverse forwards; }
+  html:not(.lite-reduce-motion) .existing-export footer button:active { transform: scale(.98); }
+}

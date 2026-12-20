@@ -8,6 +8,7 @@ import StoreRegions from "./StoreRegions";
 import { catalogRequest } from "../lib/catalogRequest";
 import AccountPurchase from "./AccountPurchase";
 import { useDownloadAccount } from "./DownloadAccount";
+import { useCatalogExport } from "./ExistingExport";
 import { directExportInput, matchesStoreTarget, parseStoreTarget, type StoreTarget } from "../lib/storeSearch";
 import RollbackDialog from "./RollbackDialog";
 import { isTwoFactorError } from "../lib/auth";
@@ -268,6 +269,7 @@ export default function StoreSearch({
   const target = useMemo(() => parseStoreTarget(query), [query]);
   const [directError, setDirectError] = useState("");
   const download = useDownloadAccount();
+  const ipaExport = useCatalogExport();
 
   const storeRequestRef = useRef(0);
   const devRequestRef = useRef(0);
@@ -553,20 +555,19 @@ export default function StoreSearch({
     try {
       const email = await download.choose();
       if (!email) return;
-      await command<string>("enqueue_catalog_export", {
-        input: !direct ? {
-          export_account: email,
-          temporary_region: regionPlan?.action === "switch" ? regionPlan.targetRegion : null,
-          title: selected.title,
-          bundle_id: selected.bundle_id,
-          app_store_id: selected.app_store_id,
-          in_store: selected.in_store,
-          already_owned: selected.source === "restore",
-          min_ios: selected.min_ios ?? null,
-          version: chosenVersion?.version ?? selected.version,
-          external_version_id: chosenVersion?.externalVersionId,
-        } : { ...directExportInput(selected), export_account: email },
-      });
+      const queued = await ipaExport.enqueue(!direct ? {
+        export_account: email,
+        temporary_region: regionPlan?.action === "switch" ? regionPlan.targetRegion : null,
+        title: selected.title,
+        bundle_id: selected.bundle_id,
+        app_store_id: selected.app_store_id,
+        in_store: selected.in_store,
+        already_owned: selected.source === "restore",
+        min_ios: selected.min_ios ?? null,
+        version: chosenVersion?.version ?? selected.version,
+        external_version_id: chosenVersion?.externalVersionId,
+      } : { ...directExportInput(selected), export_account: email }, direct ? undefined : selected.icon_url);
+      if (!queued) return;
       setOffer(null);
       navigate("/installs");
     } catch (error) {
@@ -643,31 +644,30 @@ export default function StoreSearch({
     const chosen = devApps.filter(hit => picked.has(hit.appStoreId));
     logUi("нажал «Скачать отмеченные»", `${chosen.length} шт · ${openDev?.name ?? ""}`);
     const failed: string[] = [];
+    let queued = 0;
     for (const hit of chosen) {
       try {
-        await command<string>("enqueue_catalog_export", {
-          input: {
-            export_account: email,
-            title: hit.name,
-            bundle_id: "",
-            app_store_id: hit.appStoreId,
-            in_store: !hit.removedFromStore,
-            already_owned: !!hit.removedFromStore,
-            min_ios: null,
-            version: "",
-          },
-        });
+        if (await ipaExport.enqueue({
+          export_account: email,
+          title: hit.name,
+          bundle_id: hit.bundleId ?? "",
+          app_store_id: hit.appStoreId,
+          in_store: !hit.removedFromStore,
+          already_owned: !!hit.removedFromStore,
+          min_ios: null,
+          version: "",
+        }, hit.iconUrl)) queued++;
       } catch (error) {
         failed.push(hit.name);
       }
     }
     setBatchBusy(false);
-    if (failed.length === chosen.length) {
-      setActionError("Не удалось поставить в очередь ни одно приложение.");
+    if (!queued) {
+      if (failed.length) setActionError(`Не удалось поставить в очередь: ${failed.join(", ")}.`);
       return;
     }
     if (failed.length) {
-      setActionError(`Не удалось поставить в очередь: ${failed.join(", ")}. Остальные скачиваются.`);
+      setActionError(`Не удалось поставить в очередь: ${failed.join(", ")}. Добавлено: ${queued}.`);
     }
     setPicked(new Set());
     navigate("/installs");
@@ -768,6 +768,7 @@ export default function StoreSearch({
   return (
     <div>
       {download.picker}
+      {ipaExport.dialog}
       {target && !tourDemo && (
         <div className="panel flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="min-w-0">
