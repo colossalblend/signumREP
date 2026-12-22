@@ -2,19 +2,27 @@ name: Build macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      intel_fallback:
+        description: Use an Intel host and verified unchanged macOS engines from build 54
+        type: boolean
+        default: false
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   engine:
+    if: ${{ !inputs.intel_fallback }}
     uses: ./.github/workflows/build-ipatool-cpp.yml
     with:
       platform: macos
   macos:
     needs: engine
+    if: ${{ !cancelled() && (needs.engine.result == 'success' || (inputs.intel_fallback && needs.engine.result == 'skipped')) }}
     name: macOS DMG
-    runs-on: macos-15
+    runs-on: ${{ inputs.intel_fallback && 'macos-15-intel' || 'macos-15' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,9 +46,31 @@ jobs:
         run: npm ci
 
       - uses: actions/download-artifact@v6
+        if: ${{ !inputs.intel_fallback }}
         with:
           pattern: ipatool-cpp-signum-*
           path: engine-dist
+
+      - name: Fetch unchanged macOS engines from build 54
+        if: inputs.intel_fallback
+        uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50641100869
+          pattern: ipatool-cpp-signum-macOS-*
+          path: engine-dist
+
+      - name: Verify pinned engines and sources
+        if: inputs.intel_fallback
+        run: |
+          set -eu
+          base=5ee211b5e2331d81c7c14953635e6cb466e51e93
+          git fetch --depth=1 origin "$base"
+          git diff --exit-code "$base" HEAD -- third_party/ipatool-cpp scripts/build-ipatool-cpp.sh .github/workflows/build-ipatool-cpp.yml scripts/install-device-tools.py
+          shasum -a 256 -c <<'HASHES'
+          869aa1275596db110332ce01ce0439ad8f7b6d7b12566c4bf2e8dcd0cfb872a8  engine-dist/ipatool-cpp-signum-macOS-arm64/ipatool-cpp-1.3.8-signum-macOS-arm64
+          1d2c741d99fa52e2acf1898337f2c2dab0e13ab177497c9eff71c787adff389f  engine-dist/ipatool-cpp-signum-macOS-amd64/ipatool-cpp-1.3.8-signum-macOS-amd64
+          HASHES
 
       - name: Fetch macOS tools
         env:
@@ -85,7 +115,7 @@ jobs:
 
       - name: Check catalog installs and macOS build number
         run: >-
-          cargo test --release --target aarch64-apple-darwin --manifest-path src-tauri/Cargo.toml --bin signum --
+          cargo test --release --target "$(rustc -vV | awk '/^host:/ { print $2 }')" --manifest-path src-tauri/Cargo.toml --bin signum --
           install_ready::tests:: catalog_offer_accepts_store_id_without_a_bundle
           macos_bundle_version_matches_client_build direct_export_validates_one_identifier
 
@@ -102,6 +132,8 @@ jobs:
           test -n "$build"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = "$build"
           lipo "$app/Contents/MacOS/signum" -verify_arch x86_64 arm64
+          lipo "$app/Contents/Resources/resources/apple-tools/macos-arm64/v5/ipatool" -verify_arch arm64
+          lipo "$app/Contents/Resources/resources/apple-tools/macos-x64/v5/ipatool" -verify_arch x86_64
           test -x "$app/Contents/Resources/resources/apple-tools/macos-arm64/v5/ipatool"
           test -x "$app/Contents/Resources/resources/apple-tools/macos-x64/v5/ipatool"
           test -L "$mount/Applications"

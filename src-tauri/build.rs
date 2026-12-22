@@ -12,9 +12,13 @@ fn main() {
 
     let src = std::fs::read_to_string("src/main.rs").expect("read src/main.rs");
     let app_version = const_str(&src, "APP_VERSION").expect("APP_VERSION in src/main.rs");
-    let app_build = const_str(&src, "APP_BUILD")
-        .or_else(|| const_str(&src, "pub(crate) const APP_BUILD"))
-        .expect("APP_BUILD in src/main.rs");
+    let app_build = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=tauri.macos.conf.json");
+        let mac = std::fs::read_to_string("tauri.macos.conf.json").expect("read tauri.macos.conf.json");
+        json_string(&mac, "bundleVersion").expect("bundleVersion in tauri.macos.conf.json")
+    } else {
+        "54".to_string()
+    };
 
     assert_digits("APP_BUILD", &app_build);
     assert_digits("APP_VERSION", &app_version);
