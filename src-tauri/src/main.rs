@@ -74,6 +74,9 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const APP_VERSION: &str = "1.2.5";
+#[cfg(target_os = "macos")]
+const APP_BUILD: &str = "55";
+#[cfg(not(target_os = "macos"))]
 const APP_BUILD: &str = "54";
 const DEFAULT_API: &str = "https://api.appbank.pw/signum";
 const FALLBACK_API: Option<&str> = Some("https://apiz.appbank.pw/signum");
@@ -8377,8 +8380,9 @@ fn build_catalog_offer(
         .map(str::trim)
         .unwrap_or("")
         .to_string();
-    if bundle_id.is_empty() {
-        return Err("В каталоге отсутствует bundle_id".into());
+    let app_store_id = version.get("app_store_id").and_then(json_id_text);
+    if bundle_id.is_empty() && normalized_app_store_id(app_store_id.as_deref()).is_none() {
+        return Err("В каталоге нет идентификатора приложения.".into());
     }
     Ok(CatalogInstallOffer {
         app_id: app_id.to_string(),
@@ -8401,10 +8405,7 @@ fn build_catalog_offer(
             .unwrap_or("")
             .to_string(),
         bundle_id,
-        app_store_id: version
-            .get("app_store_id")
-            .and_then(|value| value.as_str())
-            .map(str::to_string),
+        app_store_id,
         min_ios: version
             .get("min_ios")
             .and_then(|value| value.as_str())
@@ -19238,9 +19239,16 @@ async fn download_catalog_ipa_inner(
         remove_engine_scratch(&fallback);
     }
 
-    // Replace app.store.* with real bundle via iTunes when possible (UI + cache).
+    // Catalog installs get the real bundle from the verified IPA, even for delisted apps.
+    let (exporting, by_catalog_id) = {
+        let jobs = state.jobs.lock().await;
+        let job = jobs.get(job_id).ok_or("Установка отменена")?;
+        (matches!(job.retry_payload, Some(RetryPayload::Export(_))), job.target.uses_catalog_id(input))
+    };
     let mut input_owned = input.clone();
-    resolve_catalog_bundle_id(&mut input_owned).await;
+    if !by_catalog_id {
+        resolve_catalog_bundle_id(&mut input_owned).await;
+    }
     if !is_placeholder_bundle_id(&input_owned.bundle_id) && input_owned.bundle_id != input.bundle_id
     {
         if let Some(adam) = input_owned.app_store_id.as_deref() {
@@ -19336,8 +19344,6 @@ async fn download_catalog_ipa_inner(
     let anisette = resolve_anisette_exe(app);
     // The native CDN client only streams the raw archive. For a device install
     // even "latest" needs ipatool to append the Store metadata and license.
-    let exporting = state.jobs.lock().await.get(job_id)
-        .is_some_and(|job| matches!(job.retry_payload, Some(RetryPayload::Export(_))));
     if exporting && !input.direct_identifier && !ipatool_signs_store_requests(&tools.ipatool) {
     if let (Some(email), Some(adam)) = (
         active_account_email(app),
@@ -19668,11 +19674,12 @@ async fn download_catalog_ipa_inner(
         &output_path, &input.bundle_id, input.app_store_id.as_deref(),
     )?;
     validate_requested_ipa_version(&path, input)?;
-    remember_real_bundle_from_ipa(app, input, &path);
+    // Install jobs update purchase history only after install_ready verifies the IPA.
+    if exporting { remember_real_bundle_from_ipa(app, input, &path); }
     Ok(path)
 }
 
-/// After download: write real CFBundleIdentifier into history cache + live job subtitle.
+/// Export jobs do not pass through install_ready::verify.
 fn remember_real_bundle_from_ipa(app: &AppHandle, input: &CatalogInstallInput, path: &Path) {
     let Some(real) = ipa_bundle_id(path).filter(|b| !is_placeholder_bundle_id(b)) else {
         return;
@@ -21464,8 +21471,19 @@ async fn enqueue_catalog_install_inner(
 ) -> Result<String, String> {
     let mut input = normalize_catalog_install_input(input)?;
     require_confirmed_catalog_ownership(&input)?;
-    // Resolve real bundle before the job appears in the UI when possible.
-    resolve_catalog_bundle_id(&mut input).await;
+    if target.uses_catalog_id(&input) {
+        // Legacy rows may only have a lookup key. Pin the Store ID before enqueueing.
+        if normalized_app_store_id(input.app_store_id.as_deref()).is_none() {
+            input.app_store_id = apple_store::lookup_adam_id(&input.bundle_id).await;
+        }
+        if !normalized_app_store_id(input.app_store_id.as_deref())
+            .is_some_and(|id| id.parse::<u64>().is_ok_and(|n| n > 0))
+        {
+            return Err("Не удалось определить App Store ID. Выберите другую версию в каталоге.".into());
+        }
+    } else {
+        resolve_catalog_bundle_id(&mut input).await;
+    }
     let id = Uuid::new_v4().to_string();
     let job = InstallJob {
         id: id.clone(),
@@ -21533,8 +21551,10 @@ async fn enqueue_catalog_install(
     app: AppHandle,
     state: State<'_, AppState>,
     input: CatalogInstallInput,
+    from_catalog: Option<bool>,
 ) -> Result<String, String> {
-    let target = install_ready::Target::capture(&app).await;
+    let mut target = install_ready::Target::capture(&app).await;
+    target.from_catalog = from_catalog.unwrap_or(false);
     enqueue_catalog_install_inner(app, state.inner(), input, None, target).await
 }
 
@@ -21547,13 +21567,15 @@ async fn enqueue_catalog_rollback(
     state: State<'_, AppState>,
     input: CatalogInstallInput,
     rollback: app_data_backup::RollbackRequest,
+    from_catalog: Option<bool>,
 ) -> Result<String, String> {
     if input.version.as_deref().map(str::trim).unwrap_or("").is_empty()
         && input.external_version_id.as_deref().map(str::trim).unwrap_or("").is_empty()
     {
         return Err("Выберите версию, на которую откатиться.".into());
     }
-    let target = install_ready::Target::capture(&app).await;
+    let mut target = install_ready::Target::capture(&app).await;
+    target.from_catalog = from_catalog.unwrap_or(false) && !rollback.preserve_data;
     enqueue_catalog_install_inner(app, state.inner(), input, Some(rollback), target).await
 }
 
@@ -22951,7 +22973,8 @@ async fn enqueue_catalog_installs(
     input: CatalogInstallManyInput,
 ) -> Result<CatalogInstallManyResult, String> {
     require_auth(&app)?;
-    let target = install_ready::Target::capture(&app).await;
+    let mut target = install_ready::Target::capture(&app).await;
+    target.from_catalog = true;
     let ios = device_insights::catalog_ios(&app);
     let mut job_ids = Vec::new();
     let mut skipped = Vec::new();
@@ -27774,6 +27797,22 @@ Download error: storefront blocked";
             catalog_app_store_ids(&item),
             vec!["564177498".to_string(), "1234567890".to_string()]
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_bundle_version_matches_client_build() {
+        let config: JsonValue = serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        assert_eq!(config.pointer("/bundle/macOS/bundleVersion").and_then(JsonValue::as_str), Some(APP_BUILD));
+    }
+
+    #[test]
+    fn catalog_offer_accepts_store_id_without_a_bundle() {
+        let version = serde_json::json!({"app_store_id": "6447614666"});
+        let offer = build_catalog_offer("demo", &JsonValue::Null, &version, "restore", "").unwrap();
+        assert_eq!(offer.app_store_id.as_deref(), Some("6447614666"));
+        assert!(offer.bundle_id.is_empty());
+        assert!(build_catalog_offer("demo", &JsonValue::Null, &JsonValue::Null, "restore", "").is_err());
     }
 
     #[test]

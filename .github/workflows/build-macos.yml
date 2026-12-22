@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   engine:
@@ -83,6 +83,12 @@ jobs:
           set -eux
           npm run build:mac-universal
 
+      - name: Check catalog installs and macOS build number
+        run: >-
+          cargo test --release --target aarch64-apple-darwin --manifest-path src-tauri/Cargo.toml --bin signum --
+          install_ready::tests:: catalog_offer_accepts_store_id_without_a_bundle
+          macos_bundle_version_matches_client_build direct_export_validates_one_identifier
+
       - name: Verify universal application
         run: |
           set -eux
@@ -92,12 +98,13 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           app="$mount/Signum.app"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 1.2.5
-          build=$(awk -F '"' '/^const APP_BUILD:/ {print $2}' src-tauri/src/main.rs)
+          build=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.macos.conf.json"))["bundle"]["macOS"]["bundleVersion"])')
           test -n "$build"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = "$build"
           lipo "$app/Contents/MacOS/signum" -verify_arch x86_64 arm64
           test -x "$app/Contents/Resources/resources/apple-tools/macos-arm64/v5/ipatool"
           test -x "$app/Contents/Resources/resources/apple-tools/macos-x64/v5/ipatool"
+          test -L "$mount/Applications"
           codesign --verify --deep --strict "$app"
 
       - name: Verify and checksum DMG
@@ -105,12 +112,18 @@ jobs:
           set -eux
           dmg=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' -type f | head -1)
           test -n "$dmg"
-          shasum -a 256 "$dmg" | tee macos-sha256.txt
+          hdiutil verify "$dmg"
+          build=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.macos.conf.json"))["bundle"]["macOS"]["bundleVersion"])')
+          installer="Signum_1.2.5_${build}_universal.dmg"
+          mv "$dmg" "$installer"
+          shasum -a 256 "$installer" | tee macos-sha256.txt
+          echo "MAC_BUILD=$build" >> "$GITHUB_ENV"
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: signum-macos-1.2.5
+          name: signum-macos-1.2.5-${{ env.MAC_BUILD }}
+          if-no-files-found: error
           path: |
-            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            Signum_1.2.5_*_universal.dmg
             macos-sha256.txt

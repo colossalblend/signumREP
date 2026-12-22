@@ -10,6 +10,8 @@ pub(super) struct Target {
     pub method: String,
     pub download: Option<PathBuf>,
     pub account: Option<String>,
+    /// Catalog cards identify the download by App Store ID.
+    pub from_catalog: bool,
     pub preserve_data: bool,
     pub paused: bool,
     /// Once the IPA may have reached iOS, a restart must not submit it again.
@@ -17,6 +19,10 @@ pub(super) struct Target {
 }
 
 impl Target {
+    pub(super) fn uses_catalog_id(&self, input: &CatalogInstallInput) -> bool {
+        self.from_catalog && !self.preserve_data && !input.direct_identifier
+    }
+
     pub async fn capture(app: &AppHandle) -> Self {
         let mut target = Self::new(app, None);
         if target.udid.is_none() && target.method != "server" && !demo_active() {
@@ -531,9 +537,10 @@ fn inspect<R: Read + Seek>(
     })
 }
 
-fn validate_catalog(ipa: &IpaContents, input: &CatalogInstallInput, account: Option<&str>) -> Result<(), String> {
-    let placeholder = is_placeholder_bundle_id(&input.bundle_id);
-    if !placeholder && !ipa.bundle.eq_ignore_ascii_case(&input.bundle_id) {
+fn validate_catalog(ipa: &IpaContents, input: &CatalogInstallInput, target: &Target) -> Result<(), String> {
+    let catalog = target.uses_catalog_id(input);
+    let by_store_id = catalog || is_placeholder_bundle_id(&input.bundle_id);
+    if !by_store_id && !ipa.bundle.eq_ignore_ascii_case(&input.bundle_id) {
         return Err("Bundle ID в IPA не совпадает с выбранным приложением.".into());
     }
     let metadata = ipa.store_metadata.as_ref().filter(|dict| !dict.is_empty())
@@ -543,15 +550,27 @@ fn validate_catalog(ipa: &IpaContents, input: &CatalogInstallInput, account: Opt
     }
     let actual = metadata.get("itemId").and_then(plist_item_id);
     let expected = normalized_app_store_id(input.app_store_id.as_deref());
-    if (placeholder && expected.is_none())
-        || expected.is_some_and(|id| (placeholder || actual.is_some()) && actual.as_deref() != Some(id))
-    {
+    let store_matches = match (expected, actual.as_deref()) {
+        (Some(id), Some(found)) => id == found && id.parse::<u64>().is_ok_and(|n| n > 0),
+        _ => !by_store_id,
+    };
+    if !store_matches {
         return Err("Не удалось подтвердить App Store ID выбранного приложения в IPA.".into());
     }
-    if let (Some(expected), Some(actual)) = (account, store_metadata_account(metadata)) {
-        if normalize_account_email(expected) != actual {
+    match (target.account.as_deref(), store_metadata_account(metadata)) {
+        (Some(email), Some(found)) if normalize_account_email(email) != found => {
             return Err("IPA получен для другого Apple ID. Скачайте приложение заново из покупок.".into());
         }
+        (Some(_), Some(found)) if !found.is_empty() => {}
+        _ if catalog => return Err("Не удалось подтвердить Apple ID загрузки в IPA.".into()),
+        _ => {}
+    }
+    // Both values come from the IPA. Older downloads can omit the Store bundle.
+    if catalog && metadata.get("softwareVersionBundleId")
+        .and_then(plist::Value::as_string)
+        .is_some_and(|bundle| !bundle.trim().is_empty() && !bundle.trim().eq_ignore_ascii_case(&ipa.bundle))
+    {
+        return Err("Данные App Store внутри IPA не соответствуют приложению. Скачайте файл заново.".into());
     }
     validate_store_version(input, || store_metadata_version(metadata))
 }
@@ -600,18 +619,28 @@ pub(super) async fn verify(
     ensure_not_cancelled(&state, id)?;
     let mut jobs = state.jobs.lock().await;
     let job = jobs.get_mut(id).ok_or("Установка отменена")?;
-    if let Some(RetryPayload::Catalog(input)) = &job.retry_payload {
-        let checked = result.and_then(|verified| {
-            validate_catalog(&verified.ipa, input, job.target.account.as_deref())?;
-            Ok(verified)
-        });
-        if checked.is_err() {
+    let Some(RetryPayload::Catalog(input)) = &job.retry_payload else { return result };
+    let verified = match result.and_then(|verified| {
+        validate_catalog(&verified.ipa, input, &job.target)?;
+        Ok(verified)
+    }) {
+        Ok(verified) => verified,
+        Err(error) => {
             job.target.download = None;
             persist(app, id, &job.target)?;
+            return Err(error);
         }
-        return checked;
+    };
+    let bundle = &verified.ipa.bundle;
+    if !job.target.preserve_data && (job.target.from_catalog || is_placeholder_bundle_id(&input.bundle_id)) {
+        job.subtitle = bundle.clone();
     }
-    result
+    let history = job.target.account.clone().zip(input.app_store_id.clone());
+    drop(jobs);
+    if let Some((email, adam)) = history {
+        history_secrets::update_history_app_bundle(&email, &adam, bundle);
+    }
+    Ok(verified)
 }
 
 #[tauri::command(rename = "start_install_server")]
@@ -754,11 +783,12 @@ mod tests {
     #[test]
     fn catalog_requires_main_app_license_and_matching_store_identity_even_for_latest() {
         let cancel = AtomicBool::new(false);
+        let mut target = Target::default();
         let mut input: CatalogInstallInput = serde_json::from_value(serde_json::json!({
             "title": "Demo", "bundle_id": "app.store.123", "app_store_id": "123", "in_store": true
         })).unwrap();
         let raw = inspect(Cursor::new(archive("Payload/App.app", "Program", None)), &cancel).unwrap();
-        assert!(validate_catalog(&raw, &input, None).unwrap_err().contains("iTunesMetadata"));
+        assert!(validate_catalog(&raw, &input, &target).unwrap_err().contains("iTunesMetadata"));
         let mut metadata = plist::Dictionary::new();
         metadata.insert("itemId".into(), plist::Value::Integer(123u64.into()));
         metadata.insert("softwareVersionExternalIdentifier".into(), plist::Value::String("4242".into()));
@@ -767,21 +797,103 @@ mod tests {
             Some("Payload/App.app/PlugIns/Widget.appex/SC_Info/Widget.sinf"))), &cancel).unwrap();
         extension.store_metadata = Some(metadata.clone());
         assert!(!extension.is_store_ipa());
-        assert!(validate_catalog(&extension, &input, None).unwrap_err().contains("SC_Info"));
+        assert!(validate_catalog(&extension, &input, &target).unwrap_err().contains("SC_Info"));
         let mut ready = inspect(Cursor::new(archive("Payload/App.app", "Program",
             Some("Payload/App.app/SC_Info/Program.sinf"))), &cancel).unwrap();
         ready.store_metadata = Some(metadata);
         assert!(ready.is_store_ipa());
-        assert!(validate_catalog(&ready, &input, Some("OWNER@example.invalid")).is_ok());
-        assert!(validate_catalog(&ready, &input, Some("other@example.invalid")).is_err());
+        target.account = Some("OWNER@example.invalid".into());
+        assert!(validate_catalog(&ready, &input, &target).is_ok());
+        target.account = Some("other@example.invalid".into());
+        assert!(validate_catalog(&ready, &input, &target).is_err());
+        target.account = None;
         input.external_version_id = Some("21".into());
-        assert!(validate_catalog(&ready, &input, None).is_err());
+        assert!(validate_catalog(&ready, &input, &target).is_err());
         input.external_version_id = Some("4242".into());
-        assert!(validate_catalog(&ready, &input, None).is_ok());
+        assert!(validate_catalog(&ready, &input, &target).is_ok());
         input.app_store_id = Some("124".into());
-        assert!(validate_catalog(&ready, &input, None).is_err());
+        assert!(validate_catalog(&ready, &input, &target).is_err());
         input.bundle_id = "org.test.other".into();
-        assert!(validate_catalog(&ready, &input, None).unwrap_err().contains("Bundle ID"));
+        assert!(validate_catalog(&ready, &input, &target).unwrap_err().contains("Bundle ID"));
+    }
+
+    fn catalog_app() -> (IpaContents, CatalogInstallInput, Target) {
+        let mut ipa = inspect(Cursor::new(archive("Payload/App.app", "Program",
+            Some("Payload/App.app/SC_Info/Program.sinf"))), &AtomicBool::new(false)).unwrap();
+        let mut meta = plist::Dictionary::new();
+        meta.insert("itemId".into(), plist::Value::Integer(6447614666u64.into()));
+        meta.insert("softwareVersionBundleId".into(), plist::Value::String(ipa.bundle.clone()));
+        meta.insert("softwareVersionExternalIdentifier".into(), plist::Value::Integer(42u64.into()));
+        meta.insert("appleId".into(), plist::Value::String("owner@example.invalid".into()));
+        ipa.store_metadata = Some(meta);
+        let input = serde_json::from_value(serde_json::json!({
+            "title": "Demo", "bundle_id": "org.test.catalog", "app_store_id": "6447614666",
+            "in_store": false, "already_owned": true, "external_version_id": "42"
+        })).unwrap();
+        let target = Target { from_catalog: true, account: Some("OWNER@example.invalid".into()), ..Target::default() };
+        (ipa, input, target)
+    }
+
+    #[test]
+    fn catalog_ignores_stale_or_missing_bundle_for_current_and_delisted_apps() {
+        let (mut ipa, mut input, target) = catalog_app();
+        assert!(validate_catalog(&ipa, &input, &target).is_ok());
+        ipa.store_metadata.as_mut().unwrap().remove("softwareVersionBundleId");
+        assert!(validate_catalog(&ipa, &input, &target).is_ok());
+        input.in_store = true;
+        input.already_owned = false;
+        input.external_version_id = None;
+        assert!(validate_catalog(&ipa, &input, &target).is_ok());
+        input.bundle_id.clear();
+        assert!(validate_catalog(&ipa, &input, &target).is_ok());
+    }
+
+    #[test]
+    fn catalog_requires_the_selected_store_item_even_when_the_bundle_matches() {
+        let (mut ipa, mut input, target) = catalog_app();
+        input.bundle_id = ipa.bundle.clone();
+        for key in ["itemId", "appleId"] {
+            let value = ipa.store_metadata.as_mut().unwrap().remove(key).unwrap();
+            assert!(validate_catalog(&ipa, &input, &target).is_err(), "missing {key}");
+            ipa.store_metadata.as_mut().unwrap().insert(key.into(), value);
+        }
+        input.app_store_id = Some("417281773".into());
+        assert!(validate_catalog(&ipa, &input, &target).is_err());
+        input.app_store_id = None;
+        assert!(validate_catalog(&ipa, &input, &target).is_err());
+    }
+
+    #[test]
+    fn catalog_rejects_wrong_payload_owner_build_or_missing_license() {
+        let (mut ipa, mut input, mut target) = catalog_app();
+        input.external_version_id = Some("43".into());
+        assert!(validate_catalog(&ipa, &input, &target).unwrap_err().contains("другую сборку"));
+        input.external_version_id = Some("42".into());
+        target.account = Some("other@example.invalid".into());
+        assert!(validate_catalog(&ipa, &input, &target).unwrap_err().contains("Apple ID"));
+        target.account = Some("owner@example.invalid".into());
+        ipa.store_license = false;
+        assert!(validate_catalog(&ipa, &input, &target).unwrap_err().contains("SC_Info"));
+        ipa.store_license = true;
+        ipa.bundle = "org.test.unrelated".into();
+        assert!(validate_catalog(&ipa, &input, &target).unwrap_err().contains("внутри IPA"));
+    }
+
+    #[test]
+    fn non_catalog_jobs_and_data_restore_keep_their_exact_bundle() {
+        let (ipa, mut input, mut target) = catalog_app();
+        let old: Target = serde_json::from_value(serde_json::json!({"account":"owner@example.invalid"})).unwrap();
+        assert!(validate_catalog(&ipa, &input, &old).is_err());
+        let restored: Target = serde_json::from_value(serde_json::to_value(&target).unwrap()).unwrap();
+        assert!(validate_catalog(&ipa, &input, &restored).is_ok());
+        target.account = None;
+        assert!(validate_catalog(&ipa, &input, &target).is_err());
+        target.account = restored.account;
+        target.preserve_data = true;
+        assert!(validate_catalog(&ipa, &input, &target).is_err());
+        target.preserve_data = false;
+        input.direct_identifier = true;
+        assert!(validate_catalog(&ipa, &input, &target).is_err());
     }
 
     #[test]

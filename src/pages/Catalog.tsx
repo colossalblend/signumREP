@@ -728,7 +728,7 @@ function AccountCatalog() {
     setQueueBusy(true);
     let jobId: string;
     try {
-      jobId = await command<string>("enqueue_catalog_install", { input: {
+      jobId = await command<string>("enqueue_catalog_install", { fromCatalog: true, input: {
       title: selected.title,
       bundle_id: selected.bundle_id,
       app_store_id: selected.app_store_id,
@@ -1834,6 +1834,7 @@ function AccountCatalog() {
 
       {rollbackOpen && offer && (
         <RollbackDialog
+          fromCatalog
           appTitle={offer.title}
           installedVersion={offer.installed_on_device ? offer.installed_version : null}
           versions={appStoreVersions}

@@ -12,6 +12,7 @@ type Props = {
   appTitle: string;
   /** Версия на iPhone, если известна — чтобы не предлагать её же. */
   installedVersion?: string | null;
+  fromCatalog?: boolean;
   versions: AppStoreVersion[];
   initialVersionId?: string | null;
   /** Параметры задачи установки для выбранной версии (как у «Установить»). */
@@ -30,7 +31,7 @@ function versionLabel(version: AppStoreVersion): string {
  * сохранение данных (копия → установка поверх → возврат данных).
  * Пароль резервных копий iPhone уходит в Signum только в памяти.
  */
-export default function RollbackDialog({ appTitle, installedVersion, versions, initialVersionId, buildInput, onClose, onQueued }: Props) {
+export default function RollbackDialog({ appTitle, installedVersion, fromCatalog = false, versions, initialVersionId, buildInput, onClose, onQueued }: Props) {
   const candidates = useMemo(() => {
     const older = versions.filter(v => !v.isLatest && (!installedVersion || v.version !== installedVersion));
     return older.length ? older : versions;
@@ -78,6 +79,7 @@ export default function RollbackDialog({ appTitle, installedVersion, versions, i
     setError("");
     try {
       const jobId = await command<string>("enqueue_catalog_rollback", {
+        fromCatalog,
         input: buildInput(chosen),
         rollback: {
           preserve_data: preserve,

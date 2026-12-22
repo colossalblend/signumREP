@@ -185,7 +185,8 @@ pub async fn enqueue_app_transfer(app: AppHandle, input: EnqueueTransferInput) -
                 payload
             };
             if selected_device_udid(&app).as_deref() != Some(input.target_udid.as_str()) { return Err("Выбран другой iPhone. Проверьте перенос заново.".into()); }
-            let target = install_ready::Target::new(&app, Some(device.udid.clone()));
+            let mut target = install_ready::Target::new(&app, Some(device.udid.clone()));
+            target.from_catalog = item.catalog_id.is_some();
             enqueue_catalog_install_inner(app.clone(), app.state::<AppState>().inner(), payload, None, target).await
         }.await;
         match attempt { Ok(id) => result.job_ids.push(id), Err(reason) => result.skipped.push(CatalogInstallSkipped { app_id: identity, reason: format!("{}: {reason}", item.name) }) }

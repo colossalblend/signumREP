@@ -54,6 +54,7 @@ export default function UpdateBanners() {
     setAppUpdateError(null);
     try {
       await command<string>("enqueue_catalog_install", {
+        fromCatalog: true,
         input: {
           title: appUpdate.title,
           bundle_id: appUpdate.bundle_id,
