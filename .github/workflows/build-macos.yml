@@ -39,6 +39,8 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Install macOS dependencies
+        # Intel Homebrew no longer ships bottles. The device tools are bundled below.
+        if: ${{ !inputs.intel_fallback }}
         run: |
           brew install libimobiledevice ideviceinstaller openssl@3 minizip
 
