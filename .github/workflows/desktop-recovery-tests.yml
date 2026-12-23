@@ -5,7 +5,31 @@ on:
 permissions:
   contents: read
 jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm update --package-lock-only --ignore-scripts --no-fund --no-audit
+      - run: cargo update --manifest-path src-tauri/Cargo.toml
+      - run: cargo update --manifest-path src-setup/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-locks
+          if-no-files-found: error
+          path: |
+            package-lock.json
+            src-tauri/Cargo.lock
+            src-setup/Cargo.lock
+      - run: npm audit --audit-level=high
   dialog:
+    needs: refresh
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -14,10 +38,15 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-locks
       - run: npm ci
-      - run: npm install --prefix .ci-browser --ignore-scripts --no-save playwright-core@1.56.1
+      - run: npm install --prefix .ci-browser --ignore-scripts --no-save playwright-core@1.66.1
       - run: node scripts/device-recovery.test.mjs
+      - run: node scripts/existing-export.test.mjs
   test:
+    needs: refresh
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -29,12 +58,17 @@ jobs:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-locks
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
           cache-on-failure: true
       - run: npm ci
-      - run: npx tsc --noEmit
-      - run: node --experimental-strip-types --test scripts/device-insights.test.mjs
+      - run: npm run build
+      - run: npm run build:setup-ui
+      - run: node --experimental-strip-types --test scripts/device-insights.test.mjs scripts/catalog-images.test.mjs
+      - run: cargo check --locked --manifest-path src-setup/Cargo.toml --bins --target-dir src-tauri/target
       - name: Run desktop tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bin signum -- --test-threads=1
