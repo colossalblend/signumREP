@@ -28,7 +28,7 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - run: npm install --prefix .ci-browser --ignore-scripts --no-save playwright-core@1.56.1
+      - run: npm install --prefix .ci-browser --ignore-scripts --no-save playwright-core@1.66.1
       - run: node scripts/existing-export.test.mjs
       - uses: actions/upload-artifact@v4
         if: always()
@@ -54,7 +54,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v5
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
 
       - name: Setup Rust

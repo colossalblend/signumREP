@@ -1,5 +1,5 @@
 {
-  "v5": "third_party/ipatool-cpp: v1.3.8 cf75b4d83cef74f6b0bfc2df8949becc32b52516 + Signum patches 0001-0009",
+  "v5": "third_party/ipatool-cpp: v1.3.8 cf75b4d83cef74f6b0bfc2df8949becc32b52516 + Signum patches 0001-0010",
   "v2": "ipatool-main sapfix + GSA trusteddevice 2FA send on macOS (CommerceKit kept as fallback). Built 2026-08-28 on the Intel Mac. IPA_Downloader macOS_amd64_ipatool-go is the same family but does not send the iPhone push.",
   "tag": "2.3.2-sapfix.1+gsa-2fa",
   "support": "kda2495/IPA_Downloader 4.6.5 MainApp/macOS_amd64 (idevice tools + libimobiledevice-1.0.6.dylib + libplist-2.0.12.dylib); zsign kept from the 2026-09-18 self-built bundle",
@@ -33,7 +33,7 @@
   "ipa_downloader_sha256": "4f61caad3af6392c5f3dc68483c99837d086be67ea3ff54d95a6693f300f585e",
   "device_tools_note": "Verified against the release archive: idevice_id, ideviceinfo, ideviceinstaller, libimobiledevice and libplist.",
   "ipa_downloader_version": "4.6.5",
-  "v5_vendored_source": "third_party/ipatool-cpp: v1.3.8 cf75b4d83cef74f6b0bfc2df8949becc32b52516 + Signum patches 0001-0009",
+  "v5_vendored_source": "third_party/ipatool-cpp: v1.3.8 cf75b4d83cef74f6b0bfc2df8949becc32b52516 + Signum patches 0001-0010",
   "v5_upstream_reference": {
     "archive_name": "ipatool-cpp-1.3.8-macOS-amd64.zip",
     "archive_sha256": "fdd73ed5c067af423049308fd2e01da73c8a143a09a6802170fe8aee4a66bfb9",

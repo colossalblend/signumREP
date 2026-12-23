@@ -1,5 +1,5 @@
 {
-  "v5": "third_party/ipatool-cpp: v1.3.8 cf75b4d83cef74f6b0bfc2df8949becc32b52516 + Signum patches 0001-0009",
+  "v5": "third_party/ipatool-cpp: v1.3.8 cf75b4d83cef74f6b0bfc2df8949becc32b52516 + Signum patches 0001-0010",
   "device_tools": "kda2495/IPA_Downloader 4.6.5",
   "device_tools_release": "https://github.com/kda2495/IPA_Downloader/releases/tag/4.6.5",
   "ideviceinfo_sha256": "173ffe6f876044dabb24a2689d7b0e89642f4edee90a59b12325d863e2a49e51",
@@ -33,7 +33,7 @@
   "ipa_downloader_sha256": "4f61caad3af6392c5f3dc68483c99837d086be67ea3ff54d95a6693f300f585e",
   "device_tools_note": "Verified against the release archive: idevice_id, ideviceinfo, ideviceinstaller, libimobiledevice and libplist.",
   "ipa_downloader_version": "4.6.5",
-  "v5_vendored_source": "third_party/ipatool-cpp: v1.3.8 cf75b4d83cef74f6b0bfc2df8949becc32b52516 + Signum patches 0001-0009",
+  "v5_vendored_source": "third_party/ipatool-cpp: v1.3.8 cf75b4d83cef74f6b0bfc2df8949becc32b52516 + Signum patches 0001-0010",
   "v5_upstream_reference": {
     "archive_name": "ipatool-cpp-1.3.8-windows-amd64.zip",
     "archive_sha256": "3e8045dff7ca23ff99811e8716748510e906eeef9cd1516e87bfbad196d915c9",

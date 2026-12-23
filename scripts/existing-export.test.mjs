@@ -13,7 +13,8 @@ try {
   ]) {
     const page = await browser.newPage({ viewport: { width, height: 640 }, reducedMotion });
     page.setDefaultTimeout(15000);
-    page.on("pageerror", e => console.error(e));
+    const errors = [];
+    page.on("pageerror", e => { errors.push(e.message); console.error(e); });
     await page.goto(new URL("scripts/existing-export.html", server.resolvedUrls.local[0]).href);
     await page.evaluate(({ theme, design }) => {
       document.documentElement.className = theme;
@@ -22,6 +23,15 @@ try {
     const start = page.getByRole("button", { name: "Скачать IPA" });
     const dialog = page.getByRole("dialog");
     const count = () => page.evaluate(() => window.enqueued);
+    await page.evaluate(() => {
+      window.active = true;
+      window.addEventListener("signum:already-active", event => { window.duplicate = event.detail; }, { once: true });
+    });
+    await start.click();
+    await page.waitForFunction(() => window.duplicate === "export");
+    assert.equal(await dialog.count(), 0);
+    assert.equal(await count(), 0);
+    await page.evaluate(() => { window.active = false; });
     await start.click();
     await dialog.getByText("Эта версия уже скачана").waitFor();
     assert.equal(await count(), 0);
@@ -46,6 +56,7 @@ try {
     await start.click();
     await page.waitForFunction(() => window.enqueued === 2);
     assert.equal(await dialog.count(), 0);
+    assert.deepEqual(errors, []);
     await page.close();
     console.log(`OK: ${theme}/${design}, open, skip, Escape, download again and first download`);
   }
