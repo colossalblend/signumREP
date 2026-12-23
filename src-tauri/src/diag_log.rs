@@ -12,7 +12,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-use crate::{api_download_urls, api_http_client, api_urls, APP_BUILD, APP_VERSION};
+use crate::{api_http_client, api_urls, APP_BUILD, APP_VERSION};
 
 static DIAG_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -42,8 +42,8 @@ fn log_file_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(diag_dir(app)?.join("session.log"))
 }
 
-fn redact(input: &str) -> String {
-    let mut text = input.to_string();
+pub(crate) fn redact(input: &str) -> String {
+    let mut text = if input.contains('\x1b') { crate::strip_ansi(input) } else { input.to_string() };
     static EMAIL: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static TOKEN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static PASS: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
@@ -70,7 +70,7 @@ fn redact(input: &str) -> String {
     let path_unix = PATH_UNIX.get_or_init(|| {
         Regex::new(r"(/(?:Users|home)/)[^/\s]+").unwrap()
     });
-    let udid = UDID.get_or_init(|| Regex::new(r"(?i)\b(?:[0-9a-f]{40}|[0-9a-f]{8}-[0-9a-f]{16})\b").unwrap());
+    let udid = UDID.get_or_init(|| Regex::new(r"(?i)[0-9a-f]{40}|[0-9a-f]{8}-?[0-9a-f]{16}").unwrap());
     text = udid.replace_all(&text, "[id]").into_owned();
     let login_name = LOGIN_NAME.get_or_init(|| {
         Regex::new(r"(?i)\bname=[^\r\n]*?\s+(storefront|success)=").unwrap()
@@ -86,10 +86,11 @@ fn redact(input: &str) -> String {
     static PLIST_SECRET: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static KV_SECRET: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let json_secret = JSON_SECRET.get_or_init(|| {
-        Regex::new(r#"(?i)"(password|passwordToken|accessToken|sessionToken|dsPersonId|dsid|myacinfo|cookie|name|firstName|lastName|fullName|phoneNumber|numberWithDialCode)"\s*:\s*"[^"]*""#).unwrap()
+        // Also cover a clipped last field and escaped quotes inside its value.
+        Regex::new(r#"(?im)"([a-z0-9_-]*token|password|authorization|dsPersonId|dsid|myacinfo|cookie|name|firstName|lastName|fullName|phoneNumber|numberWithDialCode|udid|uniqueDeviceID)"\s*:\s*(?:"(?:[^"\\\r\n]|\\.)*(?:"|$)|[0-9]+)"#).unwrap()
     });
     let plist_secret = PLIST_SECRET.get_or_init(|| {
-        Regex::new(r"(?is)<key>(password|passwordToken|accessToken|dsPersonId|dsid|myacinfo|name|firstName|lastName)</key>\s*<string>[^<]*</string>").unwrap()
+        Regex::new(r"(?im)<key>(password|[a-z0-9_-]*token|dsPersonId|dsid|myacinfo|name|firstName|lastName|udid|uniqueDeviceID)</key>\s*<string>[^<\r\n]*(?:</string>|$)").unwrap()
     });
     let kv_secret = KV_SECRET.get_or_init(|| {
         Regex::new(r"(?i)\b(passwordToken|accessToken|sessionToken|dsPersonId|dsid|myacinfo|guid)\s*[:=]\s*\S+").unwrap()
@@ -102,69 +103,19 @@ fn redact(input: &str) -> String {
     text
 }
 
-fn short_url(url: &str) -> String {
-    let cut = url.split('?').next().unwrap_or(url);
+pub(crate) fn short_url(url: &str) -> String {
+    let cut = url.split(['?', '#']).next().unwrap_or(url);
     redact(cut)
 }
 
-fn body_preview(body: &[u8], max: usize) -> String {
-    if body.is_empty() {
-        return "-".into();
-    }
-    if body.starts_with(b"PK") {
-        return format!("[zip {} bytes]", body.len());
-    }
-    let text = String::from_utf8_lossy(body);
-    let flat: String = text
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
-        .collect();
-    clip(&redact(&flat), max)
-}
-
-/// Request + status + redacted body. No-op unless «запись для поддержки» is on.
-pub fn http(method: &str, url: &str, status: u16, extra: &str, body: &[u8]) {
+/// Request metadata only, including for automatic support reports.
+pub fn http(method: &str, url: &str, status: u16, _extra: &str, body: &[u8]) {
     if !is_active() {
         return;
     }
-    let extra = extra.trim();
-    let extra = if extra.is_empty() {
-        String::new()
-    } else {
-        format!(" {extra}")
-    };
-    let own_api = api_download_urls(url).len() > 1;
-    if own_api {
-        note(
-            "http",
-            &format!(
-                "<< {method} {} -> {status}{extra} body({}b)",
-                short_url(url),
-                body.len()
-            ),
-        );
-        return;
-    }
-    let preview = body_preview(body, 5000);
-    if status == 0 {
-        note(
-            "http",
-            &format!(
-                ">> {method} {}{extra} body({}b) {preview}",
-                short_url(url),
-                body.len()
-            ),
-        );
-        return;
-    }
-    note(
-        "http",
-        &format!(
-            "<< {method} {} -> {status}{extra} body({}b) {preview}",
-            short_url(url),
-            body.len()
-        ),
-    );
+    // Login responses and redirects may contain credentials under new field names.
+    let direction = if status == 0 { ">>" } else { "<<" };
+    note("http", &format!("{direction} {method} {} -> {status} body({}b)", short_url(url), body.len()));
 }
 
 /// Текст ошибки вместе со всей цепочкой причин (`source()`).
@@ -333,6 +284,16 @@ pub fn note(kind: &str, msg: &str) {
     }
 }
 
+fn report_text(log: &str) -> String {
+    // Older versions saved single-line HTTP previews and redirect locations.
+    // Pending reports can survive an upgrade. Strip those before exporting or sending.
+    static PREVIEW: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let preview = PREVIEW.get_or_init(|| Regex::new(
+        r"(?m)^(\d+ \[http\] [^\r\n]*?)(?: loc=| body\(\d+b\) )[^\r\n]*"
+    ).unwrap());
+    redact(&preview.replace_all(log, "$1"))
+}
+
 pub fn export_to(app: &AppHandle, dest: &str) -> Result<(), String> {
     let dest = dest.trim();
     if dest.is_empty() {
@@ -342,7 +303,7 @@ pub fn export_to(app: &AppHandle, dest: &str) -> Result<(), String> {
     if log.trim().is_empty() {
         return Err("Сначала повторите проблему, затем сохраните отчёт.".into());
     }
-    fs::write(dest, redact(&log)).map_err(|_| "Не удалось сохранить отчёт.".to_string())
+    fs::write(dest, report_text(&log)).map_err(|_| "Не удалось сохранить отчёт.".to_string())
 }
 
 fn manual_recording(app: &AppHandle) -> bool {
@@ -464,7 +425,7 @@ fn support_payload(log: &str, source: &str) -> serde_json::Value {
         "platform": std::env::consts::OS,
         "version": APP_VERSION,
         "build": APP_BUILD,
-        "log": redact(log),
+        "log": report_text(log),
     })
 }
 
@@ -971,6 +932,35 @@ mod tests {
             classify_en("aes.KeyUnwrap(): integrity check failed.").0,
             "KEYRING_DECRYPT_FAILED"
         );
+    }
+
+    #[test]
+    fn pending_reports_drop_old_apple_bodies_and_identifiers() {
+        let input = concat!(
+            "1 [http] << GET https://example.org/api/login -> 200 loc=?ticket=private body(23b) {\"token\":\"secret\"}\n",
+            "2 [http] >> POST https://example.org request body(44b) arbitrary-private-data\n",
+            "3 [proc] No device found with udid 00008030-0000000000000001.\n",
+            "4 [app] device-discovery model=iPhone16,1 ios=18.5\n",
+        );
+        for source in ["auto-session", "manual"] {
+            let report = support_payload(input, source);
+            let log = report["log"].as_str().unwrap();
+            assert!(!log.contains("private") && !log.contains("secret"));
+            assert!(log.contains("udid [id].") && log.contains("-> 200"));
+            assert!(log.contains("model=iPhone16,1 ios=18.5"));
+        }
+    }
+
+    #[test]
+    fn redact_tokens_before_clipping_and_on_partial_input() {
+        for raw in [r#"{"token":"secret+/=","ok":true}"#, r#"{"refresh_token": "secret"#,
+            r#"{"ToKeN":"quote\"secret"}"#, "<key>token</key><string>secret</string>",
+            "Bearer secret", "token=secret", "{\"UDID\":\"secret\"}"] {
+            assert!(!redact(raw).contains("secret"));
+        }
+        assert_eq!(redact("_00008030-0000000000000001_"), "_[id]_");
+        assert_eq!(redact("000080300000000000000001"), "[id]");
+        assert_eq!(redact(&"a".repeat(40)), "[id]");
     }
 
     #[test]

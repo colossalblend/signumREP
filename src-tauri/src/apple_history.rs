@@ -214,7 +214,7 @@ impl DebugLog {
             .append(true)
             .open(&self.path)
         {
-            let _ = f.write_all(text.as_bytes());
+            let _ = f.write_all(crate::diag_log::redact(text).as_bytes());
             let _ = f.flush();
         }
     }
@@ -228,7 +228,7 @@ impl DebugLog {
     }
 
     fn request(&self, method: &str, url: &str, headers: &HeaderMap, body: Option<&[u8]>) {
-        let mut s = format!("\n>> {method} {url}\n");
+        let mut s = format!("\n>> {method} {}\n", crate::diag_log::short_url(url));
         for (k, v) in headers.iter() {
             let key = k.as_str();
             let val = v.to_str().unwrap_or("<bin>");
@@ -236,8 +236,7 @@ impl DebugLog {
             s.push_str(&format!("   H {key}: {redacted}\n"));
         }
         if let Some(b) = body {
-            let snippet = body_snippet(b, 1200);
-            s.push_str(&format!("   BODY ({}) {}\n", b.len(), snippet));
+            s.push_str(&format!("   BODY ({})\n", b.len()));
         }
         self.write_raw(&s);
     }
@@ -245,7 +244,7 @@ impl DebugLog {
     fn response(&self, status: u16, headers: &HeaderMap, body: &[u8], location: Option<&str>) {
         let mut s = format!("<< status={status}\n");
         if let Some(loc) = location {
-            s.push_str(&format!("   Location: {loc}\n"));
+            s.push_str(&format!("   Location: {}\n", crate::diag_log::short_url(loc)));
         }
         for name in [
             "scnt",
@@ -264,11 +263,7 @@ impl DebugLog {
                 s.push_str(&format!("   RH {name}: {}\n", redact_header(name, val)));
             }
         }
-        s.push_str(&format!(
-            "   BODY ({}) {}\n",
-            body.len(),
-            body_snippet(body, 2000)
-        ));
+        s.push_str(&format!("   BODY ({})\n", body.len()));
         self.write_raw(&s);
     }
 }
@@ -285,21 +280,10 @@ fn redact_header(key: &str, val: &str) -> String {
             .collect();
         return format!("[cookies names={:?} len={}]", names, val.len());
     }
-    if k.contains("token") || k == "scnt" || k.contains("session") || k.contains("password") {
-        if val.len() <= 12 {
-            return "***".into();
-        }
-        return format!(
-            "{}…{} (len={})",
-            &val[..6],
-            &val[val.len() - 4..],
-            val.len()
-        );
+    match k.as_str() {
+        "content-type" | "accept" => val.chars().take(200).collect(),
+        _ => "[hidden]".into(),
     }
-    if val.len() > 300 {
-        return format!("{}… (len={})", &val[..200], val.len());
-    }
-    val.to_string()
 }
 
 fn body_snippet(body: &[u8], max: usize) -> String {
@@ -310,6 +294,7 @@ fn body_snippet(body: &[u8], max: usize) -> String {
         .collect();
                                                                                 
                                                                 
+    let flat = crate::diag_log::redact(&flat);
     if flat.chars().count() > max {
         let truncated: String = flat.chars().take(max).collect();
         format!("{truncated}…")
