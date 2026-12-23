@@ -4,8 +4,8 @@ use std::{
     collections::hash_map::DefaultHasher,
     fs,
     hash::{Hash, Hasher},
-    io::Write,
-    path::PathBuf,
+    io::{Read, Write},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
@@ -429,32 +429,156 @@ fn support_payload(log: &str, source: &str) -> serde_json::Value {
     })
 }
 
-fn pending_source(path: &std::path::Path) -> &'static str {
-    if path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("session-manual-"))
-    {
-        "recording"
-    } else {
-        "auto-session"
+#[cfg(windows)]
+fn roaming_config_dir() -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr::null_mut};
+    use windows_sys::Win32::Foundation::{HANDLE, HWND, MAX_PATH};
+
+    // Match Tauri's redirected RoamingAppData folder, not a caller-supplied APPDATA.
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetFolderPathW(hwnd: HWND, folder: i32, token: HANDLE, flags: u32, path: *mut u16) -> i32;
     }
+    const CSIDL_APPDATA: i32 = 26;
+    let mut buffer = [0u16; MAX_PATH as usize];
+    if unsafe { SHGetFolderPathW(null_mut(), CSIDL_APPDATA, null_mut(), 0, buffer.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&unit| unit == 0)?;
+    Some(PathBuf::from(OsString::from_wide(&buffer[..end])))
+}
+
+// The detached process runs before Tauri creates an AppHandle.
+fn pending_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = roaming_config_dir()?;
+    #[cfg(target_os = "macos")]
+    let base = std::env::home_dir()?.join("Library/Application Support");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".config")))?;
+    base.is_absolute().then(|| base.join("pw.appbank.signum").join("diag"))
+}
+
+fn pending_source(dir: &Path, path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?;
+    if path.as_os_str() != dir.join(name).as_os_str() {
+        return None;
+    }
+    let stem = name.strip_prefix("session-")?.strip_suffix(".pending")?;
+    let (source, ids) = stem.split_once('-')?;
+    let (time, pid) = ids.split_once('-')?;
+    if time.parse::<u64>().ok()?.to_string() != time || pid.parse::<u32>().ok()?.to_string() != pid {
+        return None;
+    }
+    match source {
+        "manual" => Some("recording"),
+        "auto" => Some("auto-session"),
+        _ => None,
+    }
+}
+
+fn process_pending(dir: &Path, path: &Path, send: impl FnOnce(&str, &str) -> bool) {
+    let Some(source) = pending_source(dir, path) else { return };
+    with_pending_file(dir, path, |file| {
+        let mut log = String::new();
+        file.read_to_string(&mut log).is_ok() && (log.trim().is_empty() || send(&log, source))
+    });
+}
+
+#[cfg(unix)]
+fn with_pending_file(dir: &Path, path: &Path, remove: impl FnOnce(&mut fs::File) -> bool) {
+    use std::os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::{AsRawFd, FromRawFd},
+    };
+
+    let Some(parent) = dir.parent() else { return };
+    let Ok(app) = fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(parent) else { return };
+    let open = |base: &fs::File, name: &std::ffi::CStr, flags| {
+        // Each component is a single name relative to a pinned directory.
+        let fd = unsafe { libc::openat(base.as_raw_fd(), name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags) };
+        (fd >= 0).then(|| unsafe { fs::File::from_raw_fd(fd) })
+    };
+    let Some(queue) = open(&app, c"diag", libc::O_DIRECTORY) else { return };
+    let Some(name) = path.file_name() else { return };
+    let Ok(name) = std::ffi::CString::new(name.as_encoded_bytes()) else { return };
+    let Some(mut file) = open(&queue, &name, libc::O_NONBLOCK) else { return };
+    let Ok(meta) = file.metadata() else { return };
+    if !meta.is_file() || meta.nlink() != 1 || !remove(&mut file) {
+        return;
+    }
+    let Some(current) = open(&queue, &name, libc::O_NONBLOCK) else { return };
+    let Ok(now) = current.metadata() else { return };
+    if now.nlink() == 1 && (now.dev(), now.ino()) == (meta.dev(), meta.ino()) {
+        unsafe { libc::unlinkat(queue.as_raw_fd(), name.as_ptr(), 0) };
+    }
+}
+
+#[cfg(windows)]
+fn with_pending_file(dir: &Path, path: &Path, remove: impl FnOnce(&mut fs::File) -> bool) {
+    use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, GetFileInformationByHandle, SetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    // Omit FILE_SHARE_DELETE so neither directory can be swapped during upload.
+    let pin = |path: &Path| {
+        let file = fs::OpenOptions::new().read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        (meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(file)
+    };
+    let Some(_app) = dir.parent().and_then(pin) else { return };
+    let Some(_queue) = pin(dir) else { return };
+    let Ok(mut file) = fs::OpenOptions::new().access_mode(FILE_GENERIC_READ | DELETE)
+        .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path) else { return };
+    let handle = file.as_raw_handle();
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || info.nNumberOfLinks != 1 || !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return;
+    }
+    if !remove(&mut file) {
+        return;
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    unsafe { SetFileInformationByHandle(handle, FileDispositionInfo,
+        std::ptr::from_ref(&disposition).cast(), std::mem::size_of_val(&disposition) as u32) };
 }
 
 fn retry_pending_uploads(app: &AppHandle) {
     let Ok(dir) = diag_dir(app) else { return };
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    if pending_dir().as_deref() != Some(&dir) || !dir.ancestors().take(2).all(|path| {
+        let Ok(meta) = path.symlink_metadata() else { return false };
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return false;
+            }
+        }
+        meta.is_dir()
+    }) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("pending") {
-            continue;
+        if pending_source(&dir, &path).is_some() && entry.file_type().is_ok_and(|ty| ty.is_file()) {
+            launch_pending_upload(path);
         }
-        let Ok(log) = fs::read_to_string(&path) else { continue };
-        if log.trim().is_empty() {
-            let _ = fs::remove_file(path);
-            continue;
-        }
-        launch_pending_upload(path);
     }
 }
 
@@ -479,12 +603,10 @@ pub fn run_pending_upload_mode() -> bool {
     let Some(path) = args.next().map(PathBuf::from) else {
         return true;
     };
-    let Ok(log) = fs::read_to_string(&path) else {
-        return true;
-    };
-    let source = pending_source(&path);
-    if !log.trim().is_empty() && post_log_blocking(support_payload(&log, source)).is_ok() {
-        let _ = fs::remove_file(path);
+    if let Some(dir) = pending_dir() {
+        process_pending(&dir, &path, |log, source| {
+            post_log_blocking(support_payload(log, source)).is_ok()
+        });
     }
     true
 }
@@ -881,7 +1003,7 @@ pub fn export_diag_log(app: AppHandle, path: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_en, dedup_key, is_technical_fault, pending_source, redact, skip_auto,
+        classify_en, dedup_key, is_technical_fault, pending_source, process_pending, redact, skip_auto,
         support_payload,
     };
 
@@ -896,14 +1018,105 @@ mod tests {
 
     #[test]
     fn pending_upload_preserves_manual_or_automatic_source() {
+        let dir = std::env::temp_dir().join("diag");
         assert_eq!(
-            pending_source(std::path::Path::new("session-manual-123-4.pending")),
-            "recording"
+            pending_source(&dir, &dir.join("session-manual-123-4.pending")),
+            Some("recording")
         );
         assert_eq!(
-            pending_source(std::path::Path::new("session-auto-123-4.pending")),
-            "auto-session"
+            pending_source(&dir, &dir.join("session-auto-123-4.pending")),
+            Some("auto-session")
         );
+    }
+
+    #[test]
+    fn pending_upload_requires_exact_queue_path_and_generated_name() {
+        let dir = std::env::temp_dir().join("diag");
+        for name in [
+            "other.pending", "session.log", "session-unknown-123-4.pending",
+            "session-manual--4.pending", "session-auto-1-2-3.pending",
+            "session-auto-1-4294967296.pending", "session-auto-+1-2.pending",
+            "session-auto-1-2.pending.bak", "session-auto-1-2.pending:stream",
+            "../diag/session-manual-123-4.pending", "nested/session-auto-123-4.pending",
+        ] {
+            assert_eq!(pending_source(&dir, &dir.join(name)), None, "{name}");
+        }
+    }
+
+    fn queue_fixture() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()).join("diag");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn pending_upload_keeps_failed_reports_and_ignores_foreign_files() {
+        use std::fs;
+        let dir = queue_fixture();
+        let root = dir.parent().unwrap();
+        let name = "session-manual-123-4.pending";
+        for path in [root.join(name), dir.join("other.pending")] {
+            fs::write(&path, "private").unwrap();
+            process_pending(&dir, &path, |_, _| panic!("foreign upload"));
+            assert_eq!(fs::read_to_string(path).unwrap(), "private");
+        }
+        let path = dir.join(name);
+        fs::write(&path, "report").unwrap();
+        process_pending(&dir, &path, |_, _| false);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "report");
+        let mut sent = false;
+        process_pending(&dir, &path, |log, source| {
+            assert_eq!((log, source), ("report", "recording"));
+            sent = true;
+            true
+        });
+        assert!(sent && !path.exists());
+        fs::write(&path, " \n").unwrap();
+        process_pending(&dir, &path, |_, _| panic!("empty upload"));
+        assert!(!path.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pending_upload_rejects_hard_links() {
+        use std::fs;
+        let dir = queue_fixture();
+        let root = dir.parent().unwrap();
+        let target = root.join("private");
+        let path = dir.join("session-auto-123-4.pending");
+        fs::write(&target, "private").unwrap();
+        fs::hard_link(&target, &path).unwrap();
+        process_pending(&dir, &path, |_, _| panic!("hard link upload"));
+        assert!(path.exists() && target.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pending_upload_rejects_symlinks_and_preserves_replacements() {
+        use std::{fs, os::unix::fs::symlink};
+        let dir = queue_fixture();
+        let root = dir.parent().unwrap();
+        let name = "session-auto-123-4.pending";
+        let target = root.join(name);
+        let path = dir.join(name);
+        fs::write(&target, "private").unwrap();
+        symlink(&target, &path).unwrap();
+        process_pending(&dir, &path, |_, _| panic!("symlink upload"));
+        assert!(path.is_symlink());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "report").unwrap();
+        process_pending(&dir, &path, |_, _| {
+            fs::rename(&target, &path).unwrap();
+            true
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), "private");
+        fs::rename(&path, &target).unwrap();
+        fs::remove_dir(&dir).unwrap();
+        symlink(root, &dir).unwrap();
+        process_pending(&dir, &path, |_, _| panic!("linked directory upload"));
+        assert!(target.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
