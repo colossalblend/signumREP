@@ -9326,6 +9326,7 @@ async fn fetch_purchase_history(
         enrich_history_apps_from_itunes(&mut apps).await;
         let success = apple_history::HistorySuccess {
             apps,
+            notice: None,
             cookies: HashMap::new(),
             next_batch_id: None,
             has_more: false,
@@ -10225,7 +10226,8 @@ fn history_result_from_cache(
         email,
         count: n,
         apps,
-        message: apple_history::history_available().err().map(|error| error.user_message()),
+        message: (source == HISTORY_SOURCE_REPORTPROBLEM).then(apple_history::history_available)
+            .and_then(Result::err).map(|error| error.user_message()),
         needs_2fa: false,
         has_more,
         next_batch_id: if has_more { next_batch_id } else { None },
@@ -10349,7 +10351,8 @@ async fn finalize_purchase_history_result(
         email,
         count: n,
         apps,
-        message: apple_history::history_available().err().map(|error| error.user_message()),
+        message: (source == HISTORY_SOURCE_REPORTPROBLEM).then(apple_history::history_available)
+            .and_then(Result::err).map(|error| error.user_message()).or(success.notice),
         needs_2fa: false,
         has_more,
         next_batch_id: if has_more { next_batch_id } else { None },
