@@ -35,7 +35,7 @@ const empty: AppSettings = {
   auto_resign_before_expiry: false,
   lite_design: false,
   detailed_errors: false,
-  auto_diag: true,
+  auto_diag_opt_in: false,
   logo_animation: true,
   panel_animation: true,
   lite_static_loaders: true,
@@ -110,7 +110,7 @@ function settingsSnapshot(s: AppSettings): string {
     launch_at_login: !!s.launch_at_login,
     lite_design: !!s.lite_design,
     detailed_errors: !!s.detailed_errors,
-    auto_diag: s.auto_diag !== false,
+    auto_diag_opt_in: s.auto_diag_opt_in === true,
     logo_animation: s.logo_animation !== false,
     panel_animation: s.panel_animation !== false,
     lite_static_loaders: s.lite_static_loaders !== false,
@@ -989,7 +989,18 @@ export default function Settings() {
       </section>
 
       <section className="panel mt-5 p-6">
-        <SectionTitle icon={<FileText />} title="Запись для поддержки" />
+          <SectionTitle icon={<FileText />} title="Запись для поддержки" />
+          <div className="mt-4 flex items-center justify-between gap-4">
+            <span className="min-w-0">
+              <span className="block text-xs font-medium">Автоматические отчёты</span>
+              <span className="mt-1 block text-[11px] leading-5 text-slate-500">
+                Записывать действия и ошибки, отправлять журнал в AppBank при выходе и повторять неудачные отправки при запуске. Ручной отчёт отправляется только по кнопке.
+              </span>
+            </span>
+            <ToggleSwitch checked={settings.auto_diag_opt_in}
+              onChange={checked => setSettings(s => ({ ...s, auto_diag_opt_in: checked }))}
+              aria-label="Автоматические отчёты" />
+          </div>
         <p className="mt-3 text-xs leading-5 text-slate-500">
           Если проблему нужно показать прямо сейчас — включите запись вручную, повторите её и отправьте отчёт.
           Если отправка не выйдет — сохраните отчёт на компьютер.

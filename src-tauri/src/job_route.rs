@@ -36,7 +36,13 @@ fn same_app(a: &CatalogInstallInput, b: &CatalogInstallInput) -> bool {
         (Some(a), Some(b)) => a == b,
         _ => !a.bundle_id.is_empty() && !is_placeholder_bundle_id(&a.bundle_id) && a.bundle_id.eq_ignore_ascii_case(&b.bundle_id),
     };
-    same_id && a.external_version_id == b.external_version_id && a.version == b.version
+    let pinned = |input: &CatalogInstallInput| input.external_version_id.as_ref()
+        .filter(|value| !value.is_empty() && *value != "latest").cloned();
+    let same_version = match (pinned(a), pinned(b)) {
+        (None, None) => a.version == b.version || a.version.is_none() || b.version.is_none(),
+        (left, right) => left == right,
+    };
+    same_id && same_version
         && !matches!((&a.export_account, &b.export_account), (Some(x), Some(y)) if !x.eq_ignore_ascii_case(y))
 }
 
@@ -73,6 +79,26 @@ pub(super) async fn insert(state: &AppState, job: &InstallJob) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn duplicate_check_distinguishes_accounts_and_pinned_builds() {
+        let a: CatalogInstallInput = serde_json::from_value(serde_json::json!({
+            "title":"App", "bundle_id":"com.example.one", "app_store_id":"1234567890",
+            "in_store":false, "export_account":"a@example.com", "version":"1.0"
+        })).unwrap();
+        let mut b = a.clone();
+        b.external_version_id = Some("latest".into());
+        b.version = None;
+        assert!(same_app(&a, &b));
+        b.version = Some("2.0".into());
+        assert!(!same_app(&a, &b));
+        b.version = a.version.clone();
+        b.external_version_id = Some("123".into());
+        assert!(!same_app(&a, &b));
+        b.external_version_id = None;
+        b.export_account = Some("b@example.com".into());
+        assert!(!same_app(&a, &b));
+    }
+
     #[test]
     fn only_same_active_request_is_blocked_and_dispatch_locks_changes() {
         let mut job: InstallJob = serde_json::from_value(serde_json::json!({"id":"a", "title":"App", "subtitle":"", "phase":"download", "percent":0, "message":"", "status":"running", "created_at":0})).unwrap();

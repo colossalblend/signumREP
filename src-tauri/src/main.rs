@@ -361,15 +361,9 @@ struct AppSettings {
     /// спрашивает код 2FA. Только Windows; по умолчанию выключено.
     #[serde(default)]
     visible_login_console: bool,
-    /// Отправлять журнал работы после закрытия приложения.
-    ///
-    /// По умолчанию включено: без журналов ошибки у людей приходится разбирать
-    /// по описанию, а половина сегодняшних находок — устаревший движок на маке,
-    /// двойной запрос на вход, истёкшая сессия — видна только в журнале.
-    /// Личное из него вырезается до отправки: почта, имя, пароли, коды,
-    /// токены, куки и имя пользователя в путях.
-    #[serde(default = "default_true")]
-    auto_diag: bool,
+    /// Старое auto_diag=true выставлялось без участия пользователя.
+    #[serde(default)]
+    auto_diag_opt_in: bool,
     /// Как устанавливать приложения на iPhone: usb | wifi | server.
     /// wifi — напрямую через usbmux по сети (флаг -n у idevice-инструментов),
     /// server — локальный Wi-Fi сервер: iPhone скачивает приложение сам.
@@ -5368,7 +5362,7 @@ fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
         lite_design: false,
         detailed_errors: false,
         visible_login_console: false,
-        auto_diag: true,
+        auto_diag_opt_in: false,
         logo_animation: true,
         panel_animation: true,
         lite_static_loaders: true,
@@ -5678,6 +5672,7 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     fs::create_dir_all(&settings.exports_dir).map_err(|e| e.to_string())?;
     let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(settings_path(&app)?, raw).map_err(|e| e.to_string())?;
+    diag_log::apply_preference(&app, settings.auto_diag_opt_in);
     set_autostart(settings.wants_autostart())?;
     refresh_v6_identity(&app, None);
     Ok(())
@@ -9191,7 +9186,7 @@ async fn fetch_purchase_history(
             lite_design: false,
             detailed_errors: false,
             visible_login_console: false,
-            auto_diag: true,
+        auto_diag_opt_in: false,
             logo_animation: true,
             panel_animation: true,
             lite_static_loaders: true,
@@ -17937,29 +17932,30 @@ async fn install_verified_on_device(
                 continue;
             }
             if !install_ready::commit_route(app, job_id, Some(&route)).await? { continue; }
-        if !verified.unchanged(path) { return Err("IPA изменился перед передачей.".into()); }
-        match install_server::install_via_server(app, job_id, path, progress_from, progress_to).await? {
-            install_server::Delivery::File => return Ok(()),
-            install_server::Delivery::Device(requested) => {
-                let state = app.state::<AppState>();
-                let mut jobs = state.jobs.lock().await;
-                ensure_not_cancelled(&state, job_id)?;
-                let job = jobs.get_mut(job_id).ok_or("Установка отменена")?;
-                job.target.method = "usb".into();
-                if let Some(udid) = requested {
-                    if !job_route::ordinary(job) { return Err("Для этой операции нужен исходный iPhone.".into()); }
-                    job.target.udid = Some(udid);
+            if !verified.unchanged(path) { return Err("IPA изменился перед передачей.".into()); }
+            match install_server::install_via_server(app, job_id, path, progress_from, progress_to).await? {
+                install_server::Delivery::File => return Ok(()),
+                install_server::Delivery::Device(requested) => {
+                    let mut jobs = state.jobs.lock().await;
+                    ensure_not_cancelled(&state, job_id)?;
+                    let job = jobs.get_mut(job_id).ok_or("Установка отменена")?;
+                    let mut target = job.target.clone();
+                    target.method = "usb".into();
+                    if let Some(udid) = requested {
+                        if !job_route::ordinary(job) { return Err("Для этой операции нужен исходный iPhone.".into()); }
+                        target.udid = Some(udid);
+                    }
+                    target.manual_retry = false;
+                    target.redirected = true;
+                    install_ready::persist_handoff(app, job_id, &target)?;
+                    job.target = target;
+                    if let Some(RetryPayload::Local(_, delivery)) = &mut job.retry_payload {
+                        *delivery = Some(IpaDelivery::Usb);
+                    }
+                    drop(jobs);
+                    update_job(app, job_id, "device", progress_from, "Проверяем подключение iPhone…", JobStatus::Running, None).await;
                 }
-                job.target.manual_retry = false;
-                job.target.redirected = true;
-                if let Some(RetryPayload::Local(_, delivery)) = &mut job.retry_payload {
-                    *delivery = Some(IpaDelivery::Usb);
-                }
-                install_ready::persist_handoff(app, job_id, &job.target)?;
-                drop(jobs);
-                update_job(app, job_id, "device", progress_from, "Проверяем подключение iPhone…", JobStatus::Running, None).await;
             }
-        }
             continue;
         }
         let wifi = fixed_wifi.unwrap_or(route.method == "wifi");
