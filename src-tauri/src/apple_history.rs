@@ -134,6 +134,7 @@ pub struct AccountAuthSession {
 #[derive(Debug, Clone)]
 pub struct HistorySuccess {
     pub apps: Vec<HistoryApp>,
+    pub notice: Option<String>,
                                                                            
     pub cookies: HashMap<String, String>,
                                                                     
@@ -2260,13 +2261,10 @@ async fn purchase_search_pages(
     let mut next_batch_id: Option<String> = None;
     let mut has_more = false;
 
-    let mut cursors = std::collections::HashSet::new();
+    let mut cursors: std::collections::HashSet<String> = batch_id.iter().cloned().collect();
+    let mut notice = None;
+    let partial = "История загружена частично. Нажмите «До конца», чтобы продолжить с сохранённой страницы.";
     for page in 0..max_batches {
-        if let Some(cursor) = &batch_id {
-            if !cursors.insert(cursor.clone()) {
-                return Err(HistoryError::Temporary("Apple повторила страницу истории. Загрузка остановлена.".into()));
-            }
-        }
         let started = Instant::now();
         let body = if let Some(bid) = &batch_id {
             json!({ "batchId": bid, "dsid": dsid })
@@ -2299,7 +2297,7 @@ async fn purchase_search_pages(
             .await;
         let (st, raw) = match response {
             Ok(response) => response,
-            Err(_) if !apps.is_empty() => break,
+            Err(_) if !apps.is_empty() => { notice = Some(partial.to_string()); break; }
             Err(e) => return Err(e),
         };
         if st >= 400 {
@@ -2314,11 +2312,12 @@ async fn purchase_search_pages(
                     "Не удалось получить историю покупок. Повторите попытку.".into(),
                 ));
             }
+            notice = Some(partial.to_string());
             break;
         }
         let data: JsonValue = match serde_json::from_slice::<JsonValue>(&raw) {
             Ok(value) if value.is_object() => value,
-            _ if !apps.is_empty() => break,
+            _ if !apps.is_empty() => { notice = Some(partial.to_string()); break; }
             _ => return Err(HistoryError::Temporary("Apple вернула неполный ответ. Попробуйте позже.".into())),
         };
         let before = apps.len();
@@ -2354,6 +2353,14 @@ async fn purchase_search_pages(
             has_more = false;
             break;
         }
+        if !cursors.insert(next.clone()) {
+            let message = "Apple повторила страницу истории. Загрузка остановлена. Обновите список позже.";
+            if apps.is_empty() { return Err(HistoryError::Temporary(message.into())); }
+            notice = Some(message.into());
+            next_batch_id = None;
+            has_more = false;
+            break;
+        }
         next_batch_id = Some(next.clone());
         has_more = true;
         batch_id = Some(next);
@@ -2365,8 +2372,10 @@ async fn purchase_search_pages(
     session.debug.note(&format!(
         "DONE apps={} has_more={has_more}", apps.len()
     ));
+    if max_batches > 1 && has_more && notice.is_none() { notice = Some(partial.to_string()); }
     Ok(HistorySuccess {
         apps,
+        notice,
         cookies: session.cookies.map.clone(),
         next_batch_id,
         has_more,
