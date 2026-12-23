@@ -33,6 +33,9 @@ pub(crate) fn action_hint(error: &str) -> Option<String> {
     if lowered.trim().is_empty() || lowered.contains("что сделать") {
         return None;
     }
+    if crate::incomplete_store_probe(&lowered) {
+        return None; // The Store did not confirm ownership either way.
+    }
     let hint = match failure_code(&lowered) {
         Some(2034 | 2042) => Some(RELOGIN),
         Some(5002) => Some(APPLE_5002),

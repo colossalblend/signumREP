@@ -9,6 +9,7 @@ mod auto_resign;
 mod apple_store;
 mod app_transfer;
 mod device_insights;
+mod device_recovery;
 mod app_data_backup;
 mod file_open;
 mod auth_cache;
@@ -814,7 +815,7 @@ impl QueuedInstall {
 struct InstallQueue {
     pending: Mutex<VecDeque<QueuedInstall>>,
     waiting: StdMutex<HashSet<String>>,
-    links: Mutex<Option<(Instant, Vec<wifi_sync::DeviceLinks>)>>,
+    links: Mutex<Option<(Instant, Result<Vec<wifi_sync::DeviceLinks>, String>)>>,
     paused: AtomicBool,
     current: Mutex<Option<String>>,
     changed: Notify,
@@ -5123,8 +5124,7 @@ fn ensure_apple_mobile_device_service() {
 #[cfg(not(target_os = "windows"))]
 fn ensure_apple_mobile_device_service() {}
 
-/// Whether Apple's usbmuxd (Apple Mobile Device Service) answers. Without it
-/// libimobiledevice only says "No device found" even with the iPhone plugged in.
+/// Synchronous driver check used by Windows setup, outside device discovery.
 #[cfg(target_os = "windows")]
 fn usbmuxd_reachable() -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 27015));
@@ -5137,12 +5137,10 @@ fn usbmuxd_reachable() -> bool {
     probe()
 }
 
-#[cfg(not(target_os = "windows"))]
-fn usbmuxd_reachable() -> bool {
-    true
-}
-
 fn usbmuxd_missing_message() -> String {
+    if !cfg!(windows) {
+        return "Служба usbmuxd не отвечает. Проверьте подключение iPhone и повторите поиск.".into();
+    }
     "Windows не видит iPhone: не работает служба Apple Mobile Device.\n\n\
      Поставьте драйвер («Настройки» → «Драйвер Apple для iPhone» → «Переустановить») или «Устройства Apple» \
      (Apple Devices) из Microsoft Store, перезагрузите компьютер и переподключите iPhone. \
@@ -6650,6 +6648,9 @@ fn parse_ipatool_list_versions(text: &str) -> Option<Vec<String>> {
         return None;
     }
     // IPA Downloader / ipatool-cpp: unpurchased or empty history.
+    if incomplete_store_probe(&lowered) {
+        return None;
+    }
     if is_not_purchased_store_error(&clean) {
         return Some(Vec::new());
     }
@@ -6924,6 +6925,9 @@ async fn load_owned_version_ids(
             return Err(two_factor_required_login_error());
         }
         None => {
+            if let Some(message) = friendly_apple_store_error(&strip_ansi(&output)) {
+                return Err(message);
+            }
             // Never surface the raw tool output here: it carries JSON, keychain
             // and base64 wording. Keep the log technical, the message plain.
             ipatool_debug_log(&format!(
@@ -7035,6 +7039,9 @@ fn version_metadata_retry_worthwhile(error: &str) -> bool {
     let lowered = error.to_ascii_lowercase();
     !(is_password_token_expired_error(error)
         || is_two_factor_error(error)
+        || is_not_purchased_store_error(error)
+        || is_app_not_found_store_error(error)
+        || lowered.contains("http 4")
         || lowered.contains("not logged in"))
 }
 
@@ -8537,7 +8544,7 @@ fn device_supports_min_ios(device_ios: Option<&str>, min_ios: Option<&str>) -> O
 }
 
 async fn installed_apps_map(app: &AppHandle) -> HashMap<String, InstalledApp> {
-    match list_installed_apps_inner(app).await {
+    match device_insights::background_apps(app).await {
         Ok(apps) => apps
             .into_iter()
             .filter(|item| !item.is_placeholder)
@@ -11486,7 +11493,10 @@ fn is_not_purchased_store_error(clean: &str) -> bool {
     let lowered = clean.to_ascii_lowercase();
     // Patched v5 describes skipped/failed requests. They say nothing about
     // ownership; do not cache them or trigger a purchase on the user's behalf.
-    (lowered.contains("empty songlist") && !incomplete_store_probe(&lowered))
+    if incomplete_store_probe(&lowered) || is_password_token_expired_error(clean) || lowered.contains("not logged in") {
+        return false;
+    }
+    lowered.contains("empty songlist")
         || lowered.contains("not purchased")
         || lowered.contains("you must purchase this app first")
         || lowered.contains("license not found")
@@ -11498,10 +11508,10 @@ fn is_not_purchased_store_error(clean: &str) -> bool {
 }
 
 fn incomplete_store_probe(lowered: &str) -> bool {
-    lowered.contains("empty songlist") && (lowered.contains("bag request failed")
+    (lowered.contains("empty songlist") || lowered.contains("songlist empty")) && (lowered.contains("bag request failed")
         || lowered.contains("kbsync generation failed")
         || lowered.contains("redownload: skipped")
-        || lowered.contains(": http 5") || lowered.contains(": http 429"))
+        || lowered.contains("http 5") || lowered.contains("http 4"))
 }
 
 fn friendly_apple_store_error(clean: &str) -> Option<String> {
@@ -11514,7 +11524,14 @@ fn friendly_apple_store_error(clean: &str) -> Option<String> {
     if is_password_token_expired_error(clean) {
         return Some(password_token_expired_message());
     }
-    if incomplete_store_probe(&clean.to_ascii_lowercase()) {
+    let lower = clean.to_ascii_lowercase();
+    if incomplete_store_probe(&lower) {
+        if lower.contains("http 429") {
+            return Some("App Store временно ограничил число запросов. Подождите несколько минут и повторите загрузку.".into());
+        }
+        if lower.contains("http 401") || lower.contains("http 403") {
+            return Some("Не удалось проверить покупку в App Store: Apple отклонила запрос. Проверьте, что в Signum выбран нужный Apple ID. Если ошибка повторится, войдите в аккаунт заново.".into());
+        }
         return Some("Не удалось проверить покупку в App Store. Проверьте подключение и повторите попытку через минуту.".into());
     }
     if is_hard_storefront_error(clean) {
@@ -15513,7 +15530,9 @@ async fn probe_device_info(
     network: bool,
 ) -> Result<DeviceInfo, String> {
     let values = read_ideviceinfo(program, udid, network).await?;
-    device_info_from_values(&values, if network { "wifi" } else { "usb" })
+    let device = device_info_from_values(&values, if network { "wifi" } else { "usb" })?;
+    device_recovery::verify_identity(udid, &device)?;
+    Ok(device)
 }
 
 async fn probe_device_on_links(
@@ -15548,14 +15567,8 @@ async fn get_device_info_inner(app: &AppHandle) -> Result<DeviceInfo, String> {
     let udid = selected_device_udid(app);
     let prefer_wifi = selected_device_connection(app) == "wifi";
 
-    // Only fall back to another phone when the saved device really is absent.
-    // A pairing or lock error belongs to the selected phone, not a missing one.
-    let device = match probe_device_on_links(&tools.ideviceinfo, udid.as_deref(), prefer_wifi).await {
-        Err(error) if udid.is_some() && is_device_missing_error(&error) => {
-            probe_device_on_links(&tools.ideviceinfo, None, prefer_wifi).await?
-        }
-        result => result?,
-    };
+    // A background lookup must never replace a disconnected selection with another phone.
+    let device = probe_device_on_links(&tools.ideviceinfo, udid.as_deref(), prefer_wifi).await?;
     remember_connected_device(app, &device);
     Ok(device)
 }
@@ -15644,13 +15657,15 @@ async fn list_connected_devices_inner(app: &AppHandle) -> Result<Vec<DeviceInfo>
     let tools = resolve_tool_paths(app)?;
     require_idevice_tools(&tools)?;
     // Inspect every paired device: transfer needs both iPhones, including the second USB device.
-    let mut devices = discover_devices_once(&tools).await;
-    if devices.0.is_empty() && usbmuxd_reachable() {
+    let mut links = app.state::<AppState>().queue.devices().await;
+    let mut devices = discover_devices_once(&tools, links.as_deref().ok()).await;
+    if devices.0.is_empty() && links.is_ok() {
         // Кабель только что вставили: usbmuxd ещё поднимает устройство, и
         // первый проход его не видит. Один повтор через пару секунд.
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let retry = discover_devices_once(&tools).await;
-        if !retry.0.is_empty() || devices.1.is_none() {
+        links = app.state::<AppState>().queue.devices().await;
+        let retry = discover_devices_once(&tools, links.as_deref().ok()).await;
+        if !retry.0.is_empty() || devices.1.as_deref().is_none_or(is_device_missing_error) {
             devices = retry;
         }
     }
@@ -15662,10 +15677,10 @@ async fn list_connected_devices_inner(app: &AppHandle) -> Result<Vec<DeviceInfo>
     }
     if devices.is_empty() {
         ipatool_debug_log("device-discovery result=0");
-        if !usbmuxd_reachable() {
+        let explained = usb_error.filter(|error| !is_device_missing_error(error));
+        if explained.is_none() && cable_udids.is_empty() && links.is_err() {
             return Err(usbmuxd_missing_message());
         }
-        let explained = usb_error.filter(|error| !is_device_missing_error(error));
         if explained.is_none() && !cable_udids.is_empty() {
             // usbmuxd видит iPhone на кабеле, а lockdownd с ним не говорит:
             // это не «не найден», а «не доверяет / заблокирован / занят».
@@ -15684,14 +15699,23 @@ async fn list_connected_devices_inner(app: &AppHandle) -> Result<Vec<DeviceInfo>
             .then(left.udid.cmp(&right.udid))
     });
     devices.dedup_by(|left, right| left.udid == right.udid);
+    for device in &devices {
+        device_recovery::log_device(device);
+    }
     ipatool_debug_log(&format!("device-discovery result={}", devices.len()));
     Ok(devices)
 }
 
 /// Один проход поиска: (найденные, ошибка USB-опроса по умолчанию, UDID на кабеле).
-async fn discover_devices_once(tools: &ToolPaths) -> (Vec<DeviceInfo>, Option<String>, Vec<String>) {
-    let paired = list_paired_udids(tools).await;
-    let network = list_network_udids(tools).await;
+async fn discover_devices_once(tools: &ToolPaths, links: Option<&[wifi_sync::DeviceLinks]>) -> (Vec<DeviceInfo>, Option<String>, Vec<String>) {
+    // Prefer the live usbmuxd snapshot. Older drivers may only work with the bundled CLI.
+    let (paired, network) = match links.filter(|list| !list.is_empty()) {
+        Some(list) => (
+            list.iter().filter(|d| d.usb).map(|d| d.udid.clone()).collect(),
+            list.iter().filter(|d| d.wifi).map(|d| d.udid.clone()).collect(),
+        ),
+        None => tokio::join!(list_paired_udids(tools), list_network_udids(tools)),
+    };
     ipatool_debug_log(&format!(
         "device-discovery tools info={} pair={} usb={} network={}",
         tools.ideviceinfo,
@@ -15711,7 +15735,8 @@ async fn discover_devices_once(tools: &ToolPaths) -> (Vec<DeviceInfo>, Option<St
             usb_error = Some(error);
         }
     }
-    for chunk in paired.chunks(8) {
+    let remaining: Vec<_> = paired.iter().filter(|id| !map.contains_key(*id)).cloned().collect();
+    for chunk in remaining.chunks(8) {
         let probes = chunk.iter().map(|udid| probe_device_info(&tools.ideviceinfo, Some(udid), false));
         for result in futures_util::future::join_all(probes).await {
             match result {
@@ -17993,6 +18018,12 @@ async fn install_verified_on_device(
         update_job(app, job_id, "device", progress_from, &format!("{link} · Проверяем установленные приложения…"), JobStatus::Running, None).await;
         let before = installed_snapshot_before_install(app, udid, network).await;
         ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
+        // The cable can disappear while reading storage or installed apps. Nothing
+        // has been sent yet, so re-enter the pinned wait without consuming a retry.
+        if !device_recovery::ready_to_dispatch(udid, network).await {
+            install_ready::park(app, job_id, progress_from, "Связь прервалась. Ждём тот же iPhone для продолжения.").await;
+            continue;
+        }
         install_ready::require_manual_retry(app, job_id).await?;
         if !verified.unchanged(path) { return Err("IPA изменился перед установкой.".into()); }
         update_job(app, job_id, "install", progress_from, &InstallerProgress::new(network).message(), JobStatus::Running, None).await;
@@ -19303,7 +19334,7 @@ async fn download_catalog_ipa_inner(
             &JsonValue::Null,
         )
         .await
-        .unwrap_or(false);
+        .ok_or("Не удалось проверить покупку в App Store. Проверьте подключение и вход в Apple ID, затем повторите загрузку.")?;
         if !on_account {
             return Err(format!(
                 "«{}» уже нет в App Store и нет в покупках этого Apple ID.\n\n\
@@ -19446,8 +19477,10 @@ async fn download_catalog_ipa_inner(
             external_version_id.to_string(),
         ]);
     }
-    // Always pass --purchase like IPA_Downloader for latest/catalog installs.
-    args.push("--purchase".into());
+    // A restore must not turn a failed ownership check into a new purchase.
+    if input.in_store && !input.already_owned {
+        args.push("--purchase".into());
+    }
     // %TEMP% могли почистить, пока шла покупка: без папки curl падает с
     // «Failed writing received data to disk/application».
     let _ = fs::create_dir_all(&staging_dir);
@@ -19540,15 +19573,12 @@ async fn download_catalog_ipa_inner(
             }
         }
     }
-    // Из истории покупок, а Apple ответил пустым songList: лицензии на этом
-    // Apple ID нет (история с другого ID, лицензию отозвали, приложение ставили
-    // через «Семейный доступ»). Раньше человек жал «Установить» снова и снова и
-    // получал тот же отказ. Один раз пробуем заново получить приложение на
-    // аккаунт (как кнопка «Загрузить» в App Store) и повторяем скачивание.
+    // Re-acquire at most once for a live listing with a confirmed missing license.
     let mut repurchase_attempted = false;
     if let Err(error) = &download_result {
         if is_not_purchased_store_error(error)
             && input.already_owned
+            && input.in_store && !input.direct_identifier
             && normalized_app_store_id(input.app_store_id.as_deref()).is_some()
         {
             repurchase_attempted = true;
@@ -19613,7 +19643,7 @@ async fn download_catalog_ipa_inner(
             return with_process_log(peer_transfer_error_message(), &error);
         }
         if is_app_not_found_store_error(&error) || is_not_purchased_store_error(&error) {
-            let base = if input.already_owned {
+            let base = if input.already_owned && is_not_purchased_store_error(&error) && !is_app_not_found_store_error(&error) {
                 format!(
                     "Apple не отдаёт «{}»: в покупках этого Apple ID нет лицензии на эту версию.\n\n\
                      {}\
@@ -19626,7 +19656,7 @@ async fn download_catalog_ipa_inner(
                      где оно продаётся.",
                     input.title,
                     if repurchase_attempted {
-                        "Signum уже попробовал заново добавить его в покупки — Apple отказал.\n\n"
+                        "Повторная попытка получить лицензию не помогла.\n\n"
                     } else {
                         ""
                     }
@@ -22775,7 +22805,7 @@ async fn collect_app_updates(app: &AppHandle) -> Result<Vec<AppUpdateFoundEvent>
         cache_remember_app_ids(app, current_ids.clone());
     }
 
-    let installed = match list_installed_apps_inner(app).await {
+    let installed = match device_insights::background_apps(app).await {
         Ok(apps) => apps,
         Err(_) => return Ok(updates), // no device — purchase path handled by the caller
     };
@@ -26703,6 +26733,23 @@ mod tests {
     }
 
     #[test]
+    fn failed_store_requests_do_not_trigger_purchases_or_negative_cache() {
+        for status in [401, 403, 429, 503] {
+            let raw = format!("Download error: invalid response: empty songList [tried: volumeStore: HTTP {status}, songList empty; redownload: HTTP {status}, songList empty]");
+            assert!(!is_not_purchased_store_error(&raw));
+            assert_eq!(parse_ipatool_list_versions(&raw), None);
+            assert!(apple_errors::action_hint(&raw).is_none());
+            let friendly = friendly_apple_store_error(&raw).unwrap();
+            assert!(!friendly.contains("нет в покупках"));
+            if status < 500 { assert!(!version_metadata_retry_worthwhile(&raw)); }
+            if status == 403 { assert!(friendly.contains("отклонила запрос")); }
+        }
+        assert!(!version_metadata_retry_worthwhile("Error: you must purchase this app first."));
+        assert!(!version_metadata_retry_worthwhile("Error: app not found"));
+        assert!(!is_not_purchased_store_error("Not logged in. Error: you must purchase this app first."));
+    }
+
+    #[test]
     fn unanswerable_list_versions_is_not_treated_as_not_owned() {
         // Broken session / pending code / unreadable keychain: ipatool never
         // reached the Store, so ownership is unknown (None), not "not owned".
@@ -28232,6 +28279,7 @@ fn main() {
             bank_alt_clear_cache,
             bank_alt_stop_page,
             list_connected_devices,
+            device_recovery::device_links,
             device_battery,
             device_insights::device_storage,
             device_insights::catalog_device,

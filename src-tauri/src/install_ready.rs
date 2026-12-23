@@ -167,21 +167,6 @@ impl InstallQueue {
         true
     }
 
-    async fn devices(&self) -> Vec<DeviceLinks> {
-        let mut cache = self.links.lock().await;
-        if let Some((at, links)) = cache.as_ref() {
-            if at.elapsed() < Duration::from_secs(1) {
-                return links.clone();
-            }
-        }
-        let links = tokio::time::timeout(Duration::from_secs(2), wifi_sync::device_links())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-        *cache = Some((Instant::now(), links.clone()));
-        links
-    }
 }
 
 fn candidate<'a>(
@@ -234,7 +219,10 @@ pub(super) async fn device(
     require_idevice_tools(&tools)?;
     loop {
         ensure_not_cancelled(&state, id)?;
-        let links = state.queue.devices().await;
+        let Ok(links) = state.queue.devices().await else {
+            park(app, id, percent, "Служба связи с iPhone не отвечает. Повторяем поиск автоматически.").await;
+            continue;
+        };
         let pinned = target(app, id).await?.udid;
         if pinned
             .as_deref()
@@ -359,6 +347,7 @@ impl Verified {
     }
 
     pub async fn preflight(&self, tools: &ToolPaths, device: &DeviceInfo) -> Result<(), String> {
+        device_recovery::log_device(device);
         check_ios(device.product_version.as_deref(), self.ipa.min_ios.as_deref())?;
         let args = installer_args(&device.udid, device.connection == "wifi", vec![
             "-q".into(), "com.apple.disk_usage".into(),

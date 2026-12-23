@@ -1,9 +1,45 @@
 use super::*;
+use wifi_sync::DeviceLinks;
 
 const FRESH: Duration = Duration::from_secs(60);
 static DEVICE: StdMutex<Option<(Instant, DeviceInfo)>> = StdMutex::new(None);
 static APPS: StdMutex<Option<(Instant, String, Vec<InstalledApp>)>> = StdMutex::new(None);
 static READING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static UNAVAILABLE: StdMutex<Option<(Instant, DeviceLinks)>> = StdMutex::new(None);
+
+fn live_target<'a>(links: &'a [DeviceLinks], selected: Option<&str>) -> Option<&'a DeviceLinks> {
+    let mut matching = links.iter().filter(|link| link.reachable()
+        && is_usable_device_udid(&link.udid)
+        && selected.is_none_or(|id| id.eq_ignore_ascii_case(&link.udid)));
+    let link = matching.next()?;
+    matching.next().is_none().then_some(link)
+}
+
+pub(super) fn invalidate_disconnected(links: &[DeviceLinks]) {
+    if let Ok(mut cache) = DEVICE.lock() {
+        if cache.as_ref().is_some_and(|(_, d)| live_target(links, Some(&d.udid)).is_none()) {
+            *cache = None;
+        }
+    }
+    if let Ok(mut cache) = APPS.lock() {
+        if cache.as_ref().is_some_and(|(_, id, _)| live_target(links, Some(id)).is_none()) {
+            *cache = None;
+        }
+    }
+    if let Ok(mut failed) = UNAVAILABLE.lock() {
+        if failed.as_ref().is_some_and(|(_, link)| !links.contains(link)) { *failed = None; }
+    }
+}
+
+// Background reads share the catalog cache; manual checks and pre-install
+// snapshots always go directly to the chosen phone.
+pub(super) async fn background_apps(app: &AppHandle) -> Result<Vec<InstalledApp>, String> {
+    if demo_active() { return Ok(Vec::new()); }
+    let links = app.state::<AppState>().queue.devices().await?;
+    let selected = selected_device_udid(app);
+    let link = live_target(&links, selected.as_deref()).ok_or_else(device_not_found_message)?;
+    probe_apps(app.clone(), link.udid.clone()).await.ok_or_else(device_not_found_message)
+}
 
 pub(super) fn catalog_ios(app: &AppHandle) -> Option<String> {
     let id = selected_device_udid(app);
@@ -16,6 +52,9 @@ pub(super) fn catalog_ios(app: &AppHandle) -> Option<String> {
 }
 
 pub(super) fn remember_apps(id: &str, apps: &[InstalledApp]) {
+    if let Ok(mut failed) = UNAVAILABLE.lock() {
+        if failed.as_ref().is_some_and(|(_, link)| link.udid.eq_ignore_ascii_case(id)) { *failed = None; }
+    }
     if let Ok(mut cache) = APPS.lock() {
         *cache = Some((Instant::now(), id.into(), apps.to_vec()));
     }
@@ -69,22 +108,18 @@ async fn probe_catalog_device(app: AppHandle) -> Option<DeviceInfo> {
     let selected = selected_device_udid(&app);
     let device = if demo_active() {
         Some(demo_device())
-    } else if let Some(id) = selected {
+    } else {
+        let links = app.state::<AppState>().queue.devices().await.ok()?;
+        let link = live_target(&links, selected.as_deref())?;
         let tools = resolve_tool_paths(&app).ok()?;
         let probe = probe_device_on_links(
             &tools.ideviceinfo,
-            Some(&id),
-            selected_device_connection(&app) == "wifi",
+            Some(&link.udid),
+            !link.usb || (link.wifi && selected_device_connection(&app) == "wifi"),
         );
         idle(&app, probe).await.and_then(Result::ok)
-    } else {
-        let mut list = idle(&app, list_connected_devices_inner(&app)).await?.ok()?;
-        if list.len() == 1 {
-            list.pop()
-        } else {
-            None
-        }
     };
+    if let Some(info) = device.as_ref() { device_recovery::log_device(info); }
     if let Ok(mut cache) = DEVICE.lock() {
         *cache = device.clone().map(|d| (Instant::now(), d));
     }
@@ -108,7 +143,12 @@ async fn probe_apps(app: AppHandle, udid: String) -> Option<Vec<InstalledApp>> {
         return None;
     }
     let _guard = READING.lock().await;
-    if selected_device_udid(&app).is_some_and(|id| id != udid) {
+    if selected_device_udid(&app).is_some_and(|id| !id.eq_ignore_ascii_case(&udid)) {
+        return None;
+    }
+    let links = app.state::<AppState>().queue.devices().await.ok()?;
+    let link = live_target(&links, Some(&udid))?;
+    if UNAVAILABLE.lock().ok()?.as_ref().is_some_and(|(at, failed)| failed == link && at.elapsed() < Duration::from_secs(30)) {
         return None;
     }
     if let Some((_, _, apps)) = APPS
@@ -121,9 +161,28 @@ async fn probe_apps(app: AppHandle, udid: String) -> Option<Vec<InstalledApp>> {
     }
     let probe = tokio::time::timeout(
         Duration::from_secs(8),
-        list_apps_for_device(&app, Some(&udid)),
+        list_apps_on_link(&app, Some(&udid), !link.usb || (link.wifi && selected_device_connection(&app) == "wifi")),
     );
-    idle(&app, probe).await?.ok()?.ok()
+    match idle(&app, probe).await? {
+        Ok(Ok(apps)) => Some(apps),
+        _ => {
+            *UNAVAILABLE.lock().ok()? = Some((Instant::now(), link.clone()));
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn background_reads_require_a_live_unambiguous_target() {
+    let a = "00008030-00000000000000AA";
+    let b = "00008030-00000000000000BB";
+    let links = wifi_sync::fold_links([(a, false), (b, true)]);
+    assert!(live_target(&[], Some(a)).is_none());
+    assert!(live_target(&links, None).is_none());
+    assert!(live_target(&links[1..], Some(a)).is_none());
+    assert!(live_target(&links, Some(&b.to_ascii_lowercase())).unwrap().wifi);
+    assert!(live_target(&links[..1], None).unwrap().usb);
 }
 
 #[derive(Debug, PartialEq, Serialize)]

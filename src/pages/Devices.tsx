@@ -9,6 +9,7 @@ import AppTransfer from "../components/AppTransfer";
 import DeviceWifiPanel, { connectionLabel } from "../components/DeviceWifiPanel";
 import PageHeader from "../components/PageHeader";
 import { command, errorMessage } from "../lib/tauri";
+import { useDeviceLinks } from "../lib/useDeviceLinks";
 import type { BulkInstallResult, DeviceInfo, InstalledApp } from "../types";
 
 export default function Devices() {
@@ -73,8 +74,8 @@ export default function Devices() {
       const savedUdid = settings.selected_device_udid?.trim();
       // Несколько iPhone без явного выбора: нельзя привязать ожидающие установки
       // к первому ответившему устройству только из-за открытия страницы.
-      const selected = list.find(item => item.udid === savedUdid) ?? (list.length === 1 ? list[0] : null);
-      if (selected && selected.udid !== savedUdid) {
+      const selected = list.find(item => item.udid.toLowerCase() === savedUdid?.toLowerCase()) ?? (!savedUdid && list.length === 1 ? list[0] : null);
+      if (selected && !savedUdid) {
         await command("select_device", { input: { udid: selected.udid } });
       }
       if (request !== devicesRequest.current) return;
@@ -166,6 +167,8 @@ export default function Devices() {
     return () => { ++devicesRequest.current; ++appsRequest.current; };
   }, [refreshDevices]);
 
+  useDeviceLinks(devices, !locked && !appsLoading, () => void refreshDevices(false));
+
   async function trust() {
     setChanging(true);
     setMessage(
@@ -201,7 +204,7 @@ export default function Devices() {
           <div className="rounded-2xl bg-white/5 p-4 text-slate-500"><Cable size={34} /></div>
           <h2 className="mt-4 font-bold">iPhone не найден</h2>
           <p className="mt-2 max-w-md text-sm text-slate-500">
-            {message || "Подключите устройство разблокированным кабелем USB."}
+            {message || "Разблокируйте iPhone и подключите его кабелем USB с передачей данных."}
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-2">
             <button className="btn-primary" disabled={locked} onClick={() => void refreshDevices()}><RefreshCw size={16} />Проверить снова</button>
@@ -211,9 +214,9 @@ export default function Devices() {
       ) : null}
       {loading || devices.length === 0 ? null : (
         <>
-          {devices.length > 1 && (
+          {(devices.length > 1 || !device) && (
             <section className="panel mt-8 p-4">
-              <h2 className="text-sm font-bold text-slate-200">Подключённые iPhone</h2>
+              <h2 className="text-sm font-bold text-slate-200">{device ? "Подключённые iPhone" : "Выберите подключённый iPhone"}</h2>
               <div className="mt-3 grid gap-2 md:grid-cols-2">
                 {devices.map(item => (
                   <button
