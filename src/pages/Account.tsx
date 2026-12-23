@@ -2,9 +2,10 @@ import {
   AlertTriangle, CheckCircle2, Clock, Download, Eye, EyeOff, Globe, History, KeyRound, Library, LoaderCircle, LogOut,
   Plus, RefreshCw, Search, Smartphone, Trash2, UserRound, X,
 } from "lucide-react";
-import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import Checkbox from "../components/Checkbox";
+import HistoryViewport from "../components/HistoryViewport";
 import { useCatalogExport } from "../components/ExistingExport";
 import { AppleAvatar, AppleName } from "../components/AppleProfile";
 import { readAppleAuth, refreshProfiles, saveProfileName } from "../lib/appleAccounts";
@@ -13,7 +14,7 @@ import LoginProgress, { type LoginKind } from "../components/LoginProgress";
 import PageHeader from "../components/PageHeader";
 import SelectMenu from "../components/SelectMenu";
 import { formatAuthError, isTwoFactorError } from "../lib/auth";
-import { useDebouncedValue, useIncrementalList, useStableCallback } from "../lib/listPerf";
+import { useDebouncedValue, useStableCallback } from "../lib/listPerf";
 import { cacheBustUrl } from "../lib/media";
 import { command, errorMessage, logUi } from "../lib/tauri";
 import {
@@ -88,16 +89,12 @@ interface PurchaseHistoryRowProps {
   onExport: (item: PurchaseHistoryApp) => void;
 }
 
-/**
- * Строка истории покупок. В memo + .cv-row (content-visibility): при 1000+ покупках
- * перерисовываются только строки с изменившимся состоянием, а невидимые не верстаются.
- */
 const PurchaseHistoryRow = memo(function PurchaseHistoryRow({
   item, icon, selected, installBusy, exportBusy, checkboxDisabled, actionsDisabled, onToggle, onInstall, onExport,
 }: PurchaseHistoryRowProps) {
   return (
     <div
-      className={`cv-row flex flex-wrap items-center gap-3 rounded-xl border p-3 sm:flex-nowrap ${
+      className={`flex flex-wrap items-center gap-3 rounded-xl border p-3 sm:flex-nowrap ${
         selected
           ? "border-brand-400/35 bg-brand-400/[0.08]"
           : "border-white/[0.06] bg-black/10"
@@ -198,6 +195,8 @@ export default function Account() {
   const [step, setStep] = useState<LoginStep>("credentials");
   const [showPassword, setShowPassword] = useState(false);
   const [showLoginForm, setShowLoginForm] = useState(false);
+  const [addRequest, setAddRequest] = useState<string | null>(null);
+  const emailInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   // Ожидание входа: этап и секундомер в форме. Номер запроса отсекает ответ,
@@ -233,7 +232,22 @@ export default function Account() {
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
   const [historyBatchBusy, setHistoryBatchBusy] = useState<"install" | "export" | null>(null);
                                                                                            
-  const historyAccountEmail = useRef<string | null>(null);
+  const historyRequest = useRef(0);
+  const historyPending = useRef(false);
+  const queueRequest = useRef(0);
+  const queuePending = useRef(false);
+  const invalidateHistory = useCallback(() => {
+    ++historyRequest.current;
+    ++queueRequest.current;
+    historyPending.current = false;
+    queuePending.current = false;
+  }, []);
+  const resetHistoryLoading = useCallback(() => {
+    setHistoryLoading(false);
+    setHistoryLoadingMore(false);
+    setHistoryLoadingAll(false);
+    setHistoryLibraryLoading(false);
+  }, []);
   const [iconStamp] = useState(() => Date.now());
   const [regionOptions, setRegionOptions] = useState<StoreRegionOption[]>([]);
   const [regionCurrent, setRegionCurrent] = useState("");
@@ -270,6 +284,10 @@ export default function Account() {
   useEffect(() => {
     void load();
     function refresh(event: Event) {
+      invalidateHistory();
+      resetHistoryLoading();
+      setHistoryActionId(null);
+      setHistoryBatchBusy(null);
       ++regionRequest.current;
       setRegionBusy(false);
       if ((event as CustomEvent).detail !== "account-page") setMessage("");
@@ -284,7 +302,7 @@ export default function Account() {
       ++regionRequest.current;
       window.removeEventListener("signum:account-changed", refresh);
     };
-  }, [load]);
+  }, [load, invalidateHistory, resetHistoryLoading]);
 
   function accountChanged() {
     window.dispatchEvent(new CustomEvent("signum:account-changed", { detail: "account-page" }));
@@ -464,15 +482,30 @@ export default function Account() {
     || status.accounts.find(a => a.active)?.email
     || "";
   const hasAccountProfile = !!activeEmail;
-  useEffect(() => {
-    if (!authReady || !location.state?.focusLogin) return;
-    const form = document.getElementById("account-login-form") ?? document.querySelector('[data-tour="account-2fa"]');
-    if (!form) return;
-    form.scrollIntoView({ block: "center", behavior: document.documentElement.classList.contains("lite-simple-scrolling")
-      || matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-    form.querySelector<HTMLInputElement>("input")?.focus({ preventScroll: true });
-    navigate("/account", { replace: true, state: null });
-  }, [authReady, location.state, navigate]);
+  useLayoutEffect(() => {
+    if (!authReady || authFailed || !location.state?.focusLogin) return;
+    if (addRequest !== location.key) {
+      if (historyPending.current) {
+        ++historyRequest.current;
+        historyPending.current = false;
+        resetHistoryLoading();
+      }
+      resetLogin();
+      setEmail("");
+      setShowPassword(false);
+      setShowLoginForm(false);
+      setAddRequest(location.key);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      const input = emailInput.current;
+      if (!input) return;
+      input.closest("section")?.scrollIntoView({ block: "start", behavior: "instant" });
+      input.focus({ preventScroll: true });
+      navigate("/account", { replace: true, state: null });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [authReady, authFailed, location.key, location.state, addRequest, navigate, resetHistoryLoading]);
   const hasAddressForRegion = !!regionAddress
     && regionAddress.countryCode.toUpperCase() === regionTarget.toUpperCase();
   const canLoadHistory = status.authenticated || hasAccountProfile;
@@ -548,9 +581,11 @@ export default function Account() {
     setHistoryMessage("Введите 6-значный код с iPhone.");
     setMessage("");
     setStep("credentials");
+    const request = historyRequest.current;
     requestAnimationFrame(() => {
+      if (request !== historyRequest.current) return;
       document.getElementById("history-2fa-form")?.scrollIntoView({
-        behavior: "smooth",
+        behavior: document.documentElement.classList.contains("lite") || matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
         block: "center",
       });
     });
@@ -570,7 +605,6 @@ export default function Account() {
                                                                                   
                                                                      
     if (resultEmail && currentEmail && resultEmail !== currentEmail) return;
-    historyAccountEmail.current = resultEmail || currentEmail || null;
     const apps = result.apps || [];
     const nextId = (result.nextBatchId || "").trim() || null;
     const hasMore = !!result.hasMore && !!nextId;
@@ -621,7 +655,7 @@ export default function Account() {
   ) => {
     const loadMore = !!opts?.loadMore;
     const forceRefresh = !!opts?.forceRefresh;
-    if (historyLoading || historyLoadingMore || busy) return;
+    if (historyPending.current || queuePending.current || historyLoading || historyLoadingMore || busy) return;
                                                                                 
     if (step === "two_factor") return;
     if (!activeEmail) {
@@ -643,6 +677,9 @@ export default function Account() {
       openHistory2faForm();
       return;
     }
+    const request = ++historyRequest.current;
+    historyPending.current = true;
+    setHistoryLoadingAll(!!opts?.loadAll);
     if (loadMore) {
       setHistoryLoadingMore(true);
     } else {
@@ -662,6 +699,7 @@ export default function Account() {
           loadAll: !loadMore && opts?.loadAll ? true : null,
         },
       });
+      if (request !== historyRequest.current) return;
       if (result.needs2fa) {
                                                                                         
         openHistory2faForm({
@@ -675,6 +713,7 @@ export default function Account() {
       });
       void load(true);
     } catch (e) {
+      if (request !== historyRequest.current) return;
       const msg = errorMessage(e);
       if (!loadMore && historyItems.length === 0) {
         setHistoryLoaded(false);
@@ -706,8 +745,12 @@ export default function Account() {
         setHistorySessionSaved(false);
       }
     } finally {
-      setHistoryLoading(false);
-      setHistoryLoadingMore(false);
+      if (request === historyRequest.current) {
+        historyPending.current = false;
+        setHistoryLoadingAll(false);
+        setHistoryLoading(false);
+        setHistoryLoadingMore(false);
+      }
     }
   }, [
     historyLoading,
@@ -719,6 +762,7 @@ export default function Account() {
     history2fa,
     historyNeeds2fa,
     historyNextBatchId,
+    historyLoaded,
     historyItems.length,
     openHistory2faForm,
     applyHistoryResult,
@@ -730,7 +774,9 @@ export default function Account() {
    * покупки — поэтому список помечается плашкой и предлагается повтор с кодом.
    */
   const loadHistoryViaLibrary = useCallback(async () => {
-    if (historyLibraryLoading || historyLoading || busy || !activeEmail) return;
+    if (historyPending.current || queuePending.current || historyLibraryLoading || historyLoading || busy || !activeEmail) return;
+    const request = ++historyRequest.current;
+    historyPending.current = true;
     setHistoryLibraryLoading(true);
     setHistoryError("");
     setHistoryMessage("");
@@ -738,12 +784,15 @@ export default function Account() {
       const result = await command<PurchaseHistoryResult>("fetch_purchase_history", {
         input: { email: activeEmail, viaLibrary: true },
       });
-      applyHistoryResult({ ...result, source: result.source ?? "library" });
+      if (request === historyRequest.current) applyHistoryResult({ ...result, source: result.source ?? "library" });
     } catch (e) {
       // Форму кода не закрываем: вход с кодом остаётся основным путём.
-      setHistoryError(errorMessage(e));
+      if (request === historyRequest.current) setHistoryError(errorMessage(e));
     } finally {
-      setHistoryLibraryLoading(false);
+      if (request === historyRequest.current) {
+        historyPending.current = false;
+        setHistoryLibraryLoading(false);
+      }
     }
   }, [historyLibraryLoading, historyLoading, busy, activeEmail, applyHistoryResult]);
 
@@ -754,34 +803,15 @@ export default function Account() {
 
   const loadAllPurchaseHistory = useCallback(async () => {
     if (historyLoadingAll || historyLoading || historyLoadingMore || busy || !historyHasMore) return;
-    setHistoryLoadingAll(true);
-    setHistoryError("");
-    setHistoryMessage("Загружаем историю до конца…");
-    try {
-      await loadPurchaseHistory(undefined, { loadAll: true });
-    } finally {
-      setHistoryLoadingAll(false);
-    }
+    await loadPurchaseHistory(undefined, { loadAll: true });
   }, [historyLoadingAll, historyLoading, historyLoadingMore, busy, historyHasMore, loadPurchaseHistory]);
 
   useEffect(() => {
                                                                                
                                                                                     
     if (!hasAccountProfile) {
-      setHistoryItems([]);
-      setHistoryFetchedAt(null);
-      setHistoryFromCache(false);
-      setHistorySource(null);
-      setHistoryLoaded(false);
-      setHistoryMessage("");
-      setHistoryError("");
       setHistoryPasswordSaved(false);
       setHistorySessionSaved(false);
-      setHistoryHasMore(false);
-      setHistoryNextBatchId(null);
-      setHistorySearch("");
-      setHistory2fa("");
-      setHistoryNeeds2fa(false);
       return;
     }
     setHistoryPasswordSaved(!!status.historyPasswordSaved);
@@ -791,23 +821,14 @@ export default function Account() {
                                                                              
                                                                              
                                                               
-  useEffect(() => {
-    if (!activeEmail) {
-      historyAccountEmail.current = null;
-      return;
-    }
-    const currentEmail = activeEmail.trim().toLocaleLowerCase();
-    if (!historyAccountEmail.current) {
-      if (historyLoaded) historyAccountEmail.current = currentEmail;
-      return;
-    }
-    if (historyAccountEmail.current === currentEmail) return;
-
-    historyAccountEmail.current = currentEmail;
+  useLayoutEffect(() => {
+    resetHistoryLoading();
+    setHistoryActionId(null);
+    setHistoryBatchBusy(null);
     setHistoryItems([]);
     setHistoryFetchedAt(null);
     setHistoryFromCache(false);
-      setHistorySource(null);
+    setHistorySource(null);
     setHistoryLoaded(false);
     setHistoryMessage("");
     setHistoryError("");
@@ -817,7 +838,8 @@ export default function Account() {
     setHistory2fa("");
     setHistoryNeeds2fa(false);
     setSelectedHistoryIds([]);
-  }, [activeEmail, historyLoaded]);
+    return invalidateHistory;
+  }, [activeEmail, invalidateHistory, resetHistoryLoading]);
 
   // Сохранённая история показывается сразу при открытии страницы и при смене
   // Apple ID — без запроса к Apple (и без замка ipatool, так что и во время
@@ -825,11 +847,12 @@ export default function Account() {
   const historyLoadedRef = useRef(historyLoaded);
   historyLoadedRef.current = historyLoaded;
   useEffect(() => {
-    if (!activeEmail || !hasAccountProfile) return;
+    if (!activeEmail || !authReady || historyPending.current) return;
+    const request = historyRequest.current;
     let cancelled = false;
     void command<PurchaseHistoryResult | null>("get_cached_purchase_history", { email: activeEmail })
       .then(result => {
-        if (cancelled || !result || !(result.apps || []).length) return;
+        if (cancelled || request !== historyRequest.current || !result || !(result.apps || []).length) return;
         // Пока ждали диск, список уже загрузили по кнопке — его не перетираем.
         if (historyLoadedRef.current) return;
         applyHistoryResult({ ...result, fromCache: true }, { silent: true });
@@ -841,7 +864,7 @@ export default function Account() {
       cancelled = true;
     };
     // applyHistoryResult меняется вместе с activeEmail; повторно читать диск при каждом его изменении не нужно.
-  }, [activeEmail, hasAccountProfile]);
+  }, [activeEmail, authReady]);
 
   // While the walkthrough runs, this page shows demo rows: it can explain the
   // history, the country picker and the login form without a real Apple ID.
@@ -894,7 +917,6 @@ export default function Account() {
     () => (historyQuery.trim() ? shownHistory.filter(item => appMatchesQuery(item, historyQuery)) : shownHistory),
     [shownHistory, historyQuery],
   );
-  const historyList = useIncrementalList(purchaseRows, { pageSize: 60, resetKey: historyQuery });
   const selectedHistorySet = useMemo(() => new Set(selectedHistoryIds), [selectedHistoryIds]);
   const visibleHistoryIds = useMemo(
     () => purchaseRows.map(item => item.adamId).filter(Boolean),
@@ -926,7 +948,8 @@ export default function Account() {
   function toggleSelectAllVisible() {
     setSelectedHistoryIds(current => {
       if (allVisibleSelected) {
-        return current.filter(id => !visibleHistoryIds.includes(id));
+        const visible = new Set(visibleHistoryIds);
+        return current.filter(id => !visible.has(id));
       }
       const next = new Set(current);
       visibleHistoryIds.forEach(id => next.add(id));
@@ -937,36 +960,31 @@ export default function Account() {
   async function enqueueHistoryItem(item: PurchaseHistoryApp, install: boolean) {
     const input = historyQueueInput(item);
     if (!install) return ipaExport.enqueue(input, item.artwork);
-    await command<string>("enqueue_catalog_install", { input });
-    return true;
+    return !!(await command<string>("enqueue_catalog_install", { input }));
   }
 
-  async function queueInstallFromHistory(item: PurchaseHistoryApp) {
-    const key = `${item.adamId}:install`;
-    setHistoryActionId(key);
+  async function queueFromHistory(item: PurchaseHistoryApp, install: boolean) {
+    if (queuePending.current || historyPending.current || busy) return;
+    const request = ++queueRequest.current;
+    queuePending.current = true;
+    setHistoryActionId(`${item.adamId}:${install ? "install" : "export"}`);
     setHistoryError("");
+    setHistoryMessage("");
     try {
-      await enqueueHistoryItem(item, true);
-      setHistoryMessage(`«${item.name}» в очереди установки. Список можно не обновлять.`);
+      const added = await enqueueHistoryItem(item, install);
+      if (request !== queueRequest.current) return;
+      if (added) {
+        setHistoryMessage(`«${item.name}» в очереди ${install ? "установки" : "загрузки"}. Список можно не обновлять.`);
+      } else {
+        setHistoryMessage(install ? `«${item.name}» уже в очереди установки.` : `«${item.name}»: повторная загрузка не добавлена.`);
+      }
     } catch (e) {
-      setHistoryError(errorMessage(e));
+      if (request === queueRequest.current) setHistoryError(errorMessage(e));
     } finally {
-      setHistoryActionId(null);
-    }
-  }
-
-  async function queueExportFromHistory(item: PurchaseHistoryApp) {
-    const key = `${item.adamId}:export`;
-    setHistoryActionId(key);
-    setHistoryError("");
-    try {
-      setHistoryMessage("");
-      if (!await enqueueHistoryItem(item, false)) return;
-      setHistoryMessage(`«${item.name}» в очереди загрузки. Список можно не обновлять.`);
-    } catch (e) {
-      setHistoryError(errorMessage(e));
-    } finally {
-      setHistoryActionId(null);
+      if (request === queueRequest.current) {
+        queuePending.current = false;
+        setHistoryActionId(null);
+      }
     }
   }
 
@@ -974,42 +992,43 @@ export default function Account() {
   // пересоздавала бы обработчики и перерисовывала все строки.
   const toggleHistorySelectedStable = useStableCallback(toggleHistorySelected);
   const queueInstallFromHistoryStable = useStableCallback((item: PurchaseHistoryApp) => {
-    void queueInstallFromHistory(item);
+    void queueFromHistory(item, true);
   });
   const queueExportFromHistoryStable = useStableCallback((item: PurchaseHistoryApp) => {
-    void queueExportFromHistory(item);
+    void queueFromHistory(item, false);
   });
 
   async function queueSelectedFromHistory(install: boolean) {
+    if (queuePending.current || historyPending.current || busy) return;
     const items = historyItems.filter(item => selectedHistorySet.has(item.adamId));
     if (!items.length) return;
+    const request = ++queueRequest.current;
+    queuePending.current = true;
     setHistoryBatchBusy(install ? "install" : "export");
     setHistoryError("");
     setHistoryMessage("");
-    let ok = 0;
+    const added = new Set<string>();
     const failed: string[] = [];
     for (const item of items) {
       try {
-        if (await enqueueHistoryItem(item, install)) ok += 1;
-      } catch (e) {
+        if (await enqueueHistoryItem(item, install)) added.add(item.adamId);
+      } catch {
         failed.push(item.name);
-        setHistoryError(errorMessage(e));
       }
+      if (request !== queueRequest.current) return;
     }
+    queuePending.current = false;
     setHistoryBatchBusy(null);
-    if (ok) {
-      setSelectedHistoryIds([]);
-      setHistoryMessage(
-        install
-          ? `${ok} в очереди установки. Список можно не обновлять.`
-          : `${ok} в очереди загрузки. Список можно не обновлять.`,
-      );
-    }
+    const skipped = items.length - added.size - failed.length;
+    const summary = `Добавлено в очередь ${install ? "установки" : "загрузки"}: ${added.size}.`
+      + (skipped ? ` ${install ? "Уже в очереди" : "Пропущено"}: ${skipped}.` : "");
+    setSelectedHistoryIds(ids => ids.filter(id => !added.has(id)));
+    setHistoryMessage(summary);
     if (failed.length) {
       setHistoryError(
-        failed.length === 1
+        summary + " " + (failed.length === 1
           ? `Не удалось добавить «${failed[0]}».`
-          : `Не удалось добавить ${failed.length} приложений.`,
+          : `Не удалось добавить ${failed.length} приложений.`),
       );
     }
   }
@@ -1056,6 +1075,7 @@ export default function Account() {
     setCode("");
     setStep("credentials");
     setEmail("");
+    setAddRequest(null);
     setHistoryNeeds2fa(false);
     setHistory2fa("");
     setShowLoginForm(false);
@@ -1215,8 +1235,9 @@ export default function Account() {
 
                                                                                            
   async function requestHistoryCodeResend() {
-    if (busy || historyLoading) return;
-    setBusy(true);
+    if (busy || historyLoading || historyPending.current || queuePending.current || !activeEmail) return;
+    const request = ++historyRequest.current;
+    historyPending.current = true;
     setHistoryLoading(true);
     setMessage("Отправляем код повторно…");
     setHistoryMessage("Отправляем код повторно…");
@@ -1224,17 +1245,15 @@ export default function Account() {
     try {
       const result = await command<PurchaseHistoryResult>("fetch_purchase_history", {
         input: {
-          email: email || activeEmail,
-          password: password.trim() || null,
+          email: activeEmail,
+          password: email.trim() === activeEmail ? password.trim() || null : null,
           twoFactorCode: null,
           resendCode: true,
         },
       });
+      if (request !== historyRequest.current) return;
       if (!result.needs2fa && (result.apps?.length || 0) > 0) {
-        setHistoryNeeds2fa(false);
-        setHistoryItems(result.apps || []);
-        setHistorySource(result.source ?? "reportproblem");
-        setHistoryLoaded(true);
+        applyHistoryResult(result);
         setStep("credentials");
         setMessage(result.message || "История покупок готова.");
         setHistoryMessage(result.message || "История покупок готова.");
@@ -1243,11 +1262,14 @@ export default function Account() {
       }
       openHistory2faForm();
     } catch (e) {
+      if (request !== historyRequest.current) return;
       openHistory2faForm();
       setHistoryError(errorMessage(e));
     } finally {
-      setBusy(false);
-      setHistoryLoading(false);
+      if (request === historyRequest.current) {
+        historyPending.current = false;
+        setHistoryLoading(false);
+      }
     }
   }
 
@@ -1268,6 +1290,7 @@ export default function Account() {
   }
 
   function startRelogin(targetEmail: string) {
+    setAddRequest(null);
     resetLogin();
     setEmail(targetEmail);
     setShowLoginForm(true);
@@ -1330,6 +1353,8 @@ export default function Account() {
   const catalogErrorText = (activeAccount?.session_error || status.catalogError || "").trim();
   const catalogUnavailable = !!activeAccount && !sessionOk && (historyPasswordSaved || !!catalogErrorText);
   const canReuseSavedPassword = !!activeEmail && email.trim() === activeEmail && historyPasswordSaved;
+  const historyFetching = historyLoading || historyLoadingMore || historyLibraryLoading;
+  const historyBlocked = busy || historyFetching || !!historyActionId || !!historyBatchBusy;
 
   const loginStatus = loginWait ? (
     <LoginProgress kind={loginWait.kind} startedAt={loginWait.startedAt} onCancel={() => cancelLogin()} />
@@ -1352,6 +1377,7 @@ export default function Account() {
             <span className="mb-2 block text-xs font-medium text-slate-400">Email</span>
             <input
               className="field"
+              ref={emailInput}
               type="email"
               autoComplete="username"
               value={tourDemo ? tourEmail : email}
@@ -1453,6 +1479,23 @@ export default function Account() {
     );
   }
 
+  const addAccount = (
+    <section className="panel mt-5 border-dashed border-white/[0.08] p-6">
+      <div className="flex items-center gap-3">
+        <div className="rounded-xl bg-white/[0.04] p-3 text-slate-400">
+          <Plus size={20} />
+        </div>
+        <div>
+          <h2 className="text-sm font-bold text-slate-200">Добавить Apple ID</h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Ещё один аккаунт для установок и своей истории покупок
+          </p>
+        </div>
+      </div>
+      {loginForm}
+    </section>
+  );
+
   return (
     <div className="mx-auto max-w-3xl p-7 lg:p-9">
       {ipaExport.dialog}
@@ -1465,6 +1508,7 @@ export default function Account() {
         }
       />
 
+      {addRequest && addAccount}
       {message && (
         <p className={`mt-5 whitespace-pre-wrap rounded-xl border p-3 text-xs leading-5 ${
           message.includes("сейчас не получается восстановить")
@@ -1640,7 +1684,7 @@ export default function Account() {
         />
       )}
 
-      {(!hasAccountProfile || showLoginForm || tourDemo) && (
+      {!addRequest && (!hasAccountProfile || showLoginForm || tourDemo) && (
         <section className="panel mt-6 p-6">
           <div className="flex items-center gap-3">
             <div className="rounded-xl bg-brand-500/15 p-3 text-brand-300">
@@ -1919,21 +1963,21 @@ export default function Account() {
               <button
                 type="button"
                 className="btn-secondary px-3 py-2.5 text-xs"
-                disabled={historyLoading || historyLoadingMore || historyLoadingAll || busy || !canLoadHistory || !historyHasMore}
+                disabled={historyBlocked || !canLoadHistory || !historyHasMore}
                 onClick={() => void loadAllPurchaseHistory()}
                 title="Загрузить все страницы истории"
               >
                 {historyLoadingAll ? <LoaderCircle size={14} className="animate-spin" /> : <Download size={14} />}
-                {historyLoadingAll ? "Загрузка…" : "До конца"}
+                {historyLoadingAll ? "До конца…" : "До конца"}
               </button>
               <button
                 type="button"
                 className="btn-primary px-4 py-2.5 text-xs"
-                disabled={historyLoading || historyLoadingMore || historyLoadingAll || busy || !canLoadHistory}
+                disabled={historyBlocked || !canLoadHistory}
                 onClick={() => void loadPurchaseHistory(undefined, { forceRefresh: true })}
               >
-                {historyLoading ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                {historyLoading ? "…" : historyLoaded ? "Обновить" : "Загрузить"}
+                {historyLoading && !historyLoadingAll ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                {historyLoading && !historyLoadingAll ? "Загрузка…" : historyLoaded ? "Обновить" : "Загрузить"}
               </button>
             </div>
           )}
@@ -1972,6 +2016,17 @@ export default function Account() {
               </label>
             )}
 
+            {historyFetching && !historyNeeds2fa && (
+              <div role="status" className="mt-4 space-y-2 text-xs text-slate-300">
+                <span>{historyLoadingAll ? `Загружаем историю до конца. В списке сейчас: ${historyItems.length}.`
+                  : historyLoadingMore ? "Загружаем следующую страницу…"
+                  : historyLibraryLoading ? "Получаем покупки из библиотеки…"
+                  : historyLoaded ? "Обновляем историю покупок…" : "Загружаем историю покупок…"}</span>
+                <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-hidden>
+                  <div className="signum-progress-indeterminate h-full w-2/5 rounded-full bg-brand-400" />
+                </div>
+              </div>
+            )}
             {historyMessage && !historyError && !historyNeeds2fa && (
               <p className="mt-4 rounded-xl border border-emerald-400/15 bg-emerald-400/5 px-4 py-2.5 text-xs text-emerald-300/90">
                 {historyMessage}
@@ -2016,14 +2071,14 @@ export default function Account() {
                       void loadPurchaseHistory(codeDigits);
                     }}
                     placeholder="000000"
-                    disabled={historyLoading || busy}
+                    disabled={historyBlocked}
                   />
                 </label>
                 <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
                   <button
                     type="button"
                     className="btn-primary flex-1 text-xs"
-                    disabled={historyLoading || busy || history2fa.length < 6}
+                    disabled={historyBlocked || history2fa.length < 6}
                     onClick={() => void loadPurchaseHistory(history2fa)}
                   >
                     {historyLoading || busy ? (
@@ -2036,7 +2091,7 @@ export default function Account() {
                   <button
                     type="button"
                     className="btn-secondary text-xs"
-                    disabled={historyLoading || busy}
+                    disabled={historyBlocked}
                     onClick={() => void requestHistoryCodeResend()}
                   >
                     <RefreshCw size={14} />
@@ -2055,7 +2110,7 @@ export default function Account() {
                   <button
                     type="button"
                     className="btn-secondary text-xs"
-                    disabled={historyLoading || busy}
+                    disabled={historyBlocked}
                     onClick={() => {
                       setHistoryNeeds2fa(false);
                       setHistory2fa("");
@@ -2072,11 +2127,6 @@ export default function Account() {
           </>
         )}
 
-        {historyLoading && !historyLoaded && (
-          <div className="mt-8 grid min-h-28 place-items-center">
-            <LoaderCircle size={18} className="animate-spin text-brand-400" />
-          </div>
-        )}
 
         {!historyLoading && !historyLoadingMore && historyError && (
           <div className="mt-5 rounded-xl border border-rose-400/15 bg-rose-400/5 px-4 py-3">
@@ -2095,7 +2145,7 @@ export default function Account() {
           </div>
         )}
 
-        {historyLibraryLoading && !historyLoaded && (
+        {historyLibraryLoading && historyNeeds2fa && !historyLoaded && (
           <div className="mt-5 flex items-center gap-2 text-xs text-slate-500">
             <LoaderCircle size={14} className="animate-spin text-brand-400" />
             Спрашиваем историю через библиотеку ipatool…
@@ -2154,10 +2204,10 @@ export default function Account() {
                 <button
                   type="button"
                   className="btn-secondary shrink-0 px-3 py-1.5 text-xs"
-                  disabled={historyLoading || historyLoadingMore || historyLoadingAll || busy || !canLoadHistory}
+                  disabled={historyBlocked || !canLoadHistory}
                   onClick={() => void loadPurchaseHistory(undefined, { forceRefresh: true })}
                 >
-                  {historyLoading ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                  {historyLoading && !historyLoadingAll ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                   Обновить
                 </button>
               </div>
@@ -2171,7 +2221,7 @@ export default function Account() {
                 <Checkbox
                   checked={allVisibleSelected}
                   onChange={() => toggleSelectAllVisible()}
-                  disabled={busy || historyLoading || !!historyBatchBusy}
+                  disabled={historyBlocked}
                   aria-label="Выбрать все"
                 />
                 <span className="text-xs text-slate-400">
@@ -2182,7 +2232,7 @@ export default function Account() {
                     <button
                       type="button"
                       className="btn-primary ml-auto px-3 py-1.5 text-[11px]"
-                      disabled={busy || historyLoading || !!historyActionId || !!historyBatchBusy}
+                    disabled={historyBlocked}
                       onClick={() => void queueSelectedFromHistory(true)}
                     >
                       {historyBatchBusy === "install" ? (
@@ -2195,7 +2245,7 @@ export default function Account() {
                     <button
                       type="button"
                       className="btn-secondary px-3 py-1.5 text-[11px]"
-                      disabled={busy || historyLoading || !!historyActionId || !!historyBatchBusy}
+                    disabled={historyBlocked}
                       onClick={() => void queueSelectedFromHistory(false)}
                     >
                       {historyBatchBusy === "export" ? (
@@ -2227,8 +2277,13 @@ export default function Account() {
                 )}
               </div>
             ) : (
-              <>
-                {historyList.visible.map(item => {
+              <HistoryViewport
+                key={JSON.stringify([activeEmail, historyQuery, tourDemo])}
+                account={tourDemo || historyQuery.trim() ? "" : activeEmail}
+                rows={purchaseRows}
+                paused={!!historySearch.trim() || historyFetching}
+              >
+                {item => {
                   const rowKey = item.adamId;
                   return (
                     <PurchaseHistoryRow
@@ -2238,26 +2293,21 @@ export default function Account() {
                       selected={selectedHistorySet.has(rowKey)}
                       installBusy={historyActionId === `${rowKey}:install`}
                       exportBusy={historyActionId === `${rowKey}:export`}
-                      checkboxDisabled={busy || historyLoading || !!historyActionId || !!historyBatchBusy}
-                      actionsDisabled={
-                        busy || historyLoading || historyLoadingMore || !!historyActionId || !!historyBatchBusy
-                      }
+                      checkboxDisabled={historyBlocked}
+                      actionsDisabled={historyBlocked}
                       onToggle={toggleHistorySelectedStable}
                       onInstall={queueInstallFromHistoryStable}
                       onExport={queueExportFromHistoryStable}
                     />
                   );
-                })}
-                {historyList.remaining > 0 && (
-                  <div ref={historyList.sentinelRef} className="h-px" aria-hidden />
-                )}
-              </>
+                }}
+              </HistoryViewport>
             )}
             {historyHasMore && (
               <button
                 type="button"
                 className="btn-secondary mt-3 w-full py-3 text-xs"
-                disabled={historyLoadingMore || historyLoading || historyLoadingAll || busy}
+                disabled={historyBlocked}
                 onClick={() => void loadPurchaseHistory(undefined, { loadMore: true })}
               >
                 {historyLoadingMore ? (
@@ -2265,7 +2315,7 @@ export default function Account() {
                 ) : (
                   <Plus size={14} />
                 )}
-                {historyLoadingMore ? "…" : "Загрузить ещё"}
+                {historyLoadingMore ? "Загружаем…" : "Загрузить ещё"}
               </button>
             )}
           </div>
@@ -2273,22 +2323,7 @@ export default function Account() {
       </section>
 
       {                                               }
-      {hasAccountProfile && !showLoginForm && !tourDemo && (
-        <section className="panel mt-5 border-dashed border-white/[0.08] p-6">
-          <div className="flex items-center gap-3">
-            <div className="rounded-xl bg-white/[0.04] p-3 text-slate-400">
-              <Plus size={20} />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-200">Добавить Apple ID</h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Ещё один аккаунт для установок и своей истории покупок
-              </p>
-            </div>
-          </div>
-          {loginForm}
-        </section>
-      )}
+      {hasAccountProfile && !showLoginForm && !addRequest && !tourDemo && addAccount}
     </div>
   );
 }

@@ -15,6 +15,7 @@ mod file_open;
 mod auth_cache;
 mod child_guard;
 mod catalog_media;
+mod personal_catalog;
 mod bank_creds_page;
 mod bank_otp;
 mod diag_log;
@@ -26,6 +27,7 @@ mod existing_export;
 mod history_secrets;
 mod install_server;
 mod install_ready;
+mod job_route;
 #[cfg(windows)]
 mod launch_window;
 mod ipa_inspect;
@@ -9247,13 +9249,15 @@ async fn fetch_purchase_history(
         if let Some(cache) = history_secrets::load_history_apps_cache(&email) {
             if !cache.apps.is_empty() {
                 let result = history_result_from_cache(email.clone(), cache, detailed);
-                // Best-effort: replace app.store.* / empty with real bundle ids via iTunes.
-                return Ok(enrich_history_cache_bundle_ids(&email, result).await);
+                return Ok(result);
             }
         }
     }
 
     // Serialize with ipatool ops so we don't hammer Apple from two places.
+    static HISTORY_REQUEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _history = HISTORY_REQUEST.try_lock().map_err(|_| "История покупок уже загружается.")?;
+    if !via_library { apple_history::history_available().map_err(|e| e.user_message())?; }
     let _guard = lock_ipatool_background(&state.ipatool_lock, "обновления истории покупок").await?;
 
     // ---- Explicit resend of history 2FA (user button only) ----
@@ -9401,8 +9405,8 @@ async fn fetch_purchase_history(
                 }
                 Err(e) => {
                     // Cookie session rejected (often 400 UNAUTHORIZED).
-                    if load_more || load_all {
-                        return Err(format!("Не удалось подгрузить ещё: {}", e.user_message()));
+                if load_more || load_all || matches!(e, apple_history::HistoryError::Temporary(_)) {
+                    return Err(e.user_message());
                     }
                     if force_refresh {
                         // Explicit «Обновить»: fall through to password re-auth
@@ -10226,7 +10230,7 @@ fn history_result_from_cache(
         email,
         count: n,
         apps,
-        message: None,
+        message: apple_history::history_available().err().map(|error| error.user_message()),
         needs_2fa: false,
         has_more,
         next_batch_id: if has_more { next_batch_id } else { None },
@@ -10240,50 +10244,6 @@ fn history_result_from_cache(
         },
         source,
     }
-}
-
-/// Fill missing bundle ids in a cached history list (async iTunes), update disk cache.
-async fn enrich_history_cache_bundle_ids(
-    email: &str,
-    mut result: PurchaseHistoryResult,
-) -> PurchaseHistoryResult {
-    let missing: Vec<String> = result
-        .apps
-        .iter()
-        .filter(|a| is_placeholder_bundle_id(&a.bundle_id))
-        .map(|a| a.adam_id.clone())
-        .take(40)
-        .collect();
-    if missing.is_empty() {
-        return result;
-    }
-    let mut map: HashMap<String, String> = HashMap::new();
-    for chunk in missing.chunks(6) {
-        let futs: Vec<_> = chunk
-            .iter()
-            .map(|id| {
-                let id = id.clone();
-                async move { (id.clone(), itunes_lookup_bundle_id(&id).await) }
-            })
-            .collect();
-        for (id, bundle) in futures_util::future::join_all(futs).await {
-            if let Some(b) = bundle {
-                map.insert(id, b);
-            }
-        }
-    }
-    if map.is_empty() {
-        return result;
-    }
-    for app in &mut result.apps {
-        if is_placeholder_bundle_id(&app.bundle_id) {
-            if let Some(b) = map.get(&app.adam_id) {
-                app.bundle_id = b.clone();
-                history_secrets::update_history_app_bundle(email, &app.adam_id, b);
-            }
-        }
-    }
-    result
 }
 
 /// ipatool отдаёт только номер, bundle и имя. Достраиваем значок, разработчика
@@ -10359,36 +10319,10 @@ async fn finalize_purchase_history_result(
     append: bool,
     source: &str,
 ) -> Result<PurchaseHistoryResult, String> {
-    let mut page_apps: Vec<PurchaseHistoryApp> =
+    // Resolve missing bundle IDs lazily at enqueue time. History already has
+    // Apple IDs and artwork; per-app storefront requests block the whole list.
+    let page_apps: Vec<PurchaseHistoryApp> =
         success.apps.into_iter().map(history_app_from_raw).collect();
-
-    // Resolve real CFBundleIdentifier for every app on this page (iTunes, multi-storefront).
-    // adamId-only installs still work; this is for UI and cleaner job subtitles.
-    let ids: Vec<String> = page_apps
-        .iter()
-        .filter(|a| a.bundle_id.trim().is_empty() || a.bundle_id.starts_with("app.store."))
-        .map(|a| a.adam_id.clone())
-        .collect();
-    let mut map: HashMap<String, String> = HashMap::new();
-    for chunk in ids.chunks(6) {
-        let futs: Vec<_> = chunk
-            .iter()
-            .map(|id| {
-                let id = id.clone();
-                async move { (id.clone(), itunes_lookup_bundle_id(&id).await) }
-            })
-            .collect();
-        for (id, bundle) in futures_util::future::join_all(futs).await {
-            if let Some(b) = bundle {
-                map.insert(id, b);
-            }
-        }
-    }
-    for app_row in &mut page_apps {
-        if let Some(b) = map.get(&app_row.adam_id) {
-            app_row.bundle_id = b.clone();
-        }
-    }
 
     let cached_page: Vec<history_secrets::CachedHistoryApp> =
         page_apps.iter().map(cached_from_history_app).collect();
@@ -10420,7 +10354,7 @@ async fn finalize_purchase_history_result(
         email,
         count: n,
         apps,
-        message: None,
+        message: apple_history::history_available().err().map(|error| error.user_message()),
         needs_2fa: false,
         has_more,
         next_batch_id: if has_more { next_batch_id } else { None },
@@ -17972,24 +17906,52 @@ async fn install_ipa(
         return Err(format!("IPA не найден: {}", path.display()));
     }
     // QR передаёт IPA. Только выбор установки в Signum запускает работу с iPhone.
-    let target = install_ready::target(app, job_id).await?;
-    let install_method = match delivery {
-        Some(IpaDelivery::Usb) => "usb".to_owned(),
-        Some(IpaDelivery::Server) => "server".to_owned(),
-        None => target.method,
-    };
     let verified = install_ready::verify(app, job_id, path, progress_from).await?;
-    if install_method == "server" {
-        install_ready::require_manual_retry(app, job_id).await?;
+    let target = install_ready::target(app, job_id).await?;
+    {
+        let state = app.state::<AppState>();
+        let mut jobs = state.jobs.lock().await;
+        let route = &mut jobs.get_mut(job_id).ok_or("Установка отменена")?.target;
+        if route.method.is_empty() { route.method = target.method; }
+        if !route.redirected {
+            if let Some(method) = delivery {
+                route.method = match method { IpaDelivery::Usb => "usb", IpaDelivery::Server => "server" }.into();
+            }
+        }
+    }
+    install_verified_on_device(app, job_id, path, progress_from, progress_to, verified, None).await
+}
+
+async fn install_verified_on_device(
+    app: &AppHandle, job_id: &str, path: &Path, progress_from: f64, progress_to: f64,
+    mut verified: install_ready::Verified, fixed_wifi: Option<bool>,
+) -> Result<(), String> {
+    let mut retried = false;
+    loop {
+        let mut route = install_ready::target(app, job_id).await?;
+        if fixed_wifi.is_none() && route.method == "server" {
+            let state = app.state::<AppState>();
+            ensure_not_cancelled(&state, job_id)?;
+            if !state.queue.claim(job_id).await {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                continue;
+            }
+            if !install_ready::commit_route(app, job_id, Some(&route)).await? { continue; }
         if !verified.unchanged(path) { return Err("IPA изменился перед передачей.".into()); }
         match install_server::install_via_server(app, job_id, path, progress_from, progress_to).await? {
             install_server::Delivery::File => return Ok(()),
-            install_server::Delivery::Device => {
+            install_server::Delivery::Device(requested) => {
                 let state = app.state::<AppState>();
                 let mut jobs = state.jobs.lock().await;
                 ensure_not_cancelled(&state, job_id)?;
                 let job = jobs.get_mut(job_id).ok_or("Установка отменена")?;
                 job.target.method = "usb".into();
+                if let Some(udid) = requested {
+                    if !job_route::ordinary(job) { return Err("Для этой операции нужен исходный iPhone.".into()); }
+                    job.target.udid = Some(udid);
+                }
+                job.target.manual_retry = false;
+                job.target.redirected = true;
                 if let Some(RetryPayload::Local(_, delivery)) = &mut job.retry_payload {
                     *delivery = Some(IpaDelivery::Usb);
                 }
@@ -17998,19 +17960,12 @@ async fn install_ipa(
                 update_job(app, job_id, "device", progress_from, "Проверяем подключение iPhone…", JobStatus::Running, None).await;
             }
         }
-    }
-    install_verified_on_device(app, job_id, path, progress_from, progress_to, verified, install_method == "wifi").await
-}
-
-async fn install_verified_on_device(
-    app: &AppHandle, job_id: &str, path: &Path, progress_from: f64, progress_to: f64,
-    mut verified: install_ready::Verified, wifi: bool,
-) -> Result<(), String> {
-    let tools = resolve_tool_paths(app)?;
-    require_idevice_tools(&tools)?;
-    let mut retried = false;
-    loop {
-        let device = install_ready::device(app, job_id, progress_from, wifi).await?;
+            continue;
+        }
+        let wifi = fixed_wifi.unwrap_or(route.method == "wifi");
+        let Some(device) = install_ready::wait_device(app, job_id, progress_from, wifi, Some(&route)).await? else { continue };
+        if route.udid.is_none() { route.udid = Some(device.udid.clone()); }
+        let tools = resolve_tool_paths(app)?;
         if !verified.unchanged(path) {
             let replacement = install_ready::verify(app, job_id, path, progress_from).await?;
             if replacement.ipa.digest != verified.ipa.digest { return Err("IPA изменился во время ожидания. Выберите файл заново.".into()); }
@@ -18031,7 +17986,7 @@ async fn install_verified_on_device(
             install_ready::park(app, job_id, progress_from, "Связь прервалась. Ждём тот же iPhone для продолжения.").await;
             continue;
         }
-        install_ready::require_manual_retry(app, job_id).await?;
+        if !install_ready::commit_route(app, job_id, Some(&route)).await? { continue; }
         if !verified.unchanged(path) { return Err("IPA изменился перед установкой.".into()); }
         update_job(app, job_id, "install", progress_from, &InstallerProgress::new(network).message(), JobStatus::Running, None).await;
         let result = install_attempt(app, job_id, path, progress_from, progress_to, &tools, udid, network, before.as_ref(), &verified).await;
@@ -21546,8 +21501,10 @@ async fn enqueue_catalog_install_inner(
             input.version.clone(),
             request,
         )?;
+        state.jobs.lock().await.insert(id.clone(), job.clone());
+    } else {
+        job_route::insert(state, &job).await?;
     }
-    state.jobs.lock().await.insert(id.clone(), job.clone());
     register_cancel_flag(&state, &id);
     persist_pending_job(
         &app,
@@ -21582,8 +21539,10 @@ async fn enqueue_catalog_install(
     state: State<'_, AppState>,
     input: CatalogInstallInput,
     from_catalog: Option<bool>,
+    delivery: Option<IpaDelivery>,
 ) -> Result<String, String> {
     let mut target = install_ready::Target::capture(&app).await;
+    if let Some(method) = delivery { target.method = match method { IpaDelivery::Usb => "usb", IpaDelivery::Server => "server" }.into(); }
     target.from_catalog = from_catalog.unwrap_or(false);
     enqueue_catalog_install_inner(app, state.inner(), input, None, target).await
 }
@@ -21647,7 +21606,7 @@ async fn enqueue_catalog_export(
         retry_payload: Some(RetryPayload::Export(input.clone())),
         target: Default::default(),
     };
-    state.jobs.lock().await.insert(id.clone(), job.clone());
+    job_route::insert(state.inner(), &job).await?;
     register_cancel_flag(&state, &id);
     persist_pending_job(
         &app,
@@ -21957,8 +21916,9 @@ async fn enqueue_local_install(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
+    delivery: Option<IpaDelivery>,
 ) -> Result<String, String> {
-    enqueue_local_with_delivery(app, state, path, None).await
+    enqueue_local_with_delivery(app, state, path, delivery).await
 }
 
 async fn enqueue_local_with_delivery(
@@ -21999,7 +21959,7 @@ async fn enqueue_local_with_delivery(
         retry_payload: Some(RetryPayload::Local(path.clone(), delivery)),
         target: install_ready::Target::capture(&app).await,
     };
-    state.jobs.lock().await.insert(id.clone(), job.clone());
+    job_route::insert(state.inner(), &job).await?;
     register_cancel_flag(&state, &id);
     persist_pending_job(
         &app,
@@ -22080,6 +22040,7 @@ async fn set_download_paused(app: AppHandle, job_id: String, paused: bool) -> Re
 
 #[derive(Serialize)]
 struct ListedJob {
+    can_redirect: bool,
     #[serde(flatten)]
     job: InstallJob,
     #[serde(flatten)]
@@ -22096,6 +22057,7 @@ async fn list_install_jobs(state: State<'_, AppState>) -> Result<Vec<ListedJob>,
         std::cmp::Reverse(job.created_at),
     ));
     Ok(jobs.into_iter().map(|job| ListedJob {
+        can_redirect: job_route::can_redirect(&job),
         download: download_flow::stats(&job.id), job,
     }).collect())
 }
@@ -28331,6 +28293,8 @@ fn main() {
             cancel_install_job,
             retry_install_job,
             list_install_jobs,
+            job_route::redirect_install,
+            job_route::active_install,
             set_download_paused,
             get_install_queue_status,
             set_install_queue_paused,
@@ -28363,6 +28327,8 @@ fn main() {
         diag_log::send_diag_log,
             diag_log::export_diag_log,
             diag_log::report_auto_error,
+            personal_catalog::personal_ids,
+            personal_catalog::personal_lookup,
             uninstall::is_uninstall_mode,
             uninstall::uninstall_info,
             uninstall::start_uninstall

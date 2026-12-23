@@ -6,9 +6,12 @@ import { resolveInstallMethod, setInstallMethodListener, type InstallSource } fr
 import type { DeviceInfo } from "../types";
 import { useDeviceLinks } from "../lib/useDeviceLinks";
 import { errorMessage } from "../lib/tauri";
+import { StoreCode } from "./DeliveryGuide";
 
 export default function InstallMethodDialog() {
   const [source, setSource] = useState<InstallSource | null>(null);
+  const [storeId, setStoreId] = useState<string>();
+  const [showStore, setShowStore] = useState(false);
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [selected, setSelected] = useState("");
   const [discoveryError, setDiscoveryError] = useState("");
@@ -32,7 +35,7 @@ export default function InstallMethodDialog() {
   }
 
   useEffect(() => {
-    setInstallMethodListener(setSource);
+    setInstallMethodListener((next, id) => { setSource(next); setStoreId(id); setShowStore(false); });
     return () => setInstallMethodListener(null);
   }, []);
 
@@ -49,7 +52,7 @@ export default function InstallMethodDialog() {
     return () => { ++request.current; window.removeEventListener("keydown", dismiss); };
   }, [source]);
 
-  const linkWarning = useDeviceLinks(devices, !!source && devices !== null, detectDevices);
+  const linkWarning = useDeviceLinks(devices, !!source && !showStore && devices !== null, detectDevices);
   if (!source) return null;
 
   const detecting = devices === null;
@@ -64,7 +67,8 @@ export default function InstallMethodDialog() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" aria-label="Установка на iPhone" className="w-full max-w-md rounded-2xl border border-subtle bg-[var(--surface-dialog)] p-6 text-theme shadow-dialog">
+      <div role="dialog" aria-modal="true" aria-label="Установка на iPhone" className="signum-enter max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-subtle bg-[var(--surface-dialog)] p-6 text-theme shadow-dialog">
+        {showStore && storeId ? <StoreCode id={storeId} back={() => setShowStore(false)} close={() => resolveInstallMethod("store")} /> : <>
         <div className="text-base font-semibold">Установка на iPhone</div>
         <div className="mt-1 text-xs leading-5 text-muted" role="status">
           {detecting
@@ -112,6 +116,10 @@ export default function InstallMethodDialog() {
             </div>
           </button>
 
+          {storeId && <button type="button" className="rounded-xl border border-brand-400/30 bg-brand-500/5 p-4 text-left transition hover:bg-brand-500/10" onClick={() => setShowStore(true)}>
+            <span className="flex items-center gap-2 text-sm font-semibold text-theme"><QrCode size={16} className="text-brand-400" /> Установить по QR из App Store</span>
+            <span className="mt-1 block text-xs leading-5 text-muted">Без кабеля. Если приложение доступно, iPhone предложит актуальную версию.</span>
+          </button>}
           <button
             type="button"
             onClick={() => pick("server")}
@@ -123,7 +131,7 @@ export default function InstallMethodDialog() {
           >
             <div className="flex items-center gap-2">
               <QrCode size={16} className="text-brand-300" />
-              <span className="text-sm font-semibold text-theme">Передача IPA по Wi-Fi</span>
+              <span className="text-sm font-semibold text-theme">Передать IPA по QR</span>
               {recommended === "server" && !detecting && (
                 <span className="ml-auto flex items-center gap-1 rounded-full bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                   <Check size={11} /> Кабель не нужен
@@ -131,7 +139,7 @@ export default function InstallMethodDialog() {
               )}
             </div>
             <div className="mt-1.5 text-[11px] leading-4 text-slate-400">
-              QR-код для скачивания в Safari. Приложение при этом не устанавливается.
+              Safari сохранит файл в «Загрузки». Установить этот IPA можно из Signum по USB или через настроенную синхронизацию Wi-Fi.
             </div>
           </button>
         </div>
@@ -153,6 +161,7 @@ export default function InstallMethodDialog() {
         >
           Отмена
         </button>
+        </>}
       </div>
     </div>
   );

@@ -18,6 +18,7 @@ import { PageSkeleton } from "./Skeleton";
 import DragRegion from "./DragRegion";
 import IcloudSetupGate from "./IcloudSetupGate";
 import InstallMethodDialog from "./InstallMethodDialog";
+import { ActiveJobNotice } from "./JobDelivery";
 import InstallServerModal from "./InstallServerModal";
 import { hasSeenOnboarding, isTourActive, onTourStartRequest } from "../lib/tourStore";
 import TourBoundary from "./tour/TourBoundary";
@@ -239,6 +240,7 @@ export default function Layout() {
       <Signing2faGate />
       <InstallServerModal />
       <InstallMethodDialog />
+      <ActiveJobNotice />
     </div>
   );
 }

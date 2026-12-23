@@ -16,6 +16,7 @@ pub(super) struct Target {
     pub paused: bool,
     /// Once the IPA may have reached iOS, a restart must not submit it again.
     pub manual_retry: bool,
+    pub redirected: bool,
 }
 
 impl Target {
@@ -105,13 +106,25 @@ pub(super) async fn save_download(
 }
 
 pub(super) async fn require_manual_retry(app: &AppHandle, id: &str) -> Result<(), String> {
+    commit_route(app, id, None).await.map(|_| ())
+}
+
+// Freeze the destination under the same lock as a user-initiated switch.
+pub(super) async fn commit_route(app: &AppHandle, id: &str, expected: Option<&Target>) -> Result<bool, String> {
     let state = app.state::<AppState>();
     let mut jobs = state.jobs.lock().await;
     ensure_not_cancelled(&state, id)?;
     let job = jobs.get_mut(id).ok_or("Установка отменена")?;
+    if expected.is_some_and(|route| !job.target.same_route(route)) { return Ok(false); }
     job.target.manual_retry = true;
     persist(app, id, &job.target)?;
-    Ok(())
+    Ok(true)
+}
+
+impl Target {
+    fn same_route(&self, other: &Self) -> bool {
+        self.method == other.method && self.udid == other.udid
+    }
 }
 
 pub(super) async fn select_waiting(app: &AppHandle, udid: &str) -> Result<(), String> {
@@ -152,7 +165,7 @@ impl InstallQueue {
         }
     }
 
-    async fn claim(&self, id: &str) -> bool {
+    pub(super) async fn claim(&self, id: &str) -> bool {
         let mut current = self.current.lock().await;
         if current.as_deref() == Some(id) {
             return true;
@@ -214,16 +227,24 @@ pub(super) async fn device(
     percent: f64,
     wifi: bool,
 ) -> Result<DeviceInfo, String> {
+    wait_device(app, id, percent, wifi, None).await?.ok_or_else(|| "Изменилось устройство установки".into())
+}
+
+pub(super) async fn wait_device(
+    app: &AppHandle, id: &str, percent: f64, wifi: bool, expected: Option<&Target>,
+) -> Result<Option<DeviceInfo>, String> {
     let state = app.state::<AppState>();
     let tools = resolve_tool_paths(app)?;
     require_idevice_tools(&tools)?;
     loop {
         ensure_not_cancelled(&state, id)?;
+        let current = target(app, id).await?;
+        if expected.is_some_and(|route| !current.same_route(route)) { return Ok(None); }
         let Ok(links) = state.queue.devices().await else {
             park(app, id, percent, "Служба связи с iPhone не отвечает. Повторяем поиск автоматически.").await;
             continue;
         };
-        let pinned = target(app, id).await?.udid;
+        let pinned = current.udid;
         if pinned
             .as_deref()
             .is_some_and(|value| !is_usable_device_udid(value))
@@ -273,6 +294,7 @@ pub(super) async fn device(
         let mut jobs = state.jobs.lock().await;
         ensure_not_cancelled(&state, id)?;
         let job = jobs.get_mut(id).ok_or("Установка отменена")?;
+        if expected.is_some_and(|route| !job.target.same_route(route)) { return Ok(None); }
         if job
             .target
             .udid
@@ -294,7 +316,7 @@ pub(super) async fn device(
                 }
             }
         }
-        return Ok(info);
+        return Ok(Some(info));
     }
 }
 
@@ -315,7 +337,7 @@ pub(super) async fn renew(
         return Err("SIGN_IPA_DEVICE_DISCONNECTED".into());
     }
     let verified = verify(app, id, path, 90.0).await?;
-    install_verified_on_device(app, id, path, 90.0, 99.0, verified, link == "wifi").await
+    install_verified_on_device(app, id, path, 90.0, 99.0, verified, Some(link == "wifi")).await
 }
 
 #[derive(Debug)]
@@ -401,6 +423,16 @@ fn check_space(free: Option<u64>, packed: u64, payload: u64) -> Result<(), Strin
     Ok(())
 }
 
+// The verifier streams bytes only. Apple resource names can contain colons
+// (e.g. localized time formats), which Windows extraction must still reject.
+fn valid_ipa_entry(name: &str) -> bool {
+    let path = name.strip_suffix('/').unwrap_or(name);
+    !path.contains(['\\', '\0']) && path.split('/').all(|segment| {
+        !matches!(segment, "" | "." | "..")
+            && !(segment.as_bytes().get(1) == Some(&b':') && segment.as_bytes()[0].is_ascii_alphabetic())
+    })
+}
+
 fn inspect<R: Read + Seek>(
     reader: R,
     cancel: &AtomicBool,
@@ -420,10 +452,7 @@ fn inspect<R: Read + Seek>(
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        if name.contains(['\\', '\0'])
-            || entry.enclosed_name().is_none()
-            || name.split('/').any(|p| matches!(p, "." | ".."))
-        {
+        if !valid_ipa_entry(&name) {
             return Err("Некорректный путь в ZIP".into());
         }
         let store_info = name == "iTunesMetadata.plist" && entry.is_file()
@@ -748,6 +777,15 @@ mod tests {
             zip.write_all(b"resource-contents").unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn streamed_apple_resources_allow_colons_but_never_traversal() {
+        let data = archive("Payload/App.app", "Program", Some("Payload/App.app/Assets/HH:mm.png"));
+        assert!(inspect(Cursor::new(data), &AtomicBool::new(false)).is_ok());
+        for path in ["/", "", "/etc/passwd", "../a", "dir/../b", "dir/./b", "dir//x", "\\\\server", "a\0b", "C:/evil", "dir/D:evil"] {
+            assert!(!valid_ipa_entry(path), "{path:?}");
+        }
     }
 
     #[test]

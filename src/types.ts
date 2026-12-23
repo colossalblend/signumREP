@@ -387,6 +387,7 @@ interface DownloadProgress {
 }
 
 export interface InstallJob extends Partial<DownloadProgress> {
+  can_redirect?: boolean;
   id: string;
   title: string;
   subtitle: string;
@@ -670,6 +671,7 @@ export interface AppSettings {
 }
 
 export interface InstallServerState {
+  canChooseDevice?: boolean;
   url: string;
   canInstall: boolean;
   title: string;

@@ -1,0 +1,56 @@
+.personal { color: var(--text-primary); }
+.personal-head, .personal-list button, .personal-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.personal-head, .personal-list button {
+  width: 100%;
+  text-align: left;
+  padding: 12px 16px;
+  border-radius: var(--radius-control);
+  transition: transform 140ms ease;
+}
+.personal-head:hover, .personal-list button:hover { background: var(--fill-subtle-hover); }
+.personal-head:active, .personal-list button:active { transform: scale(.995); background: var(--fill-subtle-pressed); }
+.personal-chevron { transition: transform 220ms cubic-bezier(.2,0,0,1); }
+.personal-head[aria-expanded=true] .personal-chevron { transform: rotate(180deg); }
+.personal-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
+  border-top: 1px solid var(--stroke-divider);
+}
+.personal-content, .personal-preview { animation: personal-enter 220ms cubic-bezier(.2,0,0,1); }
+.personal-line { flex-wrap: wrap; gap: 8px; }
+.personal p { max-width: 72ch; line-height: 1.5; overflow-wrap: anywhere; }
+.personal input:not([type=checkbox]), .personal textarea, .personal select {
+  padding: 8px 12px;
+  background: var(--fill-control);
+  border: 1px solid var(--stroke-control);
+  border-radius: var(--radius-control);
+}
+.personal input:not([type=checkbox]), .personal textarea { display: block; width: 100%; margin-top: 4px; }
+.personal input[type=checkbox] { accent-color: rgb(var(--accent)); }
+.personal select option { background: var(--surface-flyout); color: var(--text-primary); }
+.personal [aria-pressed=true], .personal-preview { background: var(--accent-subtle); }
+.personal-preview { padding: 12px; border-radius: var(--radius-control); }
+.personal :focus-visible { outline: 2px solid rgb(var(--accent-text)); outline-offset: -2px; }
+.personal-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  max-height: 320px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.personal-list button { gap: 8px; min-height: 48px; padding: 8px; }
+@keyframes personal-enter {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .personal-content, .personal-preview { animation: none; }
+  .personal-head, .personal-list button, .personal-chevron { transition: none; }
+  .personal-head:active, .personal-list button:active { transform: none; }
+}

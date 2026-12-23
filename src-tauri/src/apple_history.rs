@@ -148,6 +148,30 @@ pub struct HistorySuccess {
                                                                                       
 pub const HISTORY_PAGE_BATCHES: usize = 1;
 
+static HISTORY_PAUSE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn history_delay(status: u16, retry_after: Option<&str>) -> Option<Duration> {
+    let minimum = match status { 429 => 120, 503 | 502 | 504 => 30, _ => return None };
+    let seconds = retry_after.and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(minimum);
+    Some(Duration::from_secs(seconds.clamp(minimum, 86400)))
+}
+
+pub(super) fn history_available() -> Result<(), HistoryError> {
+    let deadline = *HISTORY_PAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(wait) = deadline.and_then(|at| at.checked_duration_since(Instant::now())) {
+        return Err(HistoryError::Temporary(format!("Apple временно ограничила загрузку истории. Повторите через {} с. Уже загруженные покупки сохранены.", wait.as_secs() + 1)));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_temporary_history_failures_pause_requests() {
+    assert_eq!(history_delay(429, Some("640")), Some(Duration::from_secs(640)));
+    assert_eq!(history_delay(429, Some("0")), Some(Duration::from_secs(120)));
+    assert_eq!(history_delay(503, None), Some(Duration::from_secs(30)));
+    assert_eq!(history_delay(200, None), None);
+}
+
 #[derive(Debug)]
 pub enum HistoryOutcome {
     Apps(HistorySuccess),
@@ -1020,12 +1044,20 @@ impl Session {
         if let Some(b) = body {
             builder = builder.body(b);
         }
+        let history_api = url.starts_with("https://reportaproblem.apple.com/");
+        if history_api { history_available()?; }
         let resp = builder.send().await.map_err(|e| {
             self.debug.note(&format!("NETWORK ERROR: {e}"));
             HistoryError::Message("Нет связи с Apple. Проверьте интернет.".into())
         })?;
         let status = resp.status().as_u16();
         let headers = resp.headers().clone();
+        if history_api {
+            if let Some(delay) = history_delay(status, headers.get("retry-after").and_then(|v| v.to_str().ok())) {
+                let mut pause = HISTORY_PAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                *pause = (*pause).max(Some(Instant::now() + delay));
+            }
+        }
                                                                                                
         self.ingest_headers(&headers, update_session);
         let location =
@@ -2040,7 +2072,7 @@ async fn complete_after_auth(
     let _ = session.get_follow(&format!("{RAP_ORIGIN}/")).await;
 
     let mut first = fetch_purchases_from_rap(session, HISTORY_PAGE_BATCHES, None, None).await;
-    if first.is_err() && after_2fa {
+    if first.is_err() && after_2fa && history_available().is_ok() {
         // Код уже принят: повторить передачу сессии один раз дешевле, чем
         // отправить человека за новым кодом.
         session.debug.note("fetch after 2FA failed — retry handoff once");
@@ -2053,6 +2085,7 @@ async fn complete_after_auth(
     }
     match first {
         Ok(success) => Ok(HistoryOutcome::Apps(success)),
+        Err(e @ HistoryError::Temporary(_)) => Err(e),
         Err(e) => {
             session.debug.note(&format!(
                 "fetch_purchases FAILED after_2fa={after_2fa}: {e:?}"
@@ -2103,7 +2136,8 @@ async fn fetch_purchases_from_rap(
     start_batch: Option<String>,
     reuse_creds: Option<(String, String)>,
 ) -> Result<HistorySuccess, HistoryError> {
-    let max_batches = max_batches.max(1).min(50);
+    history_available()?;
+    let max_batches = max_batches.clamp(1, 200);
     let start_batch = start_batch.filter(|s| !s.trim().is_empty());
 
     let (dsid, xsrf) = if let Some((d, x)) = reuse_creds
@@ -2111,10 +2145,10 @@ async fn fetch_purchases_from_rap(
         .filter(|_| start_batch.is_some())
     {
         session.debug.note(&format!(
-            "reuse RAP creds (skip api/login) dsid_len={} xsrf_len={} start_batch={}",
+            "reuse RAP creds (skip api/login) dsid_len={} xsrf_len={} cursor_len={}",
             d.len(),
             x.len(),
-            start_batch.as_deref().unwrap_or("-")
+            start_batch.as_deref().unwrap_or_default().len()
         ));
         (d, x)
     } else {
@@ -2144,6 +2178,7 @@ async fn fetch_purchases_from_rap(
                     None,
                 )
                 .await?;
+            history_available()?;
             if st1 == 200 {
                 (st1, body1)
             } else {
@@ -2225,7 +2260,14 @@ async fn purchase_search_pages(
     let mut next_batch_id: Option<String> = None;
     let mut has_more = false;
 
+    let mut cursors = std::collections::HashSet::new();
     for page in 0..max_batches {
+        if let Some(cursor) = &batch_id {
+            if !cursors.insert(cursor.clone()) {
+                return Err(HistoryError::Temporary("Apple повторила страницу истории. Загрузка остановлена.".into()));
+            }
+        }
+        let started = Instant::now();
         let body = if let Some(bid) = &batch_id {
             json!({ "batchId": bid, "dsid": dsid })
         } else {
@@ -2247,16 +2289,22 @@ async fn purchase_search_pages(
             "Referer",
             HeaderValue::from_static("https://reportaproblem.apple.com/"),
         );
-        let (st, raw) = session
+        let response = session
             .request_follow(
                 "POST",
                 format!("{RAP_ORIGIN}/api/purchase/search"),
                 headers,
                 Some(body.to_string().into_bytes()),
             )
-            .await?;
+            .await;
+        let (st, raw) = match response {
+            Ok(response) => response,
+            Err(_) if !apps.is_empty() => break,
+            Err(e) => return Err(e),
+        };
         if st >= 400 {
             session.debug.note(&format!("purchase/search HTTP {st} page={page} bytes={}", raw.len()));
+            if apps.is_empty() { history_available()?; }
             if apps.is_empty() {
                                                                     
                 if st == 401 || st == 403 || st == 400 {
@@ -2268,7 +2316,11 @@ async fn purchase_search_pages(
             }
             break;
         }
-        let data: JsonValue = serde_json::from_slice(&raw).unwrap_or(json!({}));
+        let data: JsonValue = match serde_json::from_slice::<JsonValue>(&raw) {
+            Ok(value) if value.is_object() => value,
+            _ if !apps.is_empty() => break,
+            _ => return Err(HistoryError::Temporary("Apple вернула неполный ответ. Попробуйте позже.".into())),
+        };
         let before = apps.len();
         extract_purchases(&data, &mut apps, &mut seen);
         session.debug.note(&format!(
@@ -2305,12 +2357,13 @@ async fn purchase_search_pages(
         next_batch_id = Some(next.clone());
         has_more = true;
         batch_id = Some(next);
+        if page + 1 < max_batches {
+            tokio::time::sleep(Duration::from_millis(650).saturating_sub(started.elapsed())).await;
+        }
     }
 
     session.debug.note(&format!(
-        "DONE apps={} has_more={has_more} next={}",
-        apps.len(),
-        next_batch_id.as_deref().unwrap_or("-")
+        "DONE apps={} has_more={has_more}", apps.len()
     ));
     Ok(HistorySuccess {
         apps,
@@ -2368,11 +2421,8 @@ pub async fn fetch_history_with_cookies(
                 };
                 return Ok(success);
             }
-            Err(e) => {
-                debug.note(&format!(
-                    "reuse RAP creds failed ({e:?}) — fall back to stripped cookie re-login"
-                ));
-            }
+            Err(HistoryError::SessionExpired) => debug.note("RAP session expired — refresh cookies once"),
+            Err(e) => return Err(e),
         }
     }
 

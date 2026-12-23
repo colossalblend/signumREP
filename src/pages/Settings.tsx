@@ -429,7 +429,7 @@ export default function Settings() {
   async function installCachedIpa(path: string) {
     setBusy(true);
     try {
-      await command<string>("enqueue_local_install", { path });
+      if (!await command<string>("enqueue_local_install", { path })) return;
       setMessage("Файл добавлен в очередь установки");
     } catch (e) {
       setMessage(errorMessage(e));

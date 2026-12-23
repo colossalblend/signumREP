@@ -4,6 +4,8 @@ import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { command } from "../lib/tauri";
 import type { InstallServerState } from "../types";
+import { DeliverySteps } from "./DeliveryGuide";
+import { DeviceChoice } from "./JobDelivery";
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
@@ -21,6 +23,8 @@ export default function InstallServerModal() {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [udid, setUdid] = useState("");
+  const [choose, setChoose] = useState(false);
 
   useEffect(() => {
     void command<InstallServerState | null>("get_install_server_state")
@@ -38,6 +42,8 @@ export default function InstallServerModal() {
 
   useEffect(() => {
     setCopied(false);
+    setChoose(false);
+    setUdid("");
     setBusy(false);
     setError("");
     setQr("");
@@ -49,7 +55,7 @@ export default function InstallServerModal() {
       .then(data => {
         if (!cancelled) setQr(data);
       })
-      .catch(() => undefined);
+      .catch(() => { if (!cancelled) setError("Не удалось создать QR-код. Скопируйте ссылку ниже."); });
     return () => {
       cancelled = true;
     };
@@ -63,7 +69,7 @@ export default function InstallServerModal() {
     if (!state || busy) return;
     setBusy(true);
     try {
-      await command(install ? "install_shared_ipa" : "stop_install_server", { url: state.url });
+      await command(install ? "install_shared_ipa" : "stop_install_server", { url: state.url, udid: install && choose && udid ? udid : null });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Не удалось изменить способ передачи.");
       setBusy(false);
@@ -72,10 +78,10 @@ export default function InstallServerModal() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" aria-label="Передача IPA по Wi-Fi" className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-white/10 bg-[#141d30] p-6 text-center shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-label="Передача IPA по Wi-Fi" className="signum-enter max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-subtle bg-[var(--surface-dialog)] p-6 text-center text-theme shadow-dialog">
         <div className="flex items-start justify-between gap-3">
           <div className="text-left">
-          <div className="text-base font-semibold text-slate-100">Передача IPA по Wi-Fi</div>
+          <div className="text-base font-semibold">Передача IPA по QR</div>
           <div className="mt-1 text-xs text-slate-400">
             {state.title}
             {state.version ? ` · версия ${state.version}` : ""} · {formatBytes(state.size)}
@@ -96,11 +102,8 @@ export default function InstallServerModal() {
           )}
         </div>
 
-        <p className="mt-4 text-[12px] leading-5 text-slate-400">
-          {state.complete
-            ? "Файл передан. Для установки используйте подключённый к Signum iPhone."
-            : "Отсканируйте код камерой iPhone и нажмите «Скачать файл IPA» в Safari. QR-код служит только для скачивания."}
-        </p>
+        <DeliverySteps complete={state.complete} receiving={state.downloaded > 0} />
+        <p className="mt-3 text-xs text-muted">Не публикуйте код: по ссылке можно скачать файл. Сеанс действует до 30 минут.</p>
 
         <button
           type="button"
@@ -128,7 +131,9 @@ export default function InstallServerModal() {
         </div>
 
         {state.canInstall && <>
-          <p className="mt-4 text-xs leading-5 text-slate-300">Подключите разблокированный iPhone по USB или через синхронизацию по Wi-Fi. Установка использует готовый IPA и закроет ссылку.</p>
+          <p className="mt-4 text-left text-xs leading-5 text-muted">Чтобы установить приложение, подключите разблокированный iPhone по USB или через настроенную синхронизацию Wi-Fi. Signum закроет ссылку и использует готовый файл.</p>
+          {state.canChooseDevice && <button className="btn-secondary mt-2 w-full text-xs" aria-expanded={choose} onClick={() => setChoose(!choose)}>{choose ? "Оставить исходный iPhone" : "Выбрать другой iPhone"}</button>}
+          {choose && <DeviceChoice value={udid} onChange={setUdid} />}
           <button type="button" className="btn-primary mt-3 w-full" disabled={busy} onClick={() => void finish(true)}>Установить на iPhone</button>
         </>}
         <button type="button" className="btn-secondary mt-2 w-full" disabled={busy} onClick={() => void finish(false)}>{state.complete ? "Завершить передачу" : "Остановить передачу"}</button>

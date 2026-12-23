@@ -525,7 +525,7 @@ export default function StoreSearch({
     setBusy(true);
     setActionError("");
     try {
-      await command<string>("enqueue_catalog_install", {
+      const queued = await command<string>("enqueue_catalog_install", {
         input: {
           title: selected.title,
           bundle_id: selected.bundle_id,
@@ -537,6 +537,7 @@ export default function StoreSearch({
           external_version_id: chosenVersion?.externalVersionId,
         },
       });
+      if (!queued) return;
       setOffer(null);
       navigate("/installs");
     } catch (error) {

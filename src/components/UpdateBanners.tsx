@@ -53,7 +53,7 @@ export default function UpdateBanners() {
     setAppUpdateBusy(true);
     setAppUpdateError(null);
     try {
-      await command<string>("enqueue_catalog_install", {
+      const queued = await command<string>("enqueue_catalog_install", {
         fromCatalog: true,
         input: {
           title: appUpdate.title,
@@ -63,6 +63,7 @@ export default function UpdateBanners() {
           min_ios: appUpdate.min_ios,
         },
       });
+      if (!queued) return;
       setAppUpdate(null);
       navigate("/installs");
     } catch (e) {

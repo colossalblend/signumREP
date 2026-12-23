@@ -454,20 +454,40 @@ const INSTALL_METHOD_COMMANDS = new Set([
   "enqueue_sign_and_install",
 ]);
 
+function showActive(kind: string) {
+  window.dispatchEvent(new CustomEvent("signum:already-active", { detail: kind }));
+}
+
+export async function alreadyActive(args: Record<string, unknown>): Promise<boolean> {
+  const found = await invoke<[string, string] | null>("active_install", { input: args.input, path: args.path });
+  if (!found) return false;
+  showActive(found[1]);
+  return true;
+}
+
 export async function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
   const signOnly = name === "enqueue_sign_and_install" && (args?.input as { install?: boolean } | undefined)?.install === false;
-  if (INSTALL_METHOD_COMMANDS.has(name) && !signOnly) {
+  if ((name === "enqueue_catalog_install" || name === "enqueue_local_install") && args && await alreadyActive(args)) return "" as T;
+  const localQr = name === "enqueue_local_install" && args?.delivery === "server";
+  if (INSTALL_METHOD_COMMANDS.has(name) && !signOnly && !localQr) {
+    const app = name === "enqueue_catalog_install" ? args?.input as { app_store_id?: string } : undefined;
     const method = await pickInstallMethod(name === "enqueue_sign_and_install" ? "signing"
-      : name === "enqueue_local_install" ? "local" : "catalog");
+      : name === "enqueue_local_install" ? "local" : "catalog", app?.app_store_id);
+    if (method === "store") return "" as T;
     if (!method) {
       throw new Error("Установка отменена");
     }
-    await invoke("set_install_method", { method });
+    if (name === "enqueue_local_install" || name === "enqueue_catalog_install") args = { ...args, delivery: method };
+    else await invoke("set_install_method", { method });
   }
   try {
     return await invoke<T>(name, args);
   } catch (error) {
     const raw = extractInvokeError(error) || "Не удалось выполнить команду";
+    if (raw.startsWith("SIGNUM_ACTIVE:") && ["enqueue_local_install", "enqueue_catalog_install", "enqueue_catalog_export"].includes(name)) {
+      showActive(raw.split(":")[1]);
+      return "" as T;
+    }
     throw new Error(localizeError(raw));
   }
 }

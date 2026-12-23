@@ -29,6 +29,7 @@ pub struct InstallServerState {
     /// Передан файл целиком. Подтверждение установки приходит отдельно от iOS.
     pub complete: bool,
     pub can_install: bool,
+    pub can_choose_device: bool,
     /// Сервер остановлен — модалку в интерфейсе можно закрыть.
     pub stopped: bool,
 }
@@ -37,7 +38,7 @@ struct Server {
     state: InstallServerState,
     downloaded: Arc<AtomicU64>,
     complete: Arc<AtomicBool>,
-    handoff: bool,
+    handoff: Option<Option<String>>,
     finish: bool,
     shutdown: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
@@ -59,6 +60,7 @@ fn snapshot(server: &Server, stopped: bool) -> InstallServerState {
         downloaded: server.downloaded.load(Ordering::Relaxed),
         complete: server.complete.load(Ordering::Relaxed),
         can_install: server.state.can_install,
+        can_choose_device: server.state.can_choose_device,
         stopped,
     }
 }
@@ -139,6 +141,7 @@ fn start_server(
     bundle_id: Option<String>,
     version: Option<String>,
     can_install: bool,
+    can_choose_device: bool,
 ) -> Result<InstallServerState, String> {
     let size = std::fs::metadata(ipa)
         .map_err(|_| "Файл приложения не найден".to_string())?
@@ -179,6 +182,7 @@ fn start_server(
         downloaded: 0,
         complete: false,
         can_install,
+        can_choose_device,
         stopped: false,
     };
     let downloaded = Arc::new(AtomicU64::new(0));
@@ -193,7 +197,7 @@ fn start_server(
         }
         *guard = Some(Server {
             state: state.clone(),
-            handoff: false,
+            handoff: None,
             finish: false,
             downloaded: Arc::clone(&downloaded),
             complete: Arc::clone(&complete),
@@ -264,7 +268,13 @@ pub async fn start_install_server(
     let ipa = PathBuf::from(&ipa_path);
     // Блокирующая работа с файлами мала (open + чтение Info.plist), поэтому
     // спокойно делаем её в async-команде.
-    start_server(&app, &ipa, title, bundle_id, version, false)
+    let state = start_server(&app, &ipa, title, bundle_id, version, false, false)?;
+    let url = state.url.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(WAIT_TIMEOUT).await;
+        stop_server_inner(&app, &url);
+    });
+    Ok(state)
 }
 
 #[tauri::command]
@@ -283,11 +293,13 @@ pub fn stop_install_server(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn install_shared_ipa(url: String) -> Result<(), String> {
+pub fn install_shared_ipa(url: String, udid: Option<String>) -> Result<(), String> {
+    if udid.as_deref().is_some_and(|id| !crate::is_usable_device_udid(id)) { return Err("Некорректный iPhone".into()); }
     let mut guard = servers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let server = guard.as_mut().filter(|s| s.state.url == url && s.state.can_install && !s.handoff && !s.finish)
+    let server = guard.as_mut().filter(|s| s.state.url == url && s.state.can_install && s.handoff.is_none() && !s.finish)
         .ok_or("Сеанс передачи уже завершён.")?;
-    server.handoff = true;
+    if udid.is_some() && !server.state.can_choose_device { return Err("Для этой операции нужен исходный iPhone.".into()); }
+    server.handoff = Some(udid);
     Ok(())
 }
 
@@ -317,7 +329,7 @@ fn stop_server_inner(app: &AppHandle, url: &str) {
     let _ = app.emit("install-server-state", payload);
 }
 
-pub enum Delivery { File, Device }
+pub enum Delivery { File, Device(Option<String>) }
 
 /// Только явное действие в десктопном окне может вернуть Device.
 pub async fn install_via_server(
@@ -327,7 +339,8 @@ pub async fn install_via_server(
     progress_from: f64,
     progress_to: f64,
 ) -> Result<Delivery, String> {
-    let state = start_server(app, ipa, None, None, None, true)?;
+    let can_choose = app.state::<crate::AppState>().jobs.lock().await.get(job_id).is_some_and(crate::job_route::ordinary);
+    let state = start_server(app, ipa, None, None, None, true, can_choose)?;
     let size = state.size;
     crate::update_job(
         app,
@@ -352,16 +365,16 @@ pub async fn install_via_server(
                 Some(server) => (
                     server.downloaded.load(Ordering::Relaxed),
                     server.complete.load(Ordering::Relaxed),
-                    server.handoff,
+                    server.handoff.clone(),
                     server.finish,
                 ),
                 // Сервер остановили руками из интерфейса — считаем отменой.
                 None => return Err("Установка отменена".into()),
             }
         };
-        if handoff || (complete && (finish || started.elapsed() >= WAIT_TIMEOUT)) {
+        if handoff.is_some() || (complete && (finish || started.elapsed() >= WAIT_TIMEOUT)) {
             stop_server_inner(app, &state.url);
-            return Ok(if handoff { Delivery::Device } else { Delivery::File });
+            return Ok(handoff.map_or(Delivery::File, Delivery::Device));
         }
         let share = if size > 0 {
             (downloaded as f64 / size as f64).min(1.0)
@@ -402,8 +415,9 @@ async fn handle_connection(
 ) {
     let mut buf: Vec<u8> = Vec::with_capacity(8 * 1024);
     let mut tmp = [0u8; 8 * 1024];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let header_len = loop {
-        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(15), stream.read(&mut tmp)).await else { return };
+        let Ok(Ok(n)) = tokio::time::timeout_at(deadline, stream.read(&mut tmp)).await else { return };
         if n == 0 {
             return;
         }
@@ -489,7 +503,7 @@ async fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: 
         _ => "Error",
     };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
     if stream.write_all(head.as_bytes()).await.is_err() {
@@ -672,15 +686,24 @@ fn page_html(base_url: &str) -> String {
     background: linear-gradient(135deg, #3b82f6, #2563eb);
     color: #fff; text-decoration: none; font-weight: 700; font-size: 16px;
   }}
-  .note {{ color: #6b7a93; font-size: 11px; margin-top: 18px; line-height: 1.5; }}
+  .note {{ color: #b7c8e3; font-size: 13px; margin-top: 18px; line-height: 1.5; }}
+  .steps {{ text-align:left; list-style-position:inside; margin-top:16px; }}
+  li {{ background:#1b2942; margin-top:8px; padding:12px; border-radius:12px; font-size:14px; line-height:1.5; }}
+  li::marker {{ color:#8ebeff; font-weight:bold; }}
+  @media (prefers-reduced-motion:no-preference) {{
+    @keyframes enter {{ from {{ opacity:0; transform:translateY(6px) }} to {{ opacity:1; transform:none }} }}
+    .card, li {{ animation:enter .24s ease-out backwards; }}
+    li:nth-child(2) {{ animation-delay:.08s }} li:nth-child(3) {{ animation-delay:.16s }}
+  }}
 </style>
 </head>
 <body>
 <div class="card">
   <div class="title">Signum · Передача IPA</div>
-  <div class="hint">Safari сохранит IPA в «Файлы». Скачивание по этой ссылке не запускает установку и не открывает iTunes.</div>
+  <div class="hint">Оставьте Signum открытым до завершения передачи.</div>
   <a class="install" href="{base_url}/app.ipa" download="app.ipa">Скачать файл IPA</a>
-  <div class="hint">Для установки используйте Signum на компьютере. Подключите iPhone по USB или через синхронизацию по Wi-Fi.</div>
+  <ol class="steps"><li>В Safari подтвердите «Загрузить».</li><li>Проверьте файл app.ipa в «Файлы» → «Загрузки».</li><li>Для установки с компьютера выберите «Установить на iPhone» в Signum. Нужен USB или ранее настроенная синхронизация по Wi-Fi.</li></ol>
+  <p class="note">Safari сохраняет файл. Если нет кабеля и синхронизации, проверьте доступность приложения в App Store.</p>
 </div>
 </body>
 </html>"#
