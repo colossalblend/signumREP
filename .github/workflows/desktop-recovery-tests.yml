@@ -5,6 +5,18 @@ on:
 permissions:
   contents: read
 jobs:
+  dialog:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm install --prefix .ci-browser --ignore-scripts --no-save playwright-core@1.56.1
+      - run: node scripts/device-recovery.test.mjs
   test:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -23,5 +35,6 @@ jobs:
           cache-on-failure: true
       - run: npm ci
       - run: npx tsc --noEmit
+      - run: node --experimental-strip-types --test scripts/device-insights.test.mjs
       - name: Run desktop tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bin signum -- --test-threads=1
