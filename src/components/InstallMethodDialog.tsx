@@ -4,18 +4,25 @@ import { connectionLabel } from "./DeviceWifiPanel";
 import { useEffect, useRef, useState } from "react";
 import { resolveInstallMethod, setInstallMethodListener, type InstallSource } from "../lib/installMethod";
 import type { DeviceInfo } from "../types";
+import { useDeviceLinks } from "../lib/useDeviceLinks";
+import { errorMessage } from "../lib/tauri";
 
 export default function InstallMethodDialog() {
   const [source, setSource] = useState<InstallSource | null>(null);
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [selected, setSelected] = useState("");
+  const [discoveryError, setDiscoveryError] = useState("");
   const request = useRef(0);
 
   function detectDevices() {
     setDevices(null);
+    setDiscoveryError("");
     const id = ++request.current;
     void Promise.all([
-      invoke<DeviceInfo[]>("list_connected_devices").catch(() => []),
+      invoke<DeviceInfo[]>("list_connected_devices").catch(error => {
+        if (request.current === id) setDiscoveryError(errorMessage(error));
+        return [];
+      }),
       invoke<{ selected_device_udid?: string }>("get_settings").then(s => s.selected_device_udid).catch(() => undefined),
     ]).then(([list, preferred]) => {
       if (request.current !== id) return;
@@ -42,10 +49,11 @@ export default function InstallMethodDialog() {
     return () => { ++request.current; window.removeEventListener("keydown", dismiss); };
   }, [source]);
 
+  useDeviceLinks(devices, !!source && devices !== null, detectDevices);
   if (!source) return null;
 
   const detecting = devices === null;
-  const device = devices?.find(d => d.udid === selected) ?? (!selected && devices?.length === 1 ? devices[0] : null);
+  const device = devices?.find(d => d.udid.toLowerCase() === selected.toLowerCase()) ?? (!selected && devices?.length === 1 ? devices[0] : null);
   const found = !!device;
   const canWait = source !== "signing";
   const recommended = found || canWait ? "usb" : "server";
@@ -61,8 +69,10 @@ export default function InstallMethodDialog() {
         <div className="mt-1 text-xs leading-5 text-muted" role="status">
           {detecting
             ? "Ищем iPhone по USB и Wi-Fi…"
-            : found
-              ? "iPhone найден — выберите, как установить приложение."
+          : found
+          ? "iPhone найден — выберите, как установить приложение."
+          : discoveryError ? discoveryError
+          : devices?.length ? "Выберите нужный iPhone в разделе «Устройства» или подключите ранее выбранный."
               : source === "catalog" ? "Скачать можно сейчас. Для установки подключите iPhone."
               : canWait ? "Установка начнётся после подключения iPhone." : "Для подписи подключите iPhone."}
         </div>
