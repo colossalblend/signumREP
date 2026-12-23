@@ -7,9 +7,7 @@ import {
 } from "../lib/activation";
 import type { AppActivation, AppActivationItem } from "../types";
 
-function qrImageUrl(data: string, size = 200): string {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=8&data=${encodeURIComponent(data)}`;
-}
+import LocalQr from "./LocalQr";
 
 function formatTtl(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -98,9 +96,9 @@ function QrBlock({
       <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
         <div className={`grid h-[200px] w-[200px] shrink-0 place-items-center rounded-xl bg-white p-2 ${expired ? "opacity-40" : ""}`}>
           {!missing && !imgFailed && !expired ? (
-            <img
+            <LocalQr
               key={payload}
-              src={qrImageUrl(payload)}
+              value={payload}
               alt={`QR ${item.title}`}
               className="h-full w-full object-contain"
               onError={() => setImgFailed(true)}

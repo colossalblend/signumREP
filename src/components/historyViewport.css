@@ -1,0 +1,19 @@
+.history-viewport {
+  overflow: hidden auto;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  scroll-behavior: auto;
+  padding-right: 4px;
+}
+
+html.lite [data-tour="account-history"] :is(.animate-spin, .signum-progress-indeterminate) {
+  animation: none;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-tour="account-history"] :is(.animate-spin, .signum-progress-indeterminate) {
+    animation: none;
+    transform: none;
+  }
+}

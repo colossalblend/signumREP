@@ -2,6 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
+@keyframes signum-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.lite-reduce-motion) .signum-enter { animation: signum-enter 190ms ease-out backwards; }
+}
+
 /* ===================================================================
    Слой тем: токены
    -------------------------------------------------------------------

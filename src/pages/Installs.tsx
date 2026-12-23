@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { JobDelivery } from "../components/JobDelivery";
 import { ArrowDown, ArrowUp, ArrowUpCircle, ArrowUpRight, CheckCircle2, CircleDashed, Copy, Download, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2, X, XCircle } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -514,6 +515,7 @@ function JobRowImpl({ job, onChanged, canMove, demo = false }: { job: InstallJob
   }
 
   return <div className="panel p-5" data-tour={demo ? "install-job" : undefined}>
+    {!demo && job.can_redirect && canCancel && job.phase !== "shared" && job.phase !== "install" && <div className="mb-3"><JobDelivery jobId={job.id} onChanged={onChanged} /></div>}
     {canMove && job.status === "queued" && !demo && <div className="mb-3 flex justify-end gap-2">
       <button className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={busy} onClick={() => void move(-1)} aria-label={`Поднять ${job.title} в очереди`}><ArrowUp size={13} />Выше</button>
       <button className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={busy} onClick={() => void move(1)} aria-label={`Опустить ${job.title} в очереди`}><ArrowDown size={13} />Ниже</button>

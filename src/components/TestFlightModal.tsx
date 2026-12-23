@@ -55,7 +55,7 @@ export default function TestFlightModal({
     setStep("installing");
     setError("");
     try {
-      await command<string>("enqueue_catalog_install", {
+      const queued = await command<string>("enqueue_catalog_install", {
         input: {
           title: "TestFlight",
           bundle_id: TESTFLIGHT_BUNDLE_ID,
@@ -66,7 +66,7 @@ export default function TestFlightModal({
           version: null,
         },
       });
-      setStep("ready");
+      setStep(queued ? "ready" : "needs-testflight");
     } catch (e) {
       setError(errorMessage(e));
       setStep("needs-testflight");

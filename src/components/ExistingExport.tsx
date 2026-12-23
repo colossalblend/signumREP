@@ -2,7 +2,7 @@ import { Check, Download, FileArchive, FolderOpen, LoaderCircle, X } from "lucid
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatBytes } from "../lib/appData";
-import { command, errorMessage } from "../lib/tauri";
+import { alreadyActive, command, errorMessage } from "../lib/tauri";
 import CachedImage from "./CachedImage";
 import "./ExistingExport.css";
 
@@ -31,6 +31,7 @@ export function useCatalogExport() {
 
   async function enqueue(input: { title: string; [key: string]: unknown }, icon?: string) {
     if (!alive.current || pending.current) return false;
+    if (await alreadyActive({ input })) return false;
     const file = await command<ExistingFile | null>("find_existing_export", { input });
     if (!alive.current || pending.current) return false;
     if (file) {
@@ -40,8 +41,7 @@ export function useCatalogExport() {
       });
       if (!again || !alive.current) return false;
     }
-    await command<string>("enqueue_catalog_export", { input });
-    return true;
+    return !!await command<string>("enqueue_catalog_export", { input });
   }
 
   return { enqueue, dialog: prompt && createPortal(<ExistingExportDialog key={prompt.file.filename} {...prompt} onChoice={finish} />, document.body) };

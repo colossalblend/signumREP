@@ -7,6 +7,7 @@ import { useCardOpening, useTabTransition } from "../lib/cardMotion";
 import BankAltInstallModal from "../components/BankAltInstallModal";
 import LoadingSteps from "../components/LoadingSteps";
 import PageHeader from "../components/PageHeader";
+import PersonalCatalog from "../components/PersonalCatalog";
 import RollbackDialog from "../components/RollbackDialog";
 import StatusMessage from "../components/StatusMessage";
 import StoreSearch from "../components/StoreSearch";
@@ -141,6 +142,7 @@ function AccountCatalog() {
   // Старый параметр scope читается только для совместимости со ссылками.
   const scope = "catalog" as const;
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") ?? "");
+  const searchInput = useRef<HTMLInputElement>(null);
   const [storeSearching, setStoreSearching] = useState(false);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [frozenIds, setFrozenIds] = useState<string[]>([]);
@@ -500,6 +502,10 @@ function AccountCatalog() {
     // is the whole delivery. Branch before the offer machinery runs.
     const invite = app.testflight?.url?.trim();
     if (invite) {
+      if (!/^https:\/\/testflight\.apple\.com\/join\/[a-zA-Z0-9_-]{4,64}\/?$/.test(invite)) {
+        setActionError("Недействительная ссылка TestFlight. Обновите каталог.");
+        return;
+      }
       setTestFlightApp(app);
       return;
     }
@@ -749,6 +755,7 @@ function AccountCatalog() {
       setQueueBusy(false);
     }
                                                                                         
+    if (!jobId) return;
     const full = resolveAppActivation(apps.find(a => a.id === selected.app_id)?.activation);
     if (full) {
       const single = activationForInstalledVersion(full, {
@@ -1056,6 +1063,18 @@ function AccountCatalog() {
         </section>
       )}
 
+      {!tourDemo && !selectMode && (
+        <PersonalCatalog apps={apps} onSelect={id => {
+          setGroupFilter("all");
+          setCompatibilityFilter("all");
+          onSearchInput(id);
+          requestAnimationFrame(() => {
+            searchInput.current?.focus({ preventScroll: true });
+            searchInput.current?.scrollIntoView({ block: "nearest" });
+          });
+        }} />
+      )}
+
       <div className="mt-7">
         <div
           data-tour="find-input"
@@ -1063,6 +1082,7 @@ function AccountCatalog() {
         >
           <Search className="shrink-0 text-brand-300" size={19} />
           <input
+            ref={searchInput}
             type="text"
             value={effectiveSearchQuery}
             readOnly={tourDemo && !!tourTyped}

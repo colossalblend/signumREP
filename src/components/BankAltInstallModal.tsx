@@ -74,9 +74,7 @@ type Props = {
   onClose: () => void;
 };
 
-function qrImageUrl(data: string, size = 200): string {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=8&data=${encodeURIComponent(data)}`;
-}
+import LocalQr from "./LocalQr";
 
 function formatRuPhoneInput(raw: string): string {
   let digits = raw.replace(/\D/g, "");
@@ -505,11 +503,9 @@ export default function BankAltInstallModal({ bank, onClose }: Props) {
                   iPhone и ПК должны быть в одной Wi‑Fi сети.
                 </p>
                 <div className="mx-auto mt-4 grid w-[220px] place-items-center rounded-2xl bg-white p-3 shadow-lg">
-                  <img
-                    src={qrImageUrl(pageUrl!, 200)}
+                  <LocalQr
+                    value={pageUrl!}
                     alt="QR для iPhone"
-                    width={200}
-                    height={200}
                     className="rounded-xl"
                     onError={() => {
                       setQrFailed(true);

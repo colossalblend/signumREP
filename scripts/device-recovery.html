@@ -7,10 +7,23 @@
   import { createRoot } from "react-dom/client";
   import InstallMethodDialog from "../src/components/InstallMethodDialog.tsx";
   import { pickInstallMethod } from "../src/lib/installMethod.ts";
+  import { command } from "../src/lib/tauri.ts";
+  import { MemoryRouter } from "react-router-dom";
+  import { ActiveJobNotice, JobDelivery } from "../src/components/JobDelivery.tsx";
+  import PersonalCatalog from "../src/components/PersonalCatalog.tsx";
+  import HistoryViewport from "../src/components/HistoryViewport.tsx";
+  import "../src/index.css";
   window.phones = [];
   window.scans = window.reads = 0;
-  window.__TAURI_INTERNALS__ = { invoke: async command => {
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
     switch (command) {
+      case "active_install": return window.active ? ["abc", "install"] : null;
+      case "enqueue_local_install": window.local = args; return "abc";
+      case "redirect_install": window.route = args; return;
+      case "personal_ids": {
+        if (args.text !== "12345678,87654321\n12345678") throw "Некорректный список";
+        return { ids: ["12345678", "87654321"], duplicates: 1 };
+      }
       case "device_links":
         window.reads++;
         if (window.serviceDown) throw new Error("offline");
@@ -28,6 +41,15 @@
     useEffect(() => { void pickInstallMethod("catalog").then(method => { window.choice = method; }); }, []);
     return createElement(InstallMethodDialog);
   }
-  createRoot(document.getElementById("root")).render(createElement(Fixture));
+  const root = createRoot(document.getElementById("root"));
+  window.historyFor = account => root.render(createElement(HistoryViewport, {
+    key: account, account, paused: false, rows: Array.from({length: 1200}, (_, i) => ({adamId: String(10000 + i)})),
+  }, item => createElement("div", {style: {height: "64px"}}, `Приложение ${item.adamId}`)));
+  window.openStore = () => { void pickInstallMethod("catalog", "12345678").then(method => { window.choice = method; }); };
+  window.queueFile = () => command("enqueue_local_install", { path: "test.ipa", delivery: "server" });
+  window.more = () => root.render(createElement(MemoryRouter, null, createElement(ActiveJobNotice),
+    createElement(JobDelivery, {jobId:"abc", onChanged: async () => {}}),
+    createElement(PersonalCatalog, {apps:[], onSelect: id => { window.selectedId = id; }})));
+  root.render(createElement(Fixture));
 </script>
 </html>

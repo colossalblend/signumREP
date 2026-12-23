@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  Check, CheckCircle2, ChevronDown, FileArchive, FolderOpen, LoaderCircle,
+  Check, CheckCircle2, ChevronDown, FileArchive, FolderOpen, LoaderCircle, QrCode,
   Package, RefreshCw, Save, Settings2, ShieldCheck, Smartphone, Trash2, Upload, X, Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -184,10 +184,14 @@ export default function IpaSigning() {
     };
   }
 
-  async function startSign() {
+  async function startSign(shareFile = false) {
     setBusy(true);
     setError("");
     try {
+      if (shareFile) {
+        if (await command<string>("enqueue_local_install", { path: ipaPath, delivery: "server" })) navigate("/installs");
+        return;
+      }
       if (udid) {
         await command("select_device", { input: { udid } });
       }
@@ -208,7 +212,7 @@ export default function IpaSigning() {
           },
         });
       } else {
-        await command<string>("enqueue_local_install", { path: ipaPath });
+        if (!await command<string>("enqueue_local_install", { path: ipaPath })) return;
       }
       navigate("/installs");
     } catch (e) {
@@ -837,6 +841,11 @@ export default function IpaSigning() {
               ? (install ? "Подписать и установить" : "Подписать")
               : "Установить"}
         </button>
+        {ipaPath && inspect && inspect.kind !== "invalid" && !tourDemo && (
+          <button type="button" className="btn-secondary" disabled={busy || inspecting || loading} onClick={() => void startSign(true)}>
+            <QrCode size={16} /> Передать исходный IPA по QR
+          </button>
+        )}
         {needsSign && !install && !saveSigned && (
           <span className="text-xs text-amber-300/90">Выберите установку или сохранение файла</span>
         )}
