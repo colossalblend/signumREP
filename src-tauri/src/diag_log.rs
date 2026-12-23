@@ -232,21 +232,45 @@ pub fn is_active() -> bool {
     DIAG_ACTIVE.load(Ordering::Relaxed)
 }
 
-pub fn on_startup(app: &AppHandle) {
-    let manual = flag_path(app).ok().map(|p| p.is_file()).unwrap_or(false);
-    let auto = !manual;
-    let active = true;
-    DIAG_ACTIVE.store(active, Ordering::Relaxed);
-    AUTO_SESSION.store(auto, Ordering::Relaxed);
-    if let Ok(path) = log_file_path(app) {
-        if let Ok(mut slot) = LOG_PATH.lock() {
-            *slot = Some(path);
-        }
-        // Keep an unsent previous session: exit uploads run in the background
-        // and the process may close before the request finishes.
+fn opted_in(dir: &Path) -> bool {
+    dir.parent().and_then(|base| fs::read_to_string(base.join("settings.json")).ok())
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(crate::strip_utf8_bom(&raw)).ok())
+        .is_some_and(|settings| settings["auto_diag_opt_in"] == true)
+}
+
+fn select_recording(path: Option<PathBuf>, auto: bool) {
+    DIAG_ACTIVE.store(false, Ordering::Relaxed);
+    if let Ok(mut slot) = LOG_PATH.lock() {
+        *slot = path;
+        AUTO_SESSION.store(auto, Ordering::Relaxed);
+        DIAG_ACTIVE.store(slot.is_some(), Ordering::Relaxed);
     }
-    if active {
-        retry_pending_uploads(app);
+}
+
+pub fn apply_preference(app: &AppHandle, enabled: bool) {
+    if manual_recording(app) { return; }
+    let path = diag_dir(app).ok().map(|dir| dir.join("automatic.log"));
+    if enabled {
+        select_recording(path, true);
+    } else {
+        let was_auto = AUTO_SESSION.load(Ordering::Relaxed);
+        select_recording(None, false);
+        if was_auto {
+            if let Some(path) = path { let _ = fs::remove_file(path); }
+        }
+    }
+}
+
+pub fn on_startup(app: &AppHandle) {
+    let manual = manual_recording(app);
+    let consent = diag_dir(app).is_ok_and(|dir| opted_in(&dir));
+    if manual {
+        select_recording(log_file_path(app).ok(), false);
+    } else {
+        apply_preference(app, consent);
+    }
+    if consent { retry_pending_uploads(app); }
+    if is_active() {
         note(
             "session",
             &format!(
@@ -262,6 +286,7 @@ pub fn on_startup(app: &AppHandle) {
 
 /// Идёт ли запись, начатая приложением самостоятельно.
 static AUTO_SESSION: AtomicBool = AtomicBool::new(false);
+static RESTART_FOR_RECORDING: AtomicBool = AtomicBool::new(false);
 
 pub fn note(kind: &str, msg: &str) {
     if !DIAG_ACTIVE.load(Ordering::Relaxed) {
@@ -329,13 +354,9 @@ pub fn status(app: &AppHandle) -> DiagStatus {
 pub fn enable(app: &AppHandle) -> Result<(), String> {
     let flag = flag_path(app)?;
     let log = log_file_path(app)?;
-    let _ = fs::write(&flag, b"1");
-    let _ = fs::write(&log, b"");
-    if let Ok(mut slot) = LOG_PATH.lock() {
-        *slot = Some(log);
-    }
-    AUTO_SESSION.store(false, Ordering::Relaxed);
-    DIAG_ACTIVE.store(true, Ordering::Relaxed);
+    fs::write(&log, b"").map_err(|e| e.to_string())?;
+    fs::write(&flag, b"1").map_err(|e| e.to_string())?;
+    select_recording(Some(log), false);
     note(
         "session",
         &format!(
@@ -355,18 +376,9 @@ fn disable(app: &AppHandle) {
     }
 }
 
-/// Manual recording is over. The silent automatic session keeps going.
 fn resume_auto(app: &AppHandle) {
-    if let Ok(flag) = flag_path(app) {
-        let _ = fs::remove_file(flag);
-    }
-    AUTO_SESSION.store(true, Ordering::Relaxed);
-    DIAG_ACTIVE.store(true, Ordering::Relaxed);
-    if let Ok(path) = log_file_path(app) {
-        if let Ok(mut slot) = LOG_PATH.lock() {
-            *slot = Some(path);
-        }
-    }
+    disable(app);
+    apply_preference(app, diag_dir(app).is_ok_and(|dir| opted_in(&dir)));
 }
 
 fn read_log(app: &AppHandle) -> String {
@@ -408,14 +420,7 @@ async fn post_log_async(body: serde_json::Value) -> Result<(), String> {
 }
 
 fn payload(app: &AppHandle) -> serde_json::Value {
-    support_payload(
-        &read_log(app),
-        if AUTO_SESSION.load(Ordering::Relaxed) {
-            "auto-session"
-        } else {
-            "recording"
-        },
-    )
+    support_payload(&read_log(app), "recording")
 }
 
 fn support_payload(log: &str, source: &str) -> serde_json::Value {
@@ -576,7 +581,7 @@ fn retry_pending_uploads(app: &AppHandle) {
     let Ok(entries) = fs::read_dir(&dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if pending_source(&dir, &path).is_some() && entry.file_type().is_ok_and(|ty| ty.is_file()) {
+        if pending_source(&dir, &path) == Some("auto-session") && entry.file_type().is_ok_and(|ty| ty.is_file()) {
             launch_pending_upload(path);
         }
     }
@@ -604,6 +609,7 @@ pub fn run_pending_upload_mode() -> bool {
         return true;
     };
     if let Some(dir) = pending_dir() {
+        if pending_source(&dir, &path) != Some("auto-session") || !opted_in(&dir) { return true; }
         process_pending(&dir, &path, |log, source| {
             post_log_blocking(support_payload(log, source)).is_ok()
         });
@@ -914,7 +920,7 @@ pub fn report_auto_error(source: String, message: String, detail: Option<String>
 }
 
 pub async fn send_and_disable(app: &AppHandle) -> Result<(), String> {
-    if !is_active() && read_log(app).trim().is_empty() {
+    if read_log(app).trim().is_empty() {
         return Err("Запись не включена.".into());
     }
     let body = payload(app);
@@ -927,22 +933,20 @@ pub async fn send_and_disable(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn on_exit(app: &AppHandle) {
-    if !is_active() {
+    if RESTART_FOR_RECORDING.load(Ordering::Relaxed) || !DIAG_ACTIVE.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    if !AUTO_SESSION.load(Ordering::Relaxed) {
+        disable(app);
         return;
     }
     // Move this run out of the active file so the next launch can start a new
     // recording immediately. Failed uploads stay queued for the next launch.
-    let Some(path) = log_file_path(app).ok() else {
-        disable(app);
-        return;
-    };
-    let source = if AUTO_SESSION.load(Ordering::Relaxed) {
-        "auto"
-    } else {
-        "manual"
-    };
+    let Ok(dir) = diag_dir(app) else { return };
+    if !opted_in(&dir) { return; }
+    let path = dir.join("automatic.log");
     let pending = path.with_file_name(format!(
-        "session-{source}-{}-{}.pending",
+        "session-auto-{}-{}.pending",
         now_secs(),
         std::process::id()
     ));
@@ -977,6 +981,7 @@ pub fn get_diag_status(app: AppHandle) -> DiagStatus {
 #[tauri::command]
 pub fn start_diag_recording(app: AppHandle) -> Result<(), String> {
     enable(&app)?;
+    RESTART_FOR_RECORDING.store(true, Ordering::Relaxed);
     tauri::process::restart(&app.env());
     #[allow(unreachable_code)]
     Ok(())
@@ -1006,6 +1011,21 @@ mod tests {
         classify_en, dedup_key, is_technical_fault, pending_source, process_pending, redact, skip_auto,
         support_payload,
     };
+
+    #[test]
+    fn background_upload_requires_explicit_consent() {
+        let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let dir = base.join("diag");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!super::opted_in(&dir));
+        for (raw, expected) in [("{", false), (r#"{"auto_diag":true}"#, false),
+            (r#"{"auto_diag_opt_in":"true"}"#, false), (r#"{"auto_diag_opt_in":true}"#, true),
+            (r#"{"auto_diag_opt_in":false}"#, false)] {
+            std::fs::write(base.join("settings.json"), raw).unwrap();
+            assert_eq!(super::opted_in(&dir), expected);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn automatic_recording_is_a_support_report() {

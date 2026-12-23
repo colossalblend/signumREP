@@ -29,6 +29,7 @@ pub struct CredsPageSession {
 
 struct ServerInner {
     sessions: HashMap<String, CredsPageSession>,
+    host: Option<std::net::Ipv4Addr>,
     port: u16,
     running: bool,
 }
@@ -41,6 +42,7 @@ fn server_state() -> &'static Mutex<ServerInner> {
     STATE.get_or_init(|| {
         Mutex::new(ServerInner {
             sessions: HashMap::new(),
+            host: None,
             port: 0,
             running: false,
         })
@@ -321,7 +323,7 @@ async fn ensure_server_running(host: std::net::Ipv4Addr) -> Result<(), String> {
     let _start = START.lock().await;
     {
         let g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if g.running && PORT.load(Ordering::Relaxed) != 0 {
+        if g.running && g.host == Some(host) && PORT.load(Ordering::Relaxed) != 0 {
             return Ok(());
         }
     }
@@ -333,11 +335,14 @@ async fn ensure_server_running(host: std::net::Ipv4Addr) -> Result<(), String> {
     PORT.store(port, Ordering::Relaxed);
     {
         let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if g.host != Some(host) { g.sessions.clear(); }
+        g.host = Some(host);
         g.port = port;
         g.running = true;
     }
 
     tauri::async_runtime::spawn(async move {
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
         loop {
             if STOP.load(Ordering::Relaxed) || PORT.load(Ordering::Relaxed) != port {
                 break;
@@ -346,10 +351,21 @@ async fn ensure_server_running(host: std::net::Ipv4Addr) -> Result<(), String> {
             let Ok(Ok((mut socket, _))) = accept else {
                 continue;
             };
+            let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
             tauri::async_runtime::spawn(async move {
+                let _slot = slot;
                 let mut buf = vec![0u8; 8192];
-                let n = match tokio::time::timeout(Duration::from_secs(8), socket.read(&mut buf)).await {
-                    Ok(Ok(n)) if n > 0 => n,
+                let n = match tokio::time::timeout(Duration::from_secs(8), async {
+                    let mut n = 0;
+                    while n < buf.len() {
+                        let count = socket.read(&mut buf[n..]).await.ok()?;
+                        if count == 0 { return None; }
+                        n += count;
+                        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") { return Some(n); }
+                    }
+                    None
+                }).await {
+                    Ok(Some(n)) => n,
                     _ => return,
                 };
                 let req = String::from_utf8_lossy(&buf[..n]);
@@ -364,9 +380,11 @@ async fn ensure_server_running(host: std::net::Ipv4Addr) -> Result<(), String> {
                     "HTTP/1.1 {status}\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src https://manual.sovcombank.ru data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n",
                     body.as_bytes().len()
                 );
-                let _ = socket.write_all(resp.as_bytes()).await;
-                let _ = socket.write_all(body.as_bytes()).await;
-                let _ = socket.shutdown().await;
+                let _ = tokio::time::timeout(Duration::from_secs(8), async {
+                    socket.write_all(resp.as_bytes()).await?;
+                    socket.write_all(body.as_bytes()).await?;
+                    socket.shutdown().await
+                }).await;
             });
         }
         let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
