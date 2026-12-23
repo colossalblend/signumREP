@@ -1,0 +1,27 @@
+name: Desktop recovery tests
+on:
+  push:
+    branches: [ci/desktop-recovery]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - name: Run desktop tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bin signum -- --test-threads=1
