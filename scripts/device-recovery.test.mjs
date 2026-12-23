@@ -10,7 +10,7 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
-  page.on("pageerror", e => errors.push(e.message));
+  page.on("pageerror", e => { errors.push(e.message); console.error(e.message); });
   await page.goto(new URL("scripts/device-recovery.html", server.resolvedUrls.local[0]).href);
   const status = page.getByRole("status");
   await status.filter({ hasText: /iPhone не найден/ }).waitFor();
@@ -41,6 +41,7 @@ try {
   await page.getByRole("button", { name: "Закрыть" }).click();
   await page.waitForFunction(() => window.choice === "store");
   await page.evaluate(() => window.more());
+  await page.getByText("Изменить способ или iPhone").waitFor();
   assert.equal(await page.evaluate(() => window.queueFile()), "abc");
   assert.equal(await page.evaluate(() => window.local.delivery), "server");
   assert.equal(await page.evaluate(() => { window.active = true; return window.queueFile(); }), "");

@@ -50,9 +50,10 @@ fn matches_request(job: &InstallJob, input: Option<&CatalogInstallInput>, path: 
 }
 
 #[tauri::command]
-pub async fn active_install(state: State<'_, AppState>, input: Option<CatalogInstallInput>, path: Option<String>) -> Option<(String, String)> {
-    state.jobs.lock().await.values().find(|job| matches_request(job, input.as_ref(), path.as_deref().map(Path::new)))
-        .map(|job| (job.id.clone(), job.kind.clone()))
+pub async fn active_install(state: State<'_, AppState>, input: Option<CatalogInstallInput>, path: Option<String>) -> Result<Option<(String, String)>, String> {
+    let jobs = state.jobs.lock().await;
+    Ok(jobs.values().find(|job| matches_request(job, input.as_ref(), path.as_deref().map(Path::new)))
+        .map(|job| (job.id.clone(), job.kind.clone())))
 }
 
 pub(super) async fn insert(state: &AppState, job: &InstallJob) -> Result<(), String> {

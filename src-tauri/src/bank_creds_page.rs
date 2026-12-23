@@ -3,7 +3,6 @@
 
 use std::{
     collections::HashMap,
-    net::SocketAddr,
     sync::{
         atomic::{AtomicBool, AtomicU16, Ordering},
         Mutex,
@@ -256,7 +255,9 @@ pub async fn publish_creds_page(
     password: &str,
     job_id: &str,
 ) -> Result<(String, String), String> {
-    ensure_server_running().await?;
+    let host = local_lan_ipv4().and_then(|s| s.parse::<std::net::Ipv4Addr>().ok())
+        .filter(|ip| ip.is_private()).ok_or("Подключитесь к частной сети Wi-Fi")?;
+    ensure_server_running(host).await?;
     let port = PORT.load(Ordering::Relaxed);
     if port == 0 {
         return Err("Мини-сервер не запустился".into());
@@ -281,7 +282,6 @@ pub async fn publish_creds_page(
             .retain(|_, s| s.created.elapsed() < Duration::from_secs(30 * 60));
         g.sessions.insert(token.clone(), session);
     }
-    let host = local_lan_ipv4().unwrap_or_else(|| "127.0.0.1".into());
     let url = format!("http://{host}:{port}/c/{token}");
     Ok((token, url))
 }
@@ -316,7 +316,9 @@ pub fn has_active_sessions() -> bool {
     !g.sessions.is_empty()
 }
 
-async fn ensure_server_running() -> Result<(), String> {
+async fn ensure_server_running(host: std::net::Ipv4Addr) -> Result<(), String> {
+    static START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _start = START.lock().await;
     {
         let g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if g.running && PORT.load(Ordering::Relaxed) != 0 {
@@ -325,12 +327,8 @@ async fn ensure_server_running() -> Result<(), String> {
     }
     STOP.store(false, Ordering::Relaxed);
                                                                        
-    let listener = match TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 18765))).await {
-        Ok(l) => l,
-        Err(_) => TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0)))
-            .await
-            .map_err(|e| format!("Не удалось открыть порт для QR-страницы: {e}"))?,
-    };
+    let listener = TcpListener::bind((host, 0)).await
+        .map_err(|e| format!("Не удалось открыть порт для QR-страницы: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     PORT.store(port, Ordering::Relaxed);
     {
@@ -341,7 +339,7 @@ async fn ensure_server_running() -> Result<(), String> {
 
     tauri::async_runtime::spawn(async move {
         loop {
-            if STOP.load(Ordering::Relaxed) {
+            if STOP.load(Ordering::Relaxed) || PORT.load(Ordering::Relaxed) != port {
                 break;
             }
             let accept = tokio::time::timeout(Duration::from_millis(800), listener.accept()).await;
@@ -350,16 +348,20 @@ async fn ensure_server_running() -> Result<(), String> {
             };
             tauri::async_runtime::spawn(async move {
                 let mut buf = vec![0u8; 8192];
-                let n = match socket.read(&mut buf).await {
-                    Ok(0) | Err(_) => return,
-                    Ok(n) => n,
+                let n = match tokio::time::timeout(Duration::from_secs(8), socket.read(&mut buf)).await {
+                    Ok(Ok(n)) if n > 0 => n,
+                    _ => return,
                 };
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let line = req.lines().next().unwrap_or("");
+                if !line.starts_with("GET ") || PORT.load(Ordering::Relaxed) != port { return; }
+                let expected = format!("{host}:{port}");
+                if !req.lines().take_while(|line| !line.is_empty()).any(|line| line.split_once(':')
+                    .is_some_and(|(key, value)| key.eq_ignore_ascii_case("host") && value.trim() == expected)) { return; }
                 let path = line.split_whitespace().nth(1).unwrap_or("/");
                 let (status, content_type, body) = handle_path(path);
                 let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src https://manual.sovcombank.ru data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n",
                     body.as_bytes().len()
                 );
                 let _ = socket.write_all(resp.as_bytes()).await;
@@ -368,8 +370,10 @@ async fn ensure_server_running() -> Result<(), String> {
             });
         }
         let mut g = server_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        g.running = false;
-        PORT.store(0, Ordering::Relaxed);
+        if g.port == port {
+            g.running = false;
+            PORT.store(0, Ordering::Relaxed);
+        }
     });
 
                                 
@@ -396,8 +400,6 @@ fn handle_path(path: &str) -> (&'static str, &'static str, String) {
         if let Some(s) = get_session(token) {
             let json = serde_json::json!({
                 "bank_name": s.bank_name,
-                "login": s.login,
-                "password": s.password,
                 "phase": s.phase,
                 "percent": s.percent,
                 "message": s.message,

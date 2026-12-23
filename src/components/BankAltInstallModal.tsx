@@ -3,6 +3,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import LocalQr from "./LocalQr";
 import {
   bankDisplayName, bankIconUrl, bankMinIos, iosMeetsMin,
 } from "../lib/bankAlt";
@@ -73,8 +74,6 @@ type Props = {
   bank: BankKey;
   onClose: () => void;
 };
-
-import LocalQr from "./LocalQr";
 
 function formatRuPhoneInput(raw: string): string {
   let digits = raw.replace(/\D/g, "");
@@ -500,7 +499,7 @@ export default function BankAltInstallModal({ bank, onClose }: Props) {
                 <p className="text-base font-semibold text-slate-100">Сканируйте QR с iPhone</p>
                 <p className="mt-1.5 text-sm leading-5 text-slate-400">
                   Откроется страница: копирование логина/пароля и прогресс установки.
-                  iPhone и ПК должны быть в одной Wi‑Fi сети.
+                  Используйте только свою доверенную Wi‑Fi сеть: страница работает по HTTP. Никому не передавайте QR-код.
                 </p>
                 <div className="mx-auto mt-4 grid w-[220px] place-items-center rounded-2xl bg-white p-3 shadow-lg">
                   <LocalQr
