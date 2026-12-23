@@ -15,6 +15,7 @@
     version: "1.0.1", versionConfirmed: true, bytes: 101877371, folder: "C:\\Users\\User\\Downloads\\Signum",
   };
   window.__TAURI_INTERNALS__ = { invoke: async name => {
+    if (name === "active_install") return window.active ? ["example", "export"] : null;
     if (name === "find_existing_export") return window.file;
     if (name === "open_exports_folder") return ++window.opened;
     if (name === "enqueue_catalog_export") return ++window.enqueued;
