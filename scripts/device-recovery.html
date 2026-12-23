@@ -8,7 +8,7 @@
   import InstallMethodDialog from "../src/components/InstallMethodDialog.tsx";
   import { pickInstallMethod } from "../src/lib/installMethod.ts";
   import { command } from "../src/lib/tauri.ts";
-  import { MemoryRouter } from "react-router-dom";
+  import { MemoryRouter, createMemoryRouter, RouterProvider } from "react-router-dom";
   import { ActiveJobNotice, JobDelivery } from "../src/components/JobDelivery.tsx";
   import PersonalCatalog from "../src/components/PersonalCatalog.tsx";
   import HistoryViewport from "../src/components/HistoryViewport.tsx";
@@ -32,7 +32,15 @@
         window.scans++;
         if (!window.phones.length) throw new Error("iPhone не найден. Подключите устройство по USB.");
         return window.phones.map(udid => ({ udid, device_name: `Phone ${udid}`, connection: "usb" }));
-      case "get_settings": return { selected_device_udid: "A" };
+      case "get_settings": return window.testSettings ?? { selected_device_udid: "A" };
+      case "save_settings": window.testSettings = args.settings; return;
+      case "get_app_version_info": return { version: "test", build: "1", beta: false, auto_purchase_available: window.available };
+      case "get_diag_status": return { active: false, hasLog: false };
+      case "get_cache_size": return 0;
+      case "list_cached_ipas": return [];
+      case "get_ipatool_random_passphrase": return "test";
+      case "plugin:event|listen": return 1;
+      case "plugin:event|unlisten": return;
       case "report_auto_error": return;
       default: throw new Error(`Unexpected command ${command}`);
     }
@@ -42,6 +50,16 @@
     return createElement(InstallMethodDialog);
   }
   const root = createRoot(document.getElementById("root"));
+  window.showSettings = async available => {
+    window.available = available;
+    window.__TAURI_INTERNALS__.transformCallback = () => 1;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    window.testSettings ??= { downloads_dir: "downloads", exports_dir: "exports", theme: "dark",
+      auto_update: true, auto_purchase_new_apps: true, ipatool_keychain_mode: "random", ipatool_engine: "auto" };
+    const { default: Settings } = await import("../src/pages/Settings.tsx");
+    const router = createMemoryRouter([{ path: "/", element: createElement(Settings) }]);
+    root.render(createElement(RouterProvider, { router, key: String(available) }));
+  };
   window.historyFor = account => root.render(createElement(HistoryViewport, {
     key: account, account, paused: false, rows: Array.from({length: 1200}, (_, i) => ({adamId: String(10000 + i)})),
   }, item => createElement("div", {style: {height: "64px"}}, `Приложение ${item.adamId}`)));
