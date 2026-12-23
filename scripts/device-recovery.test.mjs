@@ -23,6 +23,8 @@ try {
   await page.getByText(/Phone A/).waitFor();
   await page.evaluate(() => { window.serviceDown = true; window.reads = 0; });
   await page.waitForFunction(() => window.reads > 0);
+  await status.filter({ hasText: /Служба связи с iPhone не отвечает/ }).waitFor();
+  assert.equal(await page.getByText(/^iPhone найден$/).count(), 0);
   assert.equal(await page.evaluate(() => window.scans), 3, "service error should not clear selection");
   await page.evaluate(() => { window.serviceDown = false; window.phones = []; });
   await status.filter({ hasText: /iPhone не найден/ }).waitFor();

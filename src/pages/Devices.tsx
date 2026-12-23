@@ -167,7 +167,7 @@ export default function Devices() {
     return () => { ++devicesRequest.current; ++appsRequest.current; };
   }, [refreshDevices]);
 
-  useDeviceLinks(devices, !locked && !appsLoading, () => void refreshDevices(false));
+  const linkWarning = useDeviceLinks(devices, !locked && !appsLoading, () => void refreshDevices(false));
 
   async function trust() {
     setChanging(true);
@@ -191,6 +191,7 @@ export default function Devices() {
         actions={<button className="btn-secondary" disabled={locked} onClick={() => void refreshDevices()}><RefreshCw size={15} />Обновить</button>}
       />
 
+      {linkWarning && devices.length > 0 && <p role="status" className="mt-3 text-sm text-muted">{linkWarning}</p>}
       {loading ? (
         <div className="panel mt-8 flex min-h-80 flex-col items-center justify-center gap-3">
           <LoaderCircle className="animate-spin text-brand-400" />
