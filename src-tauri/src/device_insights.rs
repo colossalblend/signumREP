@@ -45,7 +45,7 @@ pub(super) fn catalog_ios(app: &AppHandle) -> Option<String> {
     let id = selected_device_udid(app);
     let guard = DEVICE.lock().ok()?;
     let (at, device) = guard.as_ref()?;
-    if id.is_some_and(|id| id != device.udid) || at.elapsed() >= FRESH {
+    if id.is_some_and(|id| !id.eq_ignore_ascii_case(&device.udid)) || at.elapsed() >= FRESH {
         return None;
     }
     device.product_version.clone()
@@ -155,7 +155,7 @@ async fn probe_apps(app: AppHandle, udid: String) -> Option<Vec<InstalledApp>> {
         .lock()
         .ok()?
         .as_ref()
-        .filter(|(at, id, _)| id == &udid && at.elapsed() < FRESH)
+        .filter(|(at, id, _)| id.eq_ignore_ascii_case(&udid) && at.elapsed() < FRESH)
     {
         return Some(apps.clone());
     }

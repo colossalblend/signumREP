@@ -755,8 +755,7 @@ struct CatalogInstallInput {
     /// Explicit App Store build selected from `list-versions`.
     #[serde(default)]
     external_version_id: Option<String>,
-    /// Known on this Apple ID (purchase history / restore). Skip hard-fail on
-    /// store «app not found» and prefer `download -i … --purchase`.
+    /// Known on this Apple ID (purchase history / restore). Try redownload first.
     #[serde(default)]
     already_owned: bool,
     /// Happ is US-only: temporarily switch an unowned account to USA, purchase,
@@ -997,8 +996,13 @@ fn clear_account_version_cache(state: &AppState) {
     state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }
 
+const PROBE_SCHEMA: u8 = 1;
+
 #[derive(Default, Serialize, Deserialize)]
 struct AccountCatalogCache {
+    // Older files could contain a negative verdict for an HTTP 403. Require
+    // this field on disk so those verdicts cannot survive an app upgrade.
+    probe_schema: u8,
     email: String,
     saved_at: u64,
     owned: HashMap<String, Vec<JsonValue>>,
@@ -1015,7 +1019,8 @@ fn account_catalog_cache_path(app: &AppHandle, email: &str) -> Result<PathBuf, S
 }
 
 fn account_catalog_cache_matches(cache: &AccountCatalogCache, email: &str) -> bool {
-    cache.email == normalize_account_email(email)
+    cache.probe_schema == PROBE_SCHEMA
+        && cache.email == normalize_account_email(email)
         && cache.saved_at <= now()
         && now().saturating_sub(cache.saved_at) < 24 * 3600
 }
@@ -1046,6 +1051,7 @@ fn persist_account_catalog_cache(app: &AppHandle) {
     let Some(email) = state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return; };
     if stored_auth_email(app).as_deref() != Some(email.as_str()) { return; }
     let cache = AccountCatalogCache {
+        probe_schema: PROBE_SCHEMA,
         email: email.clone(),
         saved_at: now(),
         owned: state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
@@ -3170,14 +3176,14 @@ fn with_process_log(base: &str, error: &str) -> String {
     if innermost.is_empty() || innermost == base {
         return base.to_string();
     }
-    format!("{base}\n\n{marker}\n{innermost}")
+    format!("{base}\n\n{marker}\n{}", diag_log::redact(innermost))
 }
 
 fn with_technical_detail(friendly: &str, raw: &str) -> String {
     if !DETAILED_ERRORS_ENABLED.load(Ordering::Relaxed) {
         return friendly.to_string();
     }
-    let technical = technical_excerpt(raw, 1600);
+    let technical = technical_excerpt(&diag_log::redact(raw), 1600);
     if technical.is_empty() || technical == friendly {
         friendly.to_string()
     } else {
@@ -11408,6 +11414,7 @@ fn condense_log(text: &str, limit: usize) -> String {
         .filter(|line| !line.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n");
+    let body = diag_log::redact(&body);
     let total = body.chars().count();
     if total <= limit {
         return body;
@@ -19296,7 +19303,7 @@ async fn download_catalog_ipa_inner(
     let input = &input_owned;
 
     // Paths:
-    // - already_owned (история покупок): skip probe + standalone purchase → download --purchase.
+    // - already_owned (история покупок): download the existing purchase first.
     // - !in_store (REMOVED / cover из каталога): NEVER purchase. Probe ownership, then download.
     // - in_store: purchase first, soft-fail to download on «app not found».
     let account = active_account_email(app);
@@ -19327,15 +19334,7 @@ async fn download_catalog_ipa_inner(
             None,
         )
         .await;
-        let on_account = probe_version_on_account_for_catalog_version(
-            app,
-            &input.bundle_id,
-            input.app_store_id.as_deref(),
-            &JsonValue::Null,
-        )
-        .await
-        .ok_or("Не удалось проверить покупку в App Store. Проверьте подключение и вход в Apple ID, затем повторите загрузку.")?;
-        if !on_account {
+        if !account_owns_catalog_app(app, input).await? {
             return Err(format!(
                 "«{}» уже нет в App Store и нет в покупках этого Apple ID.\n\n\
                  Signum ставит только уже купленные приложения.\n\n\
@@ -19827,15 +19826,19 @@ struct TemporaryRegionGuard {
 
 /// Is this app already in the Apple ID's purchases? A non-empty version list is
 /// the only proof, and it is what lets an owned app skip the storefront move.
-async fn account_owns_catalog_app(app: &AppHandle, input: &CatalogInstallInput) -> bool {
-    probe_version_on_account_for_catalog_version(
+async fn account_owns_catalog_app(app: &AppHandle, input: &CatalogInstallInput) -> Result<bool, String> {
+    let answer = probe_version_on_account_for_catalog_version(
         app,
         &input.bundle_id,
         input.app_store_id.as_deref(),
         &JsonValue::Null,
     )
-    .await
-    .unwrap_or(false)
+    .await;
+    confirmed_ownership(answer)
+}
+
+fn confirmed_ownership(answer: Option<bool>) -> Result<bool, String> {
+    answer.ok_or_else(|| "Не удалось проверить покупку в App Store. Проверьте подключение и вход в Apple ID, затем повторите загрузку.".into())
 }
 
 /// Move the Apple ID to a storefront that sells this app, if it needs one.
@@ -19879,7 +19882,7 @@ async fn begin_temporary_region(
         .to_string();
     let target_country = match requested {
         Some(code) => {
-            if account_owns_catalog_app(app, input).await {
+            if account_owns_catalog_app(app, input).await? {
                 None
             } else {
                 Some(code)
@@ -19890,7 +19893,7 @@ async fn begin_temporary_region(
         // probe, and only an unowned one reaches the 43-storefront sweep.
         None => match storefront_missing_app(app, &guard.email, &adam_id).await {
             Some(account_region) => {
-                if account_owns_catalog_app(app, input).await {
+                if account_owns_catalog_app(app, input).await? {
                     None
                 } else {
                     storefront_selling_preferred(&adam_id, &account_region).await
@@ -26633,6 +26636,7 @@ mod tests {
     #[test]
     fn catalog_cache_is_account_bound_and_expires() {
         let mut cache = AccountCatalogCache {
+            probe_schema: PROBE_SCHEMA,
             email: "owner@example.com".into(), saved_at: now(), ..Default::default()
         };
         assert!(account_catalog_cache_matches(&cache, " Owner@Example.com "));
@@ -26730,6 +26734,16 @@ mod tests {
             &different,
             &["123456".into()]
         ));
+    }
+
+    #[test]
+    fn store_refusal_cannot_authorize_a_region_change_or_reuse_old_negative_cache() {
+        assert!(confirmed_ownership(None).is_err());
+        assert_eq!(confirmed_ownership(Some(true)), Ok(true));
+        assert_eq!(confirmed_ownership(Some(false)), Ok(false));
+        let legacy = serde_json::json!({"email":"a@example.org", "saved_at":now(),
+            "owned":{}, "probes":{"123":[]}, "pickers":{}, "pages":{}});
+        assert!(serde_json::from_value::<AccountCatalogCache>(legacy).is_err());
     }
 
     #[test]
@@ -26916,6 +26930,10 @@ Download error: storefront blocked";
         let raw = with_process_log("Не удалось скачать.", "exit=1 :: boom");
         assert!(raw.contains("Подробный лог:"));
         assert!(raw.ends_with("exit=1 :: boom"));
+        let private = r#"{"token":"secret","udid":"00008030-00000000000000AA"}"#;
+        for shown in [with_process_log("Ошибка", private), condense_log(private, 200), with_technical_detail("Ошибка", private)] {
+            assert!(!shown.contains("secret") && !shown.contains("00008030"));
+        }
         // Nothing to add.
         assert_eq!(with_process_log("База", "База"), "База");
         assert_eq!(with_process_log("База", "   "), "База");

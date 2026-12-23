@@ -270,38 +270,12 @@ impl DebugLog {
 
 fn redact_header(key: &str, val: &str) -> String {
     let k = key.to_ascii_lowercase();
-    if k == "cookie" || k == "set-cookie" {
-                                 
-        let names: Vec<&str> = val
-            .split(';')
-            .filter_map(|p| p.split('=').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        return format!("[cookies names={:?} len={}]", names, val.len());
-    }
     match k.as_str() {
         "content-type" | "accept" => val.chars().take(200).collect(),
         _ => "[hidden]".into(),
     }
 }
 
-fn body_snippet(body: &[u8], max: usize) -> String {
-    let text = String::from_utf8_lossy(body);
-    let flat: String = text
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect();
-                                                                                
-                                                                
-    let flat = crate::diag_log::redact(&flat);
-    if flat.chars().count() > max {
-        let truncated: String = flat.chars().take(max).collect();
-        format!("{truncated}…")
-    } else {
-        flat
-    }
-}
 
 #[derive(Debug)]
 pub enum HistoryError {
@@ -1023,14 +997,8 @@ impl Session {
         update_session: bool,
     ) -> Result<(u16, HeaderMap, Vec<u8>, Option<String>), HistoryError> {
                                          
-        let mut log_headers = headers.clone();
-        if let Some(c) = self.cookies.header_value() {
-            if let Ok(v) = HeaderValue::from_str(&c) {
-                log_headers.insert(COOKIE, v);
-            }
-        }
         self.debug
-            .request(method, url, &log_headers, body.as_deref());
+            .request(method, url, &headers, body.as_deref());
         crate::diag_log::http(
             method,
             url,
@@ -1072,14 +1040,7 @@ impl Session {
             .to_vec();
         self.debug
             .response(status, &headers, &bytes, location.as_deref());
-        let loc = location.as_deref().unwrap_or("");
-        crate::diag_log::http(
-            method,
-            url,
-            status,
-            &format!("loc={}", loc.chars().take(180).collect::<String>()),
-            &bytes,
-        );
+        crate::diag_log::http(method, url, status, "", &bytes);
         Ok((status, headers, bytes, location))
     }
 
@@ -1689,8 +1650,8 @@ async fn arm_2fa_pending(session: &mut Session, email: &str) -> PendingHistoryAu
             .await
             .unwrap_or((0, HeaderMap::new(), Vec::new(), None));
         session.debug.note(&format!(
-            "GET /auth ({label}) -> {st} body={}",
-            body_snippet(&raw, 200)
+            "GET /auth ({label}) -> {st} bytes={}",
+            raw.len()
         ));
         if st == 200 || st == 204 {
             session.ingest_headers(&hdrs, true);
@@ -1767,8 +1728,8 @@ async fn trigger_phone_code(session: &mut Session, phone_id: i64) -> bool {
             .map(|(s, _h, b, _)| (s, b))
             .unwrap_or((0, Vec::new()));
         session.debug.note(&format!(
-            "{method} verify/phone (sms id={phone_id}) -> {st} body={}",
-            body_snippet(&raw, 160)
+            "{method} verify/phone (sms id={phone_id}) -> {st} bytes={}",
+            raw.len()
         ));
         if st == 200 || st == 204 {
             return true;
@@ -2186,10 +2147,7 @@ async fn fetch_purchases_from_rap(
             if st1 == 200 {
                 (st1, body1)
             } else {
-                session.debug.note(&format!(
-                    "api/login first try st={st1} body={}",
-                    body_snippet(&body1, 180)
-                ));
+                session.debug.note(&format!("api/login first try st={st1} bytes={}", body1.len()));
                                                                 
                 let mut h2 = HeaderMap::new();
                 h2.insert("Accept", HeaderValue::from_static("application/json"));
@@ -2206,10 +2164,7 @@ async fn fetch_purchases_from_rap(
                 .any(|w| w.eq_ignore_ascii_case(b"<!doctype"))
             || body.windows(5).any(|w| w.eq_ignore_ascii_case(b"<html"));
         if st == 401 || st == 403 || st == 400 || st >= 500 || looks_html {
-            session.debug.note(&format!(
-                "api/login FAILED st={st} html={looks_html} body={}",
-                body_snippet(&body, 200)
-            ));
+            session.debug.note(&format!("api/login FAILED st={st} html={looks_html} bytes={}", body.len()));
             return Err(HistoryError::SessionExpired);
         }
 
@@ -2301,10 +2256,7 @@ async fn purchase_search_pages(
             )
             .await?;
         if st >= 400 {
-            session.debug.note(&format!(
-                "purchase/search HTTP {st} page={page} body={}",
-                body_snippet(&raw, 160)
-            ));
+            session.debug.note(&format!("purchase/search HTTP {st} page={page} bytes={}", raw.len()));
             if apps.is_empty() {
                                                                     
                 if st == 401 || st == 403 || st == 400 {
@@ -2618,10 +2570,7 @@ async fn verify_2fa(
             false,
         )
         .await?;
-    session.debug.note(&format!(
-        "POST verify/{label} -> {st} body={}",
-        body_snippet(&raw, 200)
-    ));
+    session.debug.note(&format!("POST verify/{label} -> {st} bytes={}", raw.len()));
 
     if st == 200 || st == 204 {
         session.ingest_headers(&headers, true);
