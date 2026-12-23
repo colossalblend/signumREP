@@ -816,7 +816,7 @@ export default function Settings() {
               aria-label="Вход в историю покупок"
             />
           </div>
-          <div className="mt-3 flex items-start justify-between gap-4 rounded-xl border border-white/[0.06] bg-black/10 p-4">
+          {appVersion?.auto_purchase_available && <div className="mt-3 flex items-start justify-between gap-4 rounded-xl border border-white/[0.06] bg-black/10 p-4">
             <span className="min-w-0">
               <span className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-medium text-slate-100">Автопокупка маскировок</span>
@@ -836,7 +836,7 @@ export default function Settings() {
               onChange={checked => setSettings(s => ({ ...s, auto_purchase_new_apps: checked }))}
               aria-label="Автопокупка маскировок (бета)"
             />
-          </div>
+          </div>}
           <div className="mt-3 flex items-start justify-between gap-4 rounded-xl border border-white/[0.06] bg-black/10 p-4">
             <span className="min-w-0">
               <span className="flex flex-wrap items-center gap-2">

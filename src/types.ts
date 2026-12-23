@@ -687,6 +687,7 @@ export interface AppVersionInfo {
   version: string;
   build: string;
   beta: boolean;
+  auto_purchase_available: boolean;
 }
 
 export interface OtaUpdateInfo {

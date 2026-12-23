@@ -75,6 +75,20 @@ try {
   await page.evaluate(() => window.historyFor("first@example.org"));
   await page.waitForFunction(() => document.querySelector(".history-viewport").scrollTop === 7209);
   assert.ok(!await page.evaluate(() => JSON.stringify(localStorage).includes("example.org")));
+  await page.evaluate(() => window.showSettings(false));
+  const purchase = page.getByRole("switch", { name: /Автопокупка маскировок/ });
+  const updates = page.getByRole("switch", { name: "Автопроверка обновлений" });
+  await page.getByText(/Signum test · build 1/).waitFor({ state: "attached" });
+  assert.equal(await page.getByText(/Автопокупка маскировок/).count(), 0);
+  assert.equal(await purchase.count(), 0);
+  await updates.click();
+  await page.getByTitle("Сохранить настройки", { exact: true }).click();
+  await page.getByText("Настройки сохранены", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.testSettings.auto_update), false);
+  assert.equal(await page.evaluate(() => window.testSettings.auto_purchase_new_apps), true);
+  await page.evaluate(() => window.showSettings(true));
+  await purchase.waitFor();
+  assert.equal(await purchase.getAttribute("aria-checked"), "true");
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

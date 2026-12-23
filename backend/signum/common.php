@@ -4504,8 +4504,8 @@ function signum_require_min_client(?array $client = null): void
 }
 function signum_auto_purchase_enabled(): bool
 {
-                                                     
-    return true;
+    // Keep older clients paused until a fixed release can opt in.
+    return false;
 }
 
 function signum_auto_purchase_items(?string $clientVersion = null): array

@@ -105,6 +105,8 @@ const ACCOUNT_VERSION_PROBE_TIMEOUT_SECS: u64 = 75;
 /// "Pick another version" must not download metadata for every historical
 /// build (VK/Mail.ru can have 80–200). Newest external IDs first.
 const ACCOUNT_VERSION_PICKER_LIMIT: usize = 12;
+// Paused for this release. Keep the saved opt-in independent of availability.
+const AUTO_PURCHASE_AVAILABLE: bool = false;
 static DETAILED_ERRORS_ENABLED: AtomicBool = AtomicBool::new(false);
 /// Вход в видимой консоли вместо скрытой (меню разработчика).
 pub(crate) static VISIBLE_LOGIN_CONSOLE: AtomicBool = AtomicBool::new(false);
@@ -426,6 +428,14 @@ struct AppSettings {
 }
 
 impl AppSettings {
+    fn preserve_managed_settings(&mut self, current: AppSettings) {
+        // Only toggle_frozen_app edits this list; the form can have a stale copy.
+        self.frozen_app_ids = current.frozen_app_ids;
+        if !AUTO_PURCHASE_AVAILABLE {
+            self.auto_purchase_new_apps = current.auto_purchase_new_apps;
+        }
+    }
+
     /// Запускать ли Signum при входе в систему.
     fn wants_autostart(&self) -> bool {
         self.background_enabled || self.launch_at_login
@@ -664,6 +674,7 @@ struct AppVersionInfo {
     version: &'static str,
     build: &'static str,
     beta: bool,
+    auto_purchase_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5588,6 +5599,7 @@ fn get_app_version_info() -> AppVersionInfo {
         version: APP_VERSION,
         build: APP_BUILD,
         beta: false,
+        auto_purchase_available: AUTO_PURCHASE_AVAILABLE,
     }
 }
 
@@ -5618,11 +5630,7 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     let mut settings = settings;
     #[cfg(windows)]
     downloads_migration::normalize(&app, &mut settings.downloads_dir)?;
-    // Список замороженных меняет только toggle_frozen_app: экран Настроек
-    // сохраняет загруженную раньше копию и иначе стёр бы свежие отметки.
-    if let Ok(current) = load_settings(&app) {
-        settings.frozen_app_ids = current.frozen_app_ids;
-    }
+    settings.preserve_managed_settings(load_settings(&app)?);
     if settings.exports_dir.trim().is_empty() {
         settings.exports_dir = default_signum_exports_dir()?.to_string_lossy().into_owned();
     }
@@ -22631,6 +22639,9 @@ async fn background_auto_purchase_store_item(
 
 /// Poll API check.php?type=auto_purchase for new App Store bank/service apps.
 async fn run_auto_purchase_watch(app: &AppHandle) -> Result<(), String> {
+    if !AUTO_PURCHASE_AVAILABLE {
+        return Ok(());
+    }
     let auto_on = load_settings(app)
         .map(|s| s.auto_purchase_new_apps)
         .unwrap_or(false);
@@ -26621,6 +26632,29 @@ mod tests {
         let mut value = serde_json::to_value(settings).unwrap();
         value["background_enabled"] = serde_json::json!(false);
         assert!(!serde_json::from_value::<AppSettings>(value).unwrap().background_enabled);
+    }
+
+    #[test]
+    fn paused_auto_purchase_preserves_the_saved_choice_on_unrelated_edits() {
+        assert!(!get_app_version_info().auto_purchase_available);
+        for saved in [true, false] {
+            let current = AppSettings {
+                auto_purchase_new_apps: saved,
+                frozen_app_ids: vec!["keep".into()],
+                ..Default::default()
+            };
+            let mut form = AppSettings {
+                auto_purchase_new_apps: !saved,
+                auto_update: true,
+                ..Default::default()
+            };
+            form.preserve_managed_settings(current);
+            let raw = serde_json::to_string(&form).unwrap();
+            let restored: AppSettings = serde_json::from_str(&raw).unwrap();
+            assert_eq!(restored.auto_purchase_new_apps, saved);
+            assert!(restored.auto_update);
+            assert_eq!(restored.frozen_app_ids, ["keep"]);
+        }
     }
 
     #[test]
