@@ -1119,7 +1119,7 @@ function AccountCatalog() {
         }} />
       )}
 
-      <div className="mt-7">
+      <div className="catalog-filters mt-7">
         <div
           data-tour="find-input"
           className="panel mt-3 flex items-center gap-3 px-4 py-3 transition focus-within:border-brand-400/40 focus-within:bg-white/[0.055]"
@@ -1220,9 +1220,12 @@ function AccountCatalog() {
           </details>
           {deviceIos && (
             <>
-              <button type="button" onClick={() => setCompatibilityFilter("all")} className={`rounded-xl px-3 py-2 text-xs font-semibold ${compatibilityFilter === "all" ? "bg-brand-500/20 text-brand-200 ring-1 ring-brand-400/30" : "bg-white/[0.04] text-slate-500 hover:text-white"}`}>Все</button>
-              <button type="button" onClick={() => setCompatibilityFilter("compatible")} className={`rounded-xl px-3 py-2 text-xs font-semibold ${compatibilityFilter === "compatible" ? "bg-emerald-400/15 text-emerald-200 ring-1 ring-emerald-400/30" : "bg-white/[0.04] text-slate-500 hover:text-white"}`}>Подходит для iOS {deviceIos}</button>
-              <button type="button" onClick={() => setCompatibilityFilter("incompatible")} className={`rounded-xl px-3 py-2 text-xs font-semibold ${compatibilityFilter === "incompatible" ? "bg-amber-400/15 text-amber-200 ring-1 ring-amber-400/30" : "bg-white/[0.04] text-slate-500 hover:text-white"}`}>Не подходит</button>
+              <button type="button" aria-pressed={compatibilityFilter === "all"} onClick={() => setCompatibilityFilter("all")}
+                className={`rounded-xl px-3 py-2 text-xs font-semibold ${compatibilityFilter === "all" ? "bg-brand-500/20 text-brand-200 ring-1 ring-brand-400/30" : "bg-white/[0.04] text-slate-500 hover:text-white"}`}>Все</button>
+              <button type="button" aria-pressed={compatibilityFilter === "compatible"} onClick={() => setCompatibilityFilter("compatible")}
+                className={`catalog-filter-fit rounded-xl px-3 py-2 text-xs font-semibold ${compatibilityFilter === "compatible" ? "bg-emerald-400/15 text-emerald-200 ring-1 ring-emerald-400/30" : "bg-white/[0.04] text-slate-500 hover:text-white"}`}>Подходит для iOS {deviceIos}</button>
+              <button type="button" aria-pressed={compatibilityFilter === "incompatible"} onClick={() => setCompatibilityFilter("incompatible")}
+                className={`catalog-filter-miss rounded-xl px-3 py-2 text-xs font-semibold ${compatibilityFilter === "incompatible" ? "bg-amber-400/15 text-amber-200 ring-1 ring-amber-400/30" : "bg-white/[0.04] text-slate-500 hover:text-white"}`}>Не подходит</button>
             </>
           )}
         </div>

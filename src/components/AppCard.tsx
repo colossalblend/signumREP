@@ -83,7 +83,7 @@ function AppCard(
       onBlur={() => onPreview?.(null)} style={{ "--card-accent": accent } as React.CSSProperties}>
       <div className="card-light pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full opacity-20 blur-3xl transition-opacity duration-300 group-hover:opacity-35" style={{ background: accent }} />
       <div className="flex items-start justify-between gap-1">
-        <div className="relative h-[86px] w-[86px] shrink-0">
+        <div className="catalog-art relative h-[86px] w-[86px] shrink-0">
           <div className="card-light absolute inset-2 translate-y-3 rounded-[24px] opacity-30 blur-xl" style={{ background: accent }} />
           <div className="card-light absolute inset-1 translate-x-2 translate-y-2 rounded-[22px] bg-black/35" />
           {showIcon ? (
@@ -98,10 +98,10 @@ function AppCard(
               className="relative h-[78px] w-[78px] rounded-[20px] object-cover drop-shadow-icon-lg ring-1 ring-white/20"
             />
           ) : (
-            <div className="relative grid h-[78px] w-[78px] place-items-center rounded-[20px] bg-brand-gradient text-3xl font-black drop-shadow-icon-lg">{app.title.slice(0, 1)}</div>
+            <div className="catalog-monogram relative grid h-[78px] w-[78px] place-items-center rounded-[20px] bg-brand-gradient text-3xl font-black drop-shadow-icon-lg">{app.title.slice(0, 1)}</div>
           )}
         </div>
-        <div className="flex flex-col items-end gap-1.5">
+        <div className="catalog-badges flex flex-col items-end gap-1.5">
           <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${badgeStyles[badge]}`}>
             <BadgeIcon size={11} />{badgeLabels[badge]}
           </span>
@@ -115,7 +115,7 @@ function AppCard(
 
       <div className="mt-6 pb-10">
         <h3 className="line-clamp-2 break-words text-lg font-bold leading-snug tracking-tight text-white">{app.title}</h3>
-        <p className="mt-1 text-xs tabular-nums text-slate-500">{version}</p>
+        <p className="catalog-version mt-1 text-xs tabular-nums text-slate-500">{version}</p>
       </div>
       <button
         type="button"
@@ -173,7 +173,7 @@ function AppCard(
             {selected ? <Check size={15} /> : <span className="h-3.5 w-3.5 rounded border border-current" />}
           </span>
         ) : (
-          <span className="card-corner-btn bg-white/[0.055] text-brand-300 group-hover:bg-brand-500 group-hover:text-white group-focus-visible:bg-brand-500 group-focus-visible:text-white"><ArrowUpRight size={15} className="transition-transform duration-200 group-hover:-translate-y-px group-hover:translate-x-px" /></span>
+          <span className="card-corner-btn catalog-launch bg-white/[0.055] text-brand-300 group-hover:bg-brand-500 group-hover:text-white group-focus-visible:bg-brand-500 group-focus-visible:text-white"><ArrowUpRight size={15} className="transition-transform duration-200 group-hover:-translate-y-px group-hover:translate-x-px" /></span>
         )}
       </div>
     </div>
