@@ -6,6 +6,9 @@ import { useBlocker, useNavigate, useSearchParams } from "react-router-dom";
 import BonjourNotice from "../components/BonjourNotice";
 import { DiagnosticCenter, CleanupSummary } from "../components/DiagnosticCenter";
 import PageHeader from "../components/PageHeader";
+import PersonalCatalog from "../components/PersonalCatalog";
+import FontChoice from "../components/FontChoice";
+import { saveWithUiFont } from "../lib/uiFont";
 import SettingsTransfer from "../components/SettingsTransfer";
 import ToggleSwitch from "../components/ToggleSwitch";
 import { AccentChoice, DesignChoice } from "../components/Personalization";
@@ -105,6 +108,7 @@ function settingsSnapshot(s: AppSettings): string {
     theme: s.theme,
     design: resolveDesign(s.design),
     accent: s.accent ?? "",
+    ui_font: s.ui_font ?? "",
     auto_update: s.auto_update,
     auto_purchase_new_apps: !!s.auto_purchase_new_apps,
     auto_resign_before_expiry: !!s.auto_resign_before_expiry,
@@ -159,6 +163,7 @@ export default function Settings() {
   const [appVersion, setAppVersion] = useState<AppVersionInfo | null>(null);
   const [randomPassphrase, setRandomPassphrase] = useState("");
   const [cachedIpas, setCachedIpas] = useState<CachedIpa[]>([]);
+  const [cacheState, setCacheState] = useState<"loading" | "ready" | "error">("loading");
   const [devMenuUnlocked, setDevMenuUnlocked] = useState(() => sessionStorage.getItem("signum-dev-menu") === "1");
   const devMenuClicks = useRef(0);
   // Смена движка обесценивает сохранённую сессию: у каждого свой формат файла
@@ -188,7 +193,7 @@ export default function Settings() {
   savedAppearanceRef.current = savedSettings;
   const appearanceKey = JSON.stringify([
     settings.logo_animation, settings.panel_animation,
-    settings.theme, settings.design, settings.accent, settings.lite_design, settings.lite_static_loaders,
+    settings.theme, settings.design, settings.accent, settings.ui_font, settings.lite_design, settings.lite_static_loaders,
     settings.lite_reduce_motion, settings.lite_simple_scrolling, settings.lite_disable_blur,
     settings.lite_disable_shadows, settings.lite_flat_backgrounds,
   ]);
@@ -228,17 +233,30 @@ export default function Settings() {
     }
   }, []);
 
+  // Reading IPA metadata and querying the iPhone must not delay the settings form.
   useEffect(() => {
+    let active = true;
+    void Promise.all([
+      command<number>("get_cache_size").catch(() => null),
+      command<CachedIpa[]>("list_cached_ipas").catch(() => null),
+    ]).then(([bytes, ipas]) => {
+      if (!active) return;
+      if (bytes !== null) setCache(formatBytes(bytes));
+      if (ipas) setCachedIpas(ipas);
+      setCacheState(ipas ? "ready" : "error");
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     Promise.all([
       command<AppSettings>("get_settings"),
-      // Второстепенные данные не должны ронять весь экран: при сбое одного
-      // вызова раньше не показывались и сами настройки.
-      command<number>("get_cache_size").catch(() => null),
-      command<CachedIpa[]>("list_cached_ipas").catch(() => [] as CachedIpa[]),
       command<AppVersionInfo>("get_app_version_info").catch(() => null),
       command<{ active: boolean; hasLog: boolean }>("get_diag_status").catch(() => ({ active: false, hasLog: false })),
     ])
-      .then(async ([s, bytes, ipas, versionInfo, diag]) => {
+      .then(async ([s, versionInfo, diag]) => {
+        if (!active) return;
         const mode: IpatoolKeychainMode = s.ipatool_keychain_mode === "custom" ? "custom" : "random";
         const engine: IpatoolEngine = ipatoolEngines.some(e => e.mode === s.ipatool_engine)
           ? s.ipatool_engine
@@ -248,15 +266,14 @@ export default function Settings() {
         setSavedSettings(next);
         setDetailedErrors(s.detailed_errors);
         applyAppearance(s);
-        if (bytes !== null) setCache(formatBytes(bytes));
-        setCachedIpas(ipas);
         if (versionInfo) setAppVersion(versionInfo);
         setDiagActive(!!diag.active);
         setDiagHasLog(!!diag.hasLog);
         await loadRandomPassphrase(mode);
       })
-      .catch(e => setMessage(errorMessage(e)))
-      .finally(() => setBusy(false));
+      .catch(e => { if (active) setMessage(errorMessage(e)); })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
   }, [loadRandomPassphrase]);
 
   useEffect(() => {
@@ -347,7 +364,8 @@ export default function Settings() {
   async function save() {
     setBusy(true);
     try {
-      await command<void>("save_settings", { settings });
+      await saveWithUiFont(savedSettings?.ui_font ?? "", settings.ui_font ?? "",
+        () => command<void>("save_settings", { settings }));
       setSavedSettings(settings);
       setDetailedErrors(settings.detailed_errors);
       applyAppearance(settings);
@@ -401,6 +419,7 @@ export default function Settings() {
       const bytes = await command<number>("get_cache_size");
       setCache(formatBytes(bytes));
       setCachedIpas([]);
+      setCacheState("ready");
       setMessage(artworkCleared ? "Кэш очищен" : "Загрузки очищены. Не удалось очистить кэш изображений.");
     } catch (e) {
       setMessage(errorMessage(e));
@@ -553,6 +572,8 @@ export default function Settings() {
           </div>
         </div>
       </section>
+
+      <PersonalCatalog />
 
       <section className="panel mt-5 p-6">
         <SectionTitle icon={<KeyRound />} title="Вход и загрузка приложений" />
@@ -720,7 +741,7 @@ export default function Settings() {
       </section>
 
       <section className="panel mt-5 p-6" data-section="personalization">
-        <SectionTitle icon={<Palette />} title="Дизайн и цвет" />
+        <SectionTitle icon={<Palette />} title="Дизайн, цвет и шрифт" />
         <p className="mt-3 text-xs leading-5 text-slate-500">
           Видно сразу. Чтобы оставить — сохраните настройки.
         </p>
@@ -734,6 +755,8 @@ export default function Settings() {
             onChange={accent => setSettings(s => ({ ...s, accent }))}
           />
         </div>
+        <FontChoice value={settings.ui_font ?? ""} windows={isWindowsClient()} disabled={busy}
+          onChange={ui_font => setSettings(s => ({ ...s, ui_font }))} />
       </section>
 
       <div className="mt-5 grid gap-5 md:grid-cols-2">
@@ -882,7 +905,11 @@ export default function Settings() {
             <div className="mt-1 text-xl font-bold">{cache}</div>
           </div>
           <div className="mt-3 max-h-64 space-y-2 overflow-y-auto pr-1">
-            {cachedIpas.length === 0 ? (
+            {cacheState !== "ready" ? (
+              <p className="p-4 text-center text-xs text-muted" role="status">
+                {cacheState === "loading" ? "Проверяем сохранённые IPA…" : "Не удалось прочитать папку загрузок."}
+              </p>
+            ) : cachedIpas.length === 0 ? (
               <div className="rounded-xl border border-white/[0.05] bg-black/10 p-4 text-center text-xs text-slate-600">
                 Сохранённых файлов пока нет
               </div>
@@ -925,7 +952,7 @@ export default function Settings() {
             </div>
           )}
           <div className="mt-3 flex gap-2">
-            <button className="btn-secondary flex-1" onClick={() => void clear()}><Trash2 size={15} />Очистить</button>
+            <button className="btn-secondary flex-1" disabled={busy || cacheState === "loading"} onClick={() => void clear()}><Trash2 size={15} />Очистить</button>
             <button className="btn-secondary flex-1" onClick={() => void update()}><RefreshCw size={15} />Проверить</button>
           </div>
           <CleanupSummary />

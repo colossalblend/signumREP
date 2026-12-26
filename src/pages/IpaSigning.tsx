@@ -1,4 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
+import { Channel } from "@tauri-apps/api/core";
 import {
   Check, CheckCircle2, ChevronDown, FileArchive, FolderOpen, LoaderCircle, QrCode,
   Package, RefreshCw, Save, Settings2, ShieldCheck, Smartphone, Trash2, Upload, X, Zap,
@@ -8,7 +9,6 @@ import { readAppleAuth } from "../lib/appleAccounts";
 import { useNavigate } from "react-router-dom";
 import AutoResignPanel from "../components/AutoResignPanel";
 import Checkbox from "../components/Checkbox";
-import PageHeader from "../components/PageHeader";
 import { command, errorMessage } from "../lib/tauri";
 import { tourIpaDecrypted, useTourDemo } from "../lib/tourStore";
 import type { AuthStatus, DeviceInfo, IpaInspect, SavedCertInfo, SignOptions } from "../types";
@@ -43,6 +43,8 @@ export default function IpaSigning() {
   const [ipaPath, setIpaPath] = useState("");
   const [inspect, setInspect] = useState<IpaInspect | null>(null);
   const [inspecting, setInspecting] = useState(false);
+  const [minimum, setMinimum] = useState("");
+  const [fileError, setFileError] = useState("");
   const [install, setInstall] = useState(true);
   const [saveSigned, setSaveSigned] = useState(false);
   const [outputDir, setOutputDir] = useState("");
@@ -130,24 +132,30 @@ export default function IpaSigning() {
   }, [ipaPath, inspect, needsSign, signingReady, install, udid, saveSigned, options]);
 
   async function chooseIpa() {
-    const path = await open({
-      multiple: false,
-      directory: false,
-      filters: [{ name: "IPA", extensions: ["ipa"] }],
-    });
-    if (typeof path === "string") {
+    try {
+      const path = await open({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "IPA", extensions: ["ipa"] }],
+      });
+      if (typeof path !== "string") return;
       setIpaPath(path);
       setInspect(null);
+      setFileError("");
       setError("");
+      setMinimum("");
       setInspecting(true);
+      const onMinimum = new Channel<string>();
+      onMinimum.onmessage = value => setMinimum(value);
       try {
-        const report = await command<IpaInspect>("inspect_ipa", { path });
-        setInspect(report);
-      } catch (e) {
-        setError(errorMessage(e));
+        setInspect(await command<IpaInspect>("inspect_ipa", { path, onMinimum }));
       } finally {
-        setInspecting(false);
+        onMinimum.onmessage = () => {};
       }
+    } catch (e) {
+      setFileError(errorMessage(e));
+    } finally {
+      setInspecting(false);
     }
   }
 
@@ -224,66 +232,41 @@ export default function IpaSigning() {
 
   const ipaName = ipaPath ? ipaPath.replace(/^.*[\\/]/, "") : "";
 
-  return (
-    <div className="mx-auto max-w-6xl p-7 lg:p-9">
-      <PageHeader
-        title="IPA-файл"
-        subtitle="Выберите файл на компьютере. Signum покажет, что с ним делать."
-        actions={
-          <button type="button" className="btn-secondary" onClick={() => void refresh(true)} disabled={loading || busy}>
-            <RefreshCw size={15} className={loading ? "animate-spin" : undefined} />
-            Обновить
-          </button>
-        }
-      />
-
-      <AutoResignPanel busy={busy} />
-
-      <section data-tour="ipa-file" className="panel mt-8 p-5">
-        <div className="flex items-center gap-2 font-bold">
-          <FileArchive size={18} className="text-brand-300" />
-          Файл
-        </div>
-        {!ipaPath && !shownInspect && !inspecting ? (
-          <div className="mt-4 flex flex-col items-center rounded-xl border border-dashed border-white/10 bg-black/10 px-6 py-8 text-center">
-            <div className="rounded-2xl bg-white/5 p-3.5 text-slate-500"><FileArchive size={26} /></div>
-            <h3 className="mt-3 text-sm font-bold text-theme">Файл не выбран</h3>
-            <p className="mt-1.5 max-w-md text-xs leading-5 text-slate-500">
-              Укажите .ipa на компьютере — Signum проверит, подписан ли он, и предложит установить на iPhone или сохранить.
-              Нет файла — скачайте приложение из Каталога.
-            </p>
-            <div className="mt-4 flex flex-wrap justify-center gap-2">
-              <button type="button" className="btn-primary" onClick={() => void chooseIpa()}>
-                <Upload size={16} />
-                Выбрать файл
-              </button>
-              <button type="button" className="btn-secondary" onClick={() => navigate("/")}>
-                Открыть Каталог
-              </button>
+  return <>
+    <button type="button" className="btn-secondary sg-focus" onClick={() => void refresh(true)} disabled={loading || busy}>
+      <RefreshCw size={16} aria-hidden className={loading ? "motion-safe:animate-spin" : undefined} />
+      Обновить
+    </button>
+    <div className="min-w-0 w-full">
+      <section data-tour="ipa-file" className="sg-surface sg-enter p-5">
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex min-w-0 flex-1 basis-64 items-center gap-4">
+            <span className="sg-emblem"><FileArchive size={22} aria-hidden /></span>
+            <div className="min-w-0">
+              <h2 className="break-words text-base font-semibold"><bdi>{ipaName || "Файл с компьютера"}</bdi></h2>
+              {!ipaPath && !shownInspect && <p className="mt-1 text-sm text-muted">Signum проверит, нужна ли подпись.</p>}
+              {inspecting && <p role="status" className="mt-1 flex items-center gap-2 text-sm text-muted">
+                <LoaderCircle className="motion-safe:animate-spin" size={16} aria-hidden />
+                {minimum ? `Минимальная iOS ${minimum} · Проверяем подпись…` : "Проверяем файл…"}
+              </p>}
             </div>
           </div>
-        ) : (
-        <div className="mt-4 flex flex-wrap items-center gap-3">
-          <button type="button" className="btn-secondary" onClick={() => void chooseIpa()}>
-            <Upload size={16} />
-            Выбрать файл
-          </button>
-          {ipaPath && (
-            <button type="button" className="btn-secondary px-3" onClick={() => { setIpaPath(""); setInspect(null); }} title="Очистить">
-              <X size={15} />
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={ipaPath || shownInspect ? "btn-secondary" : "btn-primary"}
+              disabled={busy || inspecting} onClick={() => void chooseIpa()}>
+              <FolderOpen size={16} aria-hidden />{ipaPath || shownInspect ? "Выбрать другой" : "Выбрать IPA"}
             </button>
-          )}
-        </div>
-        )}
-        {ipaName && (
-          <p className="mt-3 break-all text-xs text-slate-400">{ipaName}</p>
-        )}
-        {inspecting && (
-          <div className="mt-4 flex items-center gap-2 text-sm text-slate-500">
-            <LoaderCircle className="animate-spin text-brand-400" size={16} />
-            Смотрим файл…
+            {ipaPath ? (
+              <button type="button" className="btn-secondary px-3" title="Снять выбор" aria-label="Снять выбор IPA"
+                disabled={busy || inspecting} onClick={() => { setIpaPath(""); setInspect(null); setFileError(""); }}>
+                <X size={16} aria-hidden />
+              </button>
+            ) : !shownInspect && (
+              <button type="button" className="btn-secondary" onClick={() => navigate("/")}>Открыть Каталог</button>
+            )}
           </div>
-        )}
+        </div>
+        {fileError && <p role="alert" className="sg-note mt-4">{fileError}</p>}
         {shownInspect && (
           <div className={`mt-4 rounded-xl border px-4 py-3 ${
             shownInspect.kind === "invalid"
@@ -312,6 +295,8 @@ export default function IpaSigning() {
           </div>
         )}
       </section>
+
+      <AutoResignPanel busy={busy} />
 
       {needsSign && (
       <section data-tour="ipa-cert" className="panel mt-5 p-5">
@@ -827,7 +812,7 @@ export default function IpaSigning() {
         )}
       </section>}
 
-      <div className="mt-5 flex flex-wrap items-center gap-3">
+      {shownInspect && <div className="mt-5 flex flex-wrap items-center gap-3">
         <button
           type="button"
           className="btn-primary"
@@ -852,7 +837,7 @@ export default function IpaSigning() {
         {!needsSign && inspect && inspect.kind !== "invalid" && !udid && (
           <span className="text-xs text-muted">Установка после подключения iPhone</span>
         )}
-      </div>
+      </div>}
 
       {error && (
         <div className="mt-5 rounded-xl border border-amber-400/25 bg-amber-400/[0.06] p-4 text-sm text-slate-300">
@@ -860,7 +845,7 @@ export default function IpaSigning() {
         </div>
       )}
     </div>
-  );
+  </>;
 }
 
 /// Сколько ещё проживёт профиль подписи. У бесплатной учётки это неделя,

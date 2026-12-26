@@ -1,7 +1,7 @@
-import { ArrowDownToLine, ArrowDownWideNarrow, Archive, CheckCircle2, FileArchive, FolderOpen, HardDrive, Info, Plus, RefreshCw, Search, Smartphone, X } from "lucide-react";
+import { ArrowDownToLine, Archive, CheckCircle2, FileArchive, FolderOpen, HardDrive, Info, Plus, RefreshCw, Search, Smartphone, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import PageHeader from "../components/PageHeader";
+import SortPicker from "../components/SortPicker";
 import { formatBytes } from "../lib/appData";
 import { iosSupport, validIosVersion } from "../lib/catalogVersions";
 import { command, errorMessage } from "../lib/tauri";
@@ -59,12 +59,13 @@ export default function IpaLibrary() {
   const [device, setDevice] = useState<{ phone?: DeviceInfo; label: string }>({ label: "Проверяем подключение…" });
   const [query, setQuery] = useState("");
   const [source, setSource] = useState<"all" | "exports" | "added">("all");
-  const [sort, setSort] = useState("name");
+  const [sort, setSort] = useState<"name" | "size">("name");
   const [busy, setBusy] = useState("refresh");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const active = useRef(false);
   const mounted = useRef(false);
+  const phoneRequest = useRef(0);
 
   const refresh = useCallback(async (action: "refresh" | "add" | "forget", forget?: string) => {
     if (active.current) return;
@@ -73,11 +74,12 @@ export default function IpaLibrary() {
     setError("");
     setNotice("");
     try {
-      const [data, current] = await Promise.all([
-        command<Library>("ipa_library_list", { add: action === "add", forget: forget ?? null }),
-        connectedPhone().catch(() => ({ label: "Не удалось проверить iPhone. Обновите список" })),
-      ]);
-      setDevice(current);
+      // The IPA already knows its minimum iOS; device discovery only adds the comparison.
+      const request = ++phoneRequest.current;
+      setDevice({ label: "Проверяем подключение…" });
+      void connectedPhone().catch(() => ({ label: "Не удалось проверить iPhone. Обновите список" }))
+        .then(current => { if (mounted.current && phoneRequest.current === request) setDevice(current); });
+      const data = await command<Library>("ipa_library_list", { add: action === "add", forget: forget ?? null });
       setLibrary(data);
       if (forget) setNotice("Убрано из списка. Файл остался на диске. Чтобы вернуть его, нажмите «Добавить IPA».");
       if (action === "add") { setQuery(""); setSource("all"); }
@@ -137,17 +139,16 @@ export default function IpaLibrary() {
       || (b.info?.version || "").localeCompare(a.info?.version || "", "ru", { numeric: true }));
   }, [library, query, source, sort]);
 
-  return (
-    <div className="ipa-library mx-auto max-w-6xl p-7 lg:p-9">
-      <PageHeader title="Медиатека IPA" subtitle="Файлы из папки экспорта Signum и IPA, которые вы добавили с компьютера."
-        actions={<>
-          <button type="button" className="btn-secondary" disabled={!!busy} onClick={() => void refresh("refresh")}>
-            <RefreshCw size={16} aria-hidden />{busy === "refresh" ? "Обновляем…" : "Обновить"}
-          </button>
-          <button type="button" className="btn-primary" disabled={!!busy} onClick={() => void refresh("add")}>
-            <Plus size={16} aria-hidden />{busy === "add" ? "Добавляем…" : "Добавить IPA"}
-          </button>
-        </>} />
+  return <>
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className="btn-secondary sg-focus px-3" disabled={!!busy} onClick={() => void refresh("refresh")}>
+        <RefreshCw size={16} aria-hidden />{busy === "refresh" ? "Обновляем…" : "Обновить"}
+      </button>
+      <button type="button" className="btn-primary sg-focus px-3" disabled={!!busy} onClick={() => void refresh("add")}>
+        <Plus size={16} aria-hidden />{busy === "add" ? "Добавляем…" : "Добавить IPA"}
+      </button>
+    </div>
+    <div className="ipa-library w-full">
       <section className="sg-surface sg-enter ipa-overview" aria-label="Сводка медиатеки">
         <div className="ipa-summary">
           <div className="ipa-stack" aria-hidden>
@@ -176,11 +177,7 @@ export default function IpaLibrary() {
           <input type="search" className="field" value={query} placeholder="Название, версия или файл"
             onChange={event => setQuery(event.target.value)} />
         </label>
-        <label className="ipa-sort"><ArrowDownWideNarrow size={16} aria-hidden /><span className="sr-only">Сортировка</span>
-          <select className="field" value={sort} onChange={event => setSort(event.target.value)}>
-            <option value="name">По имени</option><option value="size">По размеру</option>
-          </select>
-        </label>
+        <SortPicker value={sort} onChange={setSort} options={[["name", "По имени"], ["size", "По размеру"]] as const} />
       </div>
       {error && <p role="alert" className="sg-note sg-enter"><Info size={16} aria-hidden />{error}</p>}
       <div role="status" className="ipa-library-status">
@@ -236,5 +233,5 @@ export default function IpaLibrary() {
         })}
       </ul>
     </div>
-  );
+  </>;
 }

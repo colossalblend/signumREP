@@ -1,10 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  BadgeCheck, LayoutGrid, Library, Maximize2, Minus, MonitorSmartphone, Settings,
+  BadgeCheck, LayoutGrid, Maximize2, Minus, MonitorSmartphone, Settings,
   ShieldAlert, Smartphone, UserRound, X,
 } from "lucide-react";
 import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Link, matchPath, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { SignumLogo } from "./SignumLogo";
 import QuickAccount from "./QuickAccount";
 import { applyAppearance } from "../lib/appearance";
@@ -32,7 +32,6 @@ import { useOpenedFiles } from "../lib/openedFiles";
 const nav = [
   ["/", "Каталог", LayoutGrid, "nav-catalog"],
   ["/ipa-signing", "IPA-файл", BadgeCheck, "nav-ipa"],
-  ["/library", "Медиатека IPA", Library, "nav-library"],
   ["/devices", "Устройства", Smartphone, "nav-devices"],
   ["/account", "Аккаунт", UserRound, "nav-account"],
   ["/installs", "Установки", MonitorSmartphone, "nav-installs"],
@@ -111,6 +110,7 @@ export default function Layout() {
   // Прокручивается <main>, а не window: без сброса новая страница открывалась
   // на прокрутке предыдущей (например, «О приложении» снизу Настроек — в самом низу).
   const { pathname } = useLocation();
+  const navPath = matchPath("/library", pathname) ? "/ipa-signing" : pathname;
   useEffect(() => { if (pathname !== "/") startupReady("catalog"); }, [pathname]);
   const mainRef = useRef<HTMLElement>(null);
   const asideRef = useRef<HTMLElement>(null);
@@ -201,18 +201,20 @@ export default function Layout() {
         </DragRegion>
 
         <nav className="app-nav mt-5 space-y-1.5" data-no-drag>
-          {nav.map(([to, label, Icon, anchor]) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === "/"}
-              data-tour={anchor}
-              className={({ isActive }) =>
-                `nav-item flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition ${isActive ? "nav-link-active" : "nav-link hover:bg-black/5 dark:hover:bg-white/[0.04]"}`}
-            >
-              <Icon size={18} strokeWidth={2} />{label}
-            </NavLink>
-          ))}
+          {nav.map(([to, label, Icon, anchor]) => {
+            const active = !!matchPath(to, navPath);
+            return (
+              <Link
+                key={to}
+                to={to}
+                aria-current={active ? "page" : undefined}
+                data-tour={anchor}
+                className={`nav-item flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition ${active ? "nav-link-active" : "nav-link hover:bg-black/5 dark:hover:bg-white/[0.04]"}`}
+              >
+                <Icon size={18} strokeWidth={2} />{label}
+              </Link>
+            );
+          })}
         </nav>
 
         <div className="mt-auto" data-no-drag>

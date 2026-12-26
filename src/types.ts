@@ -670,6 +670,7 @@ export interface AppSettings {
   design?: "default" | "win11" | "";
   /** Акцентный цвет «#rrggbb»; пусто — фирменный цвет Signum. */
   accent?: string;
+  ui_font?: string;
 }
 
 export interface InstallServerState {

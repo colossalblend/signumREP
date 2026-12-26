@@ -253,7 +253,22 @@ fn dict_str(dict: &plist::Dictionary, key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn inspect_ipa_file(path: &Path) -> IpaInspect {
+// Filter in the central directory first, but still require each selected entry to open.
+fn readable_names(archive: &mut ZipArchive<std::fs::File>, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut names = Vec::new();
+    for i in 0..archive.len() {
+        let Some(Ok(name)) = archive.name_for_index(i) else { continue };
+        let candidate = if name.contains('\\') { wanted(&name.replace('\\', "/")) } else { wanted(&name) };
+        if !candidate { continue; }
+        let Ok(entry) = archive.by_index(i) else { continue };
+        let Ok(name) = entry.name() else { continue };
+        let name = name.replace('\\', "/");
+        if wanted(&name) { names.push(name); }
+    }
+    names
+}
+
+pub fn inspect_ipa_file(path: &Path, on_minimum: impl FnOnce(&str)) -> IpaInspect {
     if !path.is_file() {
         return IpaInspect {
             kind: "invalid".into(),
@@ -294,21 +309,9 @@ pub fn inspect_ipa_file(path: &Path) -> IpaInspect {
         }
     };
 
-    let mut plist_name: Option<String> = None;
-    let mut names: Vec<String> = Vec::new();
-    for i in 0..archive.len() {
-        if let Ok(entry) = archive.by_index(i) {
-            let Ok(name) = entry.name() else { continue };
-            let name = name.replace('\\', "/");
-            names.push(name.clone());
-            if name.starts_with("Payload/")
-                && name.ends_with(".app/Info.plist")
-                && name.matches('/').count() == 2
-            {
-                plist_name = Some(name);
-            }
-        }
-    }
+    let plist_name = readable_names(&mut archive, |name| {
+        name.starts_with("Payload/") && name.ends_with(".app/Info.plist") && name.matches('/').count() == 2
+    }).pop();
     let Some(plist_name) = plist_name else {
         return IpaInspect {
             kind: "invalid".into(),
@@ -366,19 +369,28 @@ pub fn inspect_ipa_file(path: &Path) -> IpaInspect {
             ..Default::default()
         };
     };
+    // Report the requirement before decompressing the much larger executable.
+    // Only the completed report determines whether signing/installation is allowed.
+    let min_ios = dict.as_ref().and_then(|dict| dict_str(dict, "MinimumOSVersion"))
+        .filter(|value| crate::valid_min_ios(value));
+    if let Some(minimum) = &min_ios { on_minimum(minimum); }
     let app_dir = plist_name.trim_end_matches("Info.plist");
     let exe_name = format!("{app_dir}{exe}");
+    let exe_suffix = format!("/{exe}");
+    let names = readable_names(&mut archive, |name| {
+        name.starts_with(app_dir) && (name.ends_with(&exe_suffix) || name.ends_with(".appex/Info.plist"))
+    });
     let exe_name = if names.iter().any(|n| n == &exe_name) {
         exe_name
     } else {
         names
             .iter()
-            .find(|n| n.starts_with(app_dir) && n.ends_with(&format!("/{exe}")))
+            .find(|n| n.ends_with(&exe_suffix))
             .cloned()
             .unwrap_or(exe_name)
     };
 
-    let macho = {
+    let slices = {
         let mut entry = match archive.by_name(&exe_name) {
             Ok(e) => e,
             Err(_) => {
@@ -397,9 +409,8 @@ pub fn inspect_ipa_file(path: &Path) -> IpaInspect {
         if entry.size() > 512 * 1024 * 1024 || entry.read_to_end(&mut buf).is_err() {
             return IpaInspect { kind: "invalid".into(), title: "Повреждённый файл".into(), explanation: "Не удалось прочитать исполняемый файл (предел проверки — 512 МБ).".into(), ..Default::default() };
         }
-        buf
+        parse_macho(&buf)
     };
-    let slices = parse_macho(&macho);
     if slices.is_empty() {
         return IpaInspect {
             kind: "invalid".into(),
@@ -453,7 +464,6 @@ pub fn inspect_ipa_file(path: &Path) -> IpaInspect {
     };
 
     let bundle_id = dict.as_ref().and_then(|dict| dict_str(dict, "CFBundleIdentifier"));
-    let min_ios = dict.as_ref().and_then(|dict| dict_str(dict, "MinimumOSVersion"));
     let mut architectures = slices.iter().map(|slice| slice.architecture.clone()).collect::<Vec<_>>();
     architectures.sort(); architectures.dedup();
     let extensions = names.iter().filter(|name| name.starts_with(app_dir) && name.ends_with(".appex/Info.plist"))
@@ -495,6 +505,10 @@ mod tests {
         let info = br#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.app</string><key>CFBundleName</key><string>Example</string><key>CFBundleShortVersionString</key><string>2.0</string><key>CFBundleExecutable</key><string>Example</string><key>MinimumOSVersion</key><string>15.0</string></dict></plist>"#;
         zip.start_file("Payload/Example.app/Info.plist", zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(info).unwrap();
+        zip.start_file("Payload/Example.app/Resources/Example", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"not the main executable").unwrap();
+        zip.start_file("Payload/Other.app/PlugIns/Other.appex/Info.plist", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(info).unwrap();
         let mut macho = vec![0; 32];
         macho[..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
         macho[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes());
@@ -505,7 +519,9 @@ mod tests {
         zip.start_file("Payload/Example.app/embedded.mobileprovision", zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(b"CMS<key>ExpirationDate</key><date>2020-01-01T00:00:00Z</date>").unwrap();
         zip.finish().unwrap();
-        let report = inspect_ipa_file(&path);
+        let mut early = None;
+        let report = inspect_ipa_file(&path, |value| early = Some(value.to_owned()));
+        assert_eq!(early.as_deref(), Some("15.0"));
         assert_eq!(report.bundle_id.as_deref(), Some("com.example.app"));
         assert_eq!(report.min_ios.as_deref(), Some("15.0"));
         assert_eq!(report.architectures, ["arm64"]);
@@ -515,7 +531,7 @@ mod tests {
         macho[16..20].copy_from_slice(&1u32.to_le_bytes());
         assert!(parse_macho_slice(&macho).is_none());
         std::fs::write(&path, b"bad archive").unwrap();
-        assert_eq!(inspect_ipa_file(&path).kind, "invalid");
+        assert_eq!(inspect_ipa_file(&path, |_| panic!("invalid archive")).kind, "invalid");
         std::fs::remove_file(path).unwrap();
     }
 }

@@ -2,6 +2,13 @@
    своего цвета (src/components/Personalization.tsx). Работает в обоих
    дизайнах: цвета берутся из токенов. */
 
+html[data-ui-font] body { font-family: var(--user-font); }
+html[data-ui-font][data-design="win11"] {
+  --font-ui: var(--user-font);
+  --font-display: var(--user-font);
+  --font-small: var(--user-font);
+}
+
 /* ----------------------------------------------------- превью дизайна --- */
 
 .design-option { display: block; width: 100%; }

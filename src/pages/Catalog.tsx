@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, ChevronDown, Download, FolderOpen, GraduationCap, History, ListChecks, LoaderCircle, QrCode, RefreshCw, RotateCcw, Search, Smartphone, Star, Store, Wand2, X } from "lucide-react";
+import { AlertTriangle, Check, Download, FolderOpen, GraduationCap, History, ListChecks, LoaderCircle, QrCode, RefreshCw, RotateCcw, Search, Smartphone, Star, Store, Wand2, X } from "lucide-react";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import ActivationModal from "../components/ActivationModal";
@@ -7,7 +7,7 @@ import { useCardOpening, useTabTransition } from "../lib/cardMotion";
 import BankAltInstallModal from "../components/BankAltInstallModal";
 import LoadingSteps from "../components/LoadingSteps";
 import PageHeader from "../components/PageHeader";
-import PersonalCatalog from "../components/PersonalCatalog";
+import SortPicker from "../components/SortPicker";
 import RollbackDialog from "../components/RollbackDialog";
 import StatusMessage from "../components/StatusMessage";
 import StoreSearch from "../components/StoreSearch";
@@ -147,7 +147,6 @@ function AccountCatalog() {
   // Старый параметр scope читается только для совместимости со ссылками.
   const scope = "catalog" as const;
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") ?? "");
-  const searchInput = useRef<HTMLInputElement>(null);
   const [storeSearching, setStoreSearching] = useState(false);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [frozenIds, setFrozenIds] = useState<string[]>([]);
@@ -1107,18 +1106,6 @@ function AccountCatalog() {
         </section>
       )}
 
-      {!tourDemo && !selectMode && (
-        <PersonalCatalog apps={apps} onSelect={id => {
-          setGroupFilter("all");
-          setCompatibilityFilter("all");
-          onSearchInput(id);
-          requestAnimationFrame(() => {
-            searchInput.current?.focus({ preventScroll: true });
-            searchInput.current?.scrollIntoView({ block: "nearest" });
-          });
-        }} />
-      )}
-
       <div className="catalog-filters mt-7">
         <div
           data-tour="find-input"
@@ -1126,7 +1113,7 @@ function AccountCatalog() {
         >
           <Search className="shrink-0 text-brand-300" size={19} />
           <input
-            ref={searchInput}
+            autoFocus={!tourDemo && !!searchParams.get("q")}
             type="text"
             value={effectiveSearchQuery}
             readOnly={tourDemo && !!tourTyped}
@@ -1195,29 +1182,8 @@ function AccountCatalog() {
         )}
         <div className="filter-tabs mt-3 flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold text-slate-600">Сортировка</span>
-          <details className="catalog-sort-picker">
-            <summary aria-label={`Сортировка: ${{ default: "По каталогу", name: "По названию", ios: "По минимальной iOS" }[catalogSort]}`}>
-              <span>{({ default: "По каталогу", name: "По названию", ios: "По минимальной iOS" } as const)[catalogSort]}</span>
-              <ChevronDown size={14} aria-hidden="true" />
-            </summary>
-            <div className="catalog-sort-menu" role="group" aria-label="Варианты сортировки">
-              {([["default", "По каталогу"], ["name", "По названию"], ["ios", "По минимальной iOS"]] as const).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={catalogSort === value ? "is-selected" : ""}
-                  aria-pressed={catalogSort === value}
-                  onClick={event => {
-                    setCatalogSort(value);
-                    event.currentTarget.closest("details")?.removeAttribute("open");
-                  }}
-                >
-                  <span>{label}</span>
-                  {catalogSort === value && <Check size={15} aria-hidden="true" />}
-                </button>
-              ))}
-            </div>
-          </details>
+          <SortPicker value={catalogSort} onChange={setCatalogSort}
+            options={[["default", "По каталогу"], ["name", "По названию"], ["ios", "По минимальной iOS"]] as const} />
           {deviceIos && (
             <>
               <button type="button" aria-pressed={compatibilityFilter === "all"} onClick={() => setCompatibilityFilter("all")}

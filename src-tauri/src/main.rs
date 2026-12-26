@@ -34,6 +34,7 @@ mod history_secrets;
 mod install_server;
 mod install_ready;
 mod ipa_library;
+mod ui_fonts;
 mod job_route;
 #[cfg(windows)]
 mod launch_window;
@@ -427,6 +428,9 @@ struct AppSettings {
     /// Акцентный цвет "#rrggbb"; пустая строка — фирменный цвет Signum.
     #[serde(default)]
     accent: String,
+    /// Пусто — шрифт дизайна. Файлы шрифтов остаются в локальном профиле WebView.
+    #[serde(default)]
+    ui_font: String,
     /// Запускать Signum при входе в систему (сразу в трей). Нужен, чтобы
     /// автопереподпись работала без того, чтобы человек открывал окно.
     /// Автозапуск включается и «работой в фоне» — это просто отдельный вход.
@@ -5556,6 +5560,7 @@ fn default_settings(app: &AppHandle) -> Result<AppSettings, String> {
         launch_at_login: false,
         design: String::new(),
         accent: String::new(),
+        ui_font: String::new(),
     })
 }
 
@@ -5703,6 +5708,7 @@ fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
         settings.theme = normalize_theme(&settings.theme);
         settings.design = normalize_design(&settings.design);
         settings.accent = normalize_accent(&settings.accent);
+        settings.ui_font = ui_fonts::normalize(&settings.ui_font);
         migrate_ipatool_settings(&raw, &mut settings)?;
         let changed = sanitize_saved_device_udid(&mut settings);
         #[cfg(windows)]
@@ -5798,6 +5804,7 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     settings.theme = normalize_theme(&settings.theme);
     settings.design = normalize_design(&settings.design);
     settings.accent = normalize_accent(&settings.accent);
+    settings.ui_font = ui_fonts::normalize(&settings.ui_font);
     settings.ipatool_keychain_mode =
         normalize_ipatool_keychain_mode(&settings.ipatool_keychain_mode);
     settings.ipatool_engine = normalize_ipatool_engine(&settings.ipatool_engine);
@@ -9551,6 +9558,7 @@ async fn fetch_purchase_history(
         launch_at_login: false,
         design: String::new(),
         accent: String::new(),
+        ui_font: String::new(),
         })
     });
     let keep_session = settings.keep_history_session;
@@ -16105,9 +16113,13 @@ fn submit_signing_2fa(
     }
 }
 
-#[tauri::command(async)]
-fn inspect_ipa(path: String) -> ipa_inspect::IpaInspect {
-    ipa_inspect::inspect_ipa_file(Path::new(path.trim()))
+#[tauri::command]
+async fn inspect_ipa(path: String, on_minimum: tauri::ipc::Channel<String>) -> Result<ipa_inspect::IpaInspect, String> {
+    tokio::task::spawn_blocking(move || {
+        ipa_inspect::inspect_ipa_file(Path::new(path.trim()), |minimum| {
+            let _ = on_minimum.send(minimum.to_owned());
+        })
+    }).await.map_err(|_| "Не удалось проверить IPA-файл".to_string())
 }
 
 #[tauri::command]
@@ -17985,36 +17997,31 @@ fn ipa_bundle_id(path: &Path) -> Option<String> {
     cached_ipa_metadata(path).0
 }
 
-fn cached_ipa_metadata(
-    path: &Path,
-) -> (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-) {
-    (|| {
-        let file = fs::File::open(path).ok()?;
-        let mut archive = zip::ZipArchive::new(file).ok()?;
-        for index in 0..archive.len() {
-            let mut file = archive.by_index(index).ok()?;
-            let Ok(name) = file.name().map(|n| n.into_owned()) else { continue };
-            if name.starts_with("Payload/") && name.ends_with(".app/Info.plist") && name.matches('/').count() == 2 {
-                let mut data = vec![];
-                file.read_to_end(&mut data).ok()?;
-                let value = plist::Value::from_reader(Cursor::new(data)).ok()?;
-                let dict = value.as_dictionary()?;
-                return Some((
-                    plist_string(dict, &["CFBundleIdentifier"]),
-                    plist_string(dict, &["CFBundleDisplayName", "CFBundleName"]),
-                    plist_string(dict, &["CFBundleShortVersionString", "CFBundleVersion"]),
-                    plist_string(dict, &["MinimumOSVersion"]),
-                ));
-            }
-        }
-        None
-    })()
-    .unwrap_or_default()
+type CachedIpaMetadata = (Option<String>, Option<String>, Option<String>, Option<String>);
+
+fn cached_ipa_metadata(path: &Path) -> CachedIpaMetadata {
+    fs::File::open(path).ok().and_then(|file| zip::ZipArchive::new(file).ok())
+        .and_then(|mut archive| archive_ipa_metadata(&mut archive)).unwrap_or_default()
+}
+
+fn archive_ipa_metadata(archive: &mut zip::ZipArchive<fs::File>) -> Option<CachedIpaMetadata> {
+    // Inspect the central directory first. Opening every local header costs a seek per resource.
+    let index = (0..archive.len()).find(|&index| {
+        archive.name_for_index(index).is_some_and(|entry| entry.is_ok_and(|name| {
+            name.starts_with("Payload/") && name.ends_with(".app/Info.plist") && name.matches('/').count() == 2
+        }))
+    })?;
+    let mut entry = archive.by_index(index).ok()?;
+    let mut data = Vec::new();
+    entry.read_to_end(&mut data).ok()?;
+    let value = plist::Value::from_reader(Cursor::new(data)).ok()?;
+    let dict = value.as_dictionary()?;
+    Some((
+        plist_string(dict, &["CFBundleIdentifier"]),
+        plist_string(dict, &["CFBundleDisplayName", "CFBundleName"]),
+        plist_string(dict, &["CFBundleShortVersionString", "CFBundleVersion"]),
+        plist_string(dict, &["MinimumOSVersion"]),
+    ))
 }
 
 /// Apple ID that an IPA is licensed to, read from its `iTunesMetadata.plist`.
@@ -18023,6 +18030,10 @@ fn cached_ipa_metadata(
 fn ipa_apple_id(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
+    archive_apple_id(&mut archive)
+}
+
+fn archive_apple_id(archive: &mut zip::ZipArchive<fs::File>) -> Option<String> {
     let mut data = vec![];
     {
         let mut entry = archive.by_name("iTunesMetadata.plist").ok()?;
@@ -22713,12 +22724,21 @@ async fn list_cached_ipas(app: AppHandle) -> Result<Vec<CachedIpa>, String> {
     if !dir.exists() {
         return Ok(vec![]);
     }
-    let device_ios = get_device_info_inner(&app)
-        .await
-        .ok()
-        .and_then(|device| device.product_version);
+    let (scan, device) = tokio::join!(
+        tokio::task::spawn_blocking(move || scan_cached_ipas(&dir)),
+        get_device_info_inner(&app),
+    );
+    let device_ios = device.ok().and_then(|device| device.product_version);
+    let entries = scan.map_err(|_| "Не удалось прочитать папку загрузок".to_string())??;
+    Ok(entries.into_iter().map(|(mut item, min_ios)| {
+        item.device_compatible = device_supports_min_ios(device_ios.as_deref(), min_ios.as_deref());
+        item
+    }).collect())
+}
+
+fn scan_cached_ipas(dir: &Path) -> Result<Vec<(CachedIpa, Option<String>)>, String> {
     let mut items = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let path = entry.path();
         if !path.is_file()
             || !path
@@ -22728,14 +22748,15 @@ async fn list_cached_ipas(app: AppHandle) -> Result<Vec<CachedIpa>, String> {
             continue;
         }
         let metadata = entry.metadata().map_err(|e| e.to_string())?;
-        let (bundle_id, name, version, min_ios) = cached_ipa_metadata(&path);
-        items.push(CachedIpa {
+        let mut archive = fs::File::open(&path).ok().and_then(|file| zip::ZipArchive::new(file).ok());
+        let (bundle_id, name, version, min_ios) = archive.as_mut().and_then(archive_ipa_metadata).unwrap_or_default();
+        items.push((CachedIpa {
             filename: entry.file_name().to_string_lossy().into_owned(),
             path: path.to_string_lossy().into_owned(),
             bundle_id,
             name,
             version,
-            apple_id: ipa_apple_id(&path),
+            apple_id: archive.as_mut().and_then(archive_apple_id),
             size: metadata.len(),
             modified_at: metadata
                 .modified()
@@ -22743,10 +22764,10 @@ async fn list_cached_ipas(app: AppHandle) -> Result<Vec<CachedIpa>, String> {
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|value| value.as_secs())
                 .unwrap_or_default(),
-            device_compatible: device_supports_min_ios(device_ios.as_deref(), min_ios.as_deref()),
-        });
+            device_compatible: None,
+        }, min_ios));
     }
-    items.sort_by_key(|item| std::cmp::Reverse(item.modified_at));
+    items.sort_by_key(|(item, _)| std::cmp::Reverse(item.modified_at));
     Ok(items)
 }
 
@@ -26856,10 +26877,16 @@ mod tests {
         let path = dir.join("123456789_2.0.ipa");
         let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         archive.start_file("Payload/Demo.app/Info.plist", zip::write::SimpleFileOptions::default()).unwrap();
-        archive.write_all(br#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.demo</string><key>CFBundleShortVersionString</key><string>2.0</string></dict></plist>"#).unwrap();
+        archive.write_all(br#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.demo</string><key>CFBundleShortVersionString</key><string>2.0</string><key>MinimumOSVersion</key><string>16.2</string></dict></plist>"#).unwrap();
         archive.start_file("iTunesMetadata.plist", zip::write::SimpleFileOptions::default()).unwrap();
         archive.write_all(br#"<?xml version="1.0"?><plist version="1.0"><dict><key>softwareVersionExternalIdentifier</key><integer>222</integer><key>apple-id</key><string>test@example.com</string></dict></plist>"#).unwrap();
         archive.finish().unwrap();
+        let entries = super::scan_cached_ipas(&dir).unwrap();
+        assert_eq!(entries.len(), 1);
+        let (entry, min_ios) = &entries[0];
+        assert_eq!(entry.apple_id.as_deref(), Some("test@example.com"));
+        assert_eq!(entry.bundle_id.as_deref(), Some("test.demo"));
+        assert_eq!(min_ios.as_deref(), Some("16.2"));
         assert!(super::try_cached_complete_ipa(&dir, "test.demo", Some("123456789"), Some("test@example.com"), Some("222")).is_some());
         assert!(super::try_cached_complete_ipa(&dir, "test.demo", Some("123456789"), Some("test@example.com"), Some("111")).is_none());
         assert!(super::try_cached_complete_ipa(&dir, "test.demo", Some("123456789"), Some("other@example.com"), Some("222")).is_none());
@@ -28575,6 +28602,7 @@ fn main() {
             purchase_apps_on_accounts,
             install_ready::start_verified_install_server,
             ipa_library::ipa_library_list,
+            ui_fonts::list_ui_fonts,
             ipa_library::ipa_library_install_path,
             install_server::install_shared_ipa,
             install_server::stop_install_server,

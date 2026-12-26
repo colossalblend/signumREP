@@ -113,6 +113,8 @@ jobs:
           cargo test --release --manifest-path src-tauri/Cargo.toml --bin signum --
           install repack api_internal store_listing_upgrade late_ios_refusal ambiguous_output
           timeout_requires_a_known_change a_bundle_id_clash queue_pause_reorder paused_download_yields existing_export
+          ipa_library::tests ipa_inspect::tests ipa_cache_must_match_selected_build_and_account
+          min_ios_tests::ipa_ min_ios_tests::malformed_ipa ui_fonts::tests
 
       - name: Verify installer version and payload
         shell: bash

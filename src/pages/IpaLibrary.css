@@ -5,14 +5,13 @@
   overflow-wrap: anywhere;
 }
 
-.ipa-overview, .ipa-summary, .ipa-phone, .ipa-library-tools, .ipa-library-actions {
+.ipa-overview, .ipa-summary, .ipa-phone, .ipa-library-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 .ipa-overview {
-  margin-top: 24px;
   gap: 16px 32px;
   padding: 20px 24px;
   justify-content: space-between;
@@ -42,14 +41,17 @@
 .ipa-stack span > * { grid-area: 1 / 1; }
 .ipa-stack img { width: 100%; height: 100%; object-fit: cover; background: var(--surface-dialog); }
 .ipa-library-tools {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
   margin: 20px 0 16px;
   gap: 12px;
 }
-.ipa-library-tools label { display: flex; align-items: center; position: relative; min-width: 0; }
-.ipa-search { flex: 1 1 232px; max-width: 420px; margin-left: auto; }
-.ipa-library-tools label > svg { position: absolute; left: 12px; color: var(--sg-muted); pointer-events: none; }
+.ipa-search { display: flex; align-items: center; position: relative; min-width: 0; width: 100%; max-width: 420px; justify-self: end; }
+.ipa-search > svg { position: absolute; left: 12px; color: var(--sg-muted); pointer-events: none; }
 .ipa-library-tools .field { height: 40px; padding: 0 12px 0 36px; font-size: 13px; }
-.ipa-library-tools option { color: CanvasText; background: Canvas; }
+.ipa-library-tools .catalog-sort-picker > summary { min-width: 140px; min-height: 40px; justify-content: space-between; font-size: 13px; }
+.ipa-library-tools .catalog-sort-menu { left: auto; right: 0; }
 .ipa-library-status, .ipa-library-list .ipa-library-name p { color: var(--sg-muted); font-size: 12px; }
 .ipa-library-status p, .ipa-library [role="alert"] { margin-bottom: 8px; }
 .ipa-library-empty { display: grid; justify-items: center; padding: 40px 20px; gap: 12px; text-align: center; }
@@ -93,7 +95,8 @@
 }
 .ipa-library-icon > * { grid-area: 1 / 1; }
 .ipa-library-icon img { background: var(--surface-card); object-fit: contain; }
-.ipa-library :is(button, input, select):focus-visible { outline: 2px solid var(--sg-accent); outline-offset: 3px; }
+.ipa-library :is(button, input, summary):focus-visible { outline: 2px solid var(--sg-accent); outline-offset: 3px; }
+.ipa-library .catalog-sort-menu button:focus-visible { outline-offset: -2px; }
 .ipa-library button:disabled { opacity: .6; cursor: not-allowed; }
 .ipa-library button:enabled:active { opacity: .8; }
 
@@ -111,8 +114,9 @@ html.lite .ipa-overview { background-image: none; }
 
 @container (max-width: 768px) {
   .ipa-overview { padding: 16px; }
-  .ipa-library-tools .sg-segments { margin-right: auto; }
-  .ipa-search { margin-left: 0; max-width: none; }
+  .ipa-library-tools { grid-template-columns: minmax(0, 1fr) auto; }
+  .ipa-library-tools .sg-segments { grid-column: 1 / -1; justify-self: start; }
+  .ipa-search { max-width: none; }
   .ipa-phone { max-width: 100%; }
   .ipa-library-list li { grid-template-columns: 48px minmax(0, 1fr) auto; }
   .ipa-library-version { grid-column: 2; }
@@ -128,4 +132,4 @@ html.lite .ipa-overview { background-image: none; }
 @media (prefers-reduced-motion: reduce) {
   .ipa-library :is(button, input) { animation: none; transition: none; }
 }
-html.lite-reduce-motion .ipa-library :is(button, input) { animation: none; transition: none; }
+html.lite .ipa-library .catalog-sort-picker * { animation: none; transition: none; }

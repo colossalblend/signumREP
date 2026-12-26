@@ -2370,25 +2370,29 @@ fn le32(buf: &[u8], at: usize) -> Option<u64> {
     ]) as u64)
 }
 
-fn fetch_range(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    start: u64,
-    end: u64,
-) -> Result<Vec<u8>, String> {
-    let response = client
-        .get(url)
-        .header("Range", format!("bytes={start}-{end}"))
-        .header("Accept-Encoding", "identity")
-        .send()
-        .map_err(|e| e.to_string())?;
-    if response.status().as_u16() != 206 {
-        return Err(format!("CDN ответил {}", response.status().as_u16()));
-    }
-    response
-        .bytes()
-        .map(|bytes| bytes.to_vec())
-        .map_err(|e| e.to_string())
+const MAX_IPA_DIRECTORY: u64 = 32 * 1024 * 1024;
+const MAX_IPA_PLIST: u64 = 4 * 1024 * 1024;
+
+fn ipa_content_range(value: &str) -> Option<(u64, u64, u64)> {
+    let (unit, range) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") { return None; }
+    let (span, size) = range.split_once('/')?;
+    let (start, end) = span.split_once('-')?;
+    let (start, end, size) = (start.parse().ok()?, end.parse().ok()?, size.parse().ok()?);
+    (start <= end && end < size).then_some((start, end, size))
+}
+
+fn response_range(response: &reqwest::blocking::Response) -> Option<(u64, u64, u64)> {
+    if response.status().as_u16() != 206 { return None; }
+    ipa_content_range(response.headers().get("content-range")?.to_str().ok()?)
+}
+
+fn range_bytes(response: reqwest::blocking::Response, len: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::with_capacity(len as usize);
+    response.take(len + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 != len { return Err("CDN вернул неверное число байтов".into()); }
+    Ok(bytes)
 }
 
 /// Payload/<name>.app/Info.plist — the app's own, not one from a framework.
@@ -2399,44 +2403,78 @@ fn is_main_info_plist(name: &str) -> bool {
 }
 
 fn read_min_ios_from_ipa(url: &str) -> Result<String, String> {
-    let client = reqwest::blocking::Client::builder()
+    // No cookie jar or account headers: reuse only connections to the CDN.
+    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    let client = CLIENT.get_or_init(|| reqwest::blocking::Client::builder()
         .user_agent(CONFIGURATOR_UA)
         .timeout(Duration::from_secs(25))
         .connect_timeout(Duration::from_secs(8))
+        .pool_max_idle_per_host(MIN_IOS_CONCURRENCY)
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)?;
 
-    let probe = client
-        .get(url)
-        .header("Range", "bytes=0-0")
+    let request = |range: String| client.get(url)
+        .header("Range", range)
         .header("Accept-Encoding", "identity")
         .send()
-        .map_err(|e| e.to_string())?;
-    if probe.status().as_u16() != 206 {
-        return Err(format!("CDN ответил {}", probe.status().as_u16()));
-    }
-    let size: u64 = probe
-        .headers()
-        .get("content-range")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit('/').next()?.parse().ok())
-        .ok_or_else(|| "CDN не сообщил размер файла".to_string())?;
-    if size < 100 {
-        return Err("файл пуст".into());
-    }
+        .map_err(|e| e.without_url().to_string());
+    let fetch = |start: u64, end: u64, size: u64| {
+        let response = request(format!("bytes={start}-{end}"))?;
+        if response_range(&response) != Some((start, end, size)) {
+            return Err("CDN не вернул запрошенный фрагмент IPA".to_string());
+        }
+        range_bytes(response, end - start + 1)
+    };
 
-    let tail = fetch_range(&client, url, size.saturating_sub(IPA_TAIL), size - 1)?;
+    // A suffix request gives us the size and EOCD together. Some CDNs only
+    // understand absolute offsets, so retain the original one-byte probe.
+    let suffix = request(format!("bytes=-{IPA_TAIL}"))?;
+    let (size, tail) = match response_range(&suffix) {
+        Some((start, end, size)) if start == size.saturating_sub(IPA_TAIL) && end == size - 1 => {
+            (size, range_bytes(suffix, size - start)?)
+        }
+        _ if matches!(suffix.status().as_u16(), 200 | 206 | 400 | 403 | 416) => {
+            drop(suffix);
+            let probe = request("bytes=0-0".into())?;
+            let Some((0, 0, size)) = response_range(&probe) else {
+                return Err("CDN не сообщил размер файла".into());
+            };
+            range_bytes(probe, 1)?;
+            (size, fetch(size.saturating_sub(IPA_TAIL), size - 1, size)?)
+        }
+        _ => return Err(format!("CDN ответил {}", suffix.status().as_u16())),
+    };
+    min_ios_in_archive(size, &tail, |start, end| fetch(start, end, size))
+}
+
+fn min_ios_in_archive(
+    size: u64,
+    tail: &[u8],
+    mut fetch: impl FnMut(u64, u64) -> Result<Vec<u8>, String>,
+) -> Result<String, String> {
+    if size < 100 || tail.len() as u64 > size { return Err("файл пуст".into()); }
+    let tail_start = size - tail.len() as u64;
+    // Use half-open ranges internally and only request the missing prefix.
+    let mut read = |start: u64, end: u64| -> Result<Vec<u8>, String> {
+        if start >= end || end > size { return Err("неверный диапазон IPA".into()); }
+        if end <= tail_start { return fetch(start, end - 1); }
+        let mut bytes = if start < tail_start { fetch(start, tail_start - 1)? } else { Vec::new() };
+        bytes.extend_from_slice(&tail[start.saturating_sub(tail_start) as usize..(end - tail_start) as usize]);
+        Ok(bytes)
+    };
     let eocd = (0..tail.len().saturating_sub(21))
         .rev()
-        .find(|&at| tail[at..at + 4] == [0x50, 0x4b, 0x05, 0x06])
+        .find(|&at| tail[at..at + 4] == [0x50, 0x4b, 0x05, 0x06]
+            && le16(tail, at + 20) == Some(tail.len() - at - 22))
         .ok_or_else(|| "не найдено оглавление архива".to_string())?;
-    let cd_size = le32(&tail, eocd + 12).unwrap_or(0);
-    let cd_offset = le32(&tail, eocd + 16).unwrap_or(0);
+    let cd_size = le32(tail, eocd + 12).unwrap_or(0);
+    let cd_offset = le32(tail, eocd + 16).unwrap_or(0);
     // 0xFFFFFFFF marks a ZIP64 archive; no App Store IPA reaches 4 GB.
-    if cd_size == 0 || cd_offset == u32::MAX as u64 || cd_offset + cd_size > size {
+    if !(1..=MAX_IPA_DIRECTORY).contains(&cd_size) || cd_offset == u32::MAX as u64
+        || cd_offset + cd_size > tail_start + eocd as u64 {
         return Err("оглавление архива не разобрать".into());
     }
-    let cd = fetch_range(&client, url, cd_offset, cd_offset + cd_size - 1)?;
+    let cd = read(cd_offset, cd_offset + cd_size)?;
 
     let truncated = || "оглавление архива обрезано".to_string();
     let mut at = 0usize;
@@ -2445,39 +2483,31 @@ fn read_min_ios_from_ipa(url: &str) -> Result<String, String> {
         let extra_len = le16(&cd, at + 30).ok_or_else(truncated)?;
         let comment_len = le16(&cd, at + 32).ok_or_else(truncated)?;
         let name_end = at + 46 + name_len;
-        let name =
-            String::from_utf8_lossy(cd.get(at + 46..name_end).ok_or_else(truncated)?).to_string();
+        let name = String::from_utf8_lossy(cd.get(at + 46..name_end).ok_or_else(truncated)?);
         if is_main_info_plist(&name) {
             let method = le16(&cd, at + 10).ok_or_else(truncated)?;
             let packed = le32(&cd, at + 20).ok_or_else(truncated)?;
             let local = le32(&cd, at + 42).ok_or_else(truncated)?;
-            return read_min_ios_entry(&client, url, size, local, packed, method);
+            if packed == 0 || packed > MAX_IPA_PLIST || local + 30 + packed > cd_offset {
+                return Err("неверный размер Info.plist".into());
+            }
+            // The local header repeats the name and extra fields with its own lengths.
+            let raw = read(local, (local + 30 + 4096 + packed).min(cd_offset))?;
+            return read_min_ios_entry(&raw, packed, method);
         }
         at = name_end + extra_len + comment_len;
     }
     Err("Info.plist не найден в архиве".into())
 }
 
-fn read_min_ios_entry(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    size: u64,
-    local_offset: u64,
-    packed: u64,
-    method: usize,
-) -> Result<String, String> {
+fn read_min_ios_entry(raw: &[u8], packed: u64, method: usize) -> Result<String, String> {
     use std::io::Read as _;
-
-    // The local header repeats the name and extra fields with its own lengths,
-    // so take a slab wide enough to cover both plus the entry itself.
-    let end = (local_offset + 30 + 4096 + packed).min(size) - 1;
-    let raw = fetch_range(client, url, local_offset, end)?;
     if raw.len() < 30 || raw[..4] != [0x50, 0x4b, 0x03, 0x04] {
         return Err("запись архива повреждена".into());
     }
     let truncated = || "запись архива обрезана".to_string();
     let start =
-        30 + le16(&raw, 26).ok_or_else(truncated)? + le16(&raw, 28).ok_or_else(truncated)?;
+        30 + le16(raw, 26).ok_or_else(truncated)? + le16(raw, 28).ok_or_else(truncated)?;
     let data = raw
         .get(start..start + packed as usize)
         .ok_or_else(truncated)?;
@@ -2486,8 +2516,10 @@ fn read_min_ios_entry(
         8 => {
             let mut out = Vec::new();
             flate2::read::DeflateDecoder::new(data)
+                .take(MAX_IPA_PLIST + 1)
                 .read_to_end(&mut out)
                 .map_err(|e| format!("не распаковать Info.plist: {e}"))?;
+            if out.len() as u64 > MAX_IPA_PLIST { return Err("слишком большой Info.plist".into()); }
             out
         }
         other => return Err(format!("неизвестный способ сжатия {other}")),
@@ -2497,7 +2529,7 @@ fn read_min_ios_entry(
     dict.get("MinimumOSVersion")
         .and_then(plist_to_string)
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+        .filter(|value| crate::valid_min_ios(value))
         .ok_or_else(|| "в Info.plist нет минимальной системы".to_string())
 }
 
@@ -2723,7 +2755,6 @@ pub async fn version_min_ios_batch(
             async move {
                 let url = version_ipa_url(&mut session, anisette.as_deref(), &adam, &ext).await?;
                 let value = min_ios_from_url(&adam, &ext, &url).await?;
-                store_version_label(adam_id, &min_ios_key(&ext), &value);
                 on_ready(&ext, &value);
                 Some((ext, value))
             }
@@ -2733,7 +2764,6 @@ pub async fn version_min_ios_batch(
         .await;
 
     for (ext, value) in fetched.into_iter().flatten() {
-        store_version_label(adam_id, &min_ios_key(&ext), &value);
         known.insert(ext, value);
     }
     known
@@ -2742,6 +2772,48 @@ pub async fn version_min_ios_batch(
 #[cfg(test)]
 mod min_ios_tests {
     use super::*;
+
+    #[test]
+    fn ipa_ranges_require_bounds_and_a_total_size() {
+        assert_eq!(ipa_content_range("bytes 0-0/123"), Some((0, 0, 123)));
+        assert_eq!(ipa_content_range("Bytes 100-199/200"), Some((100, 199, 200)));
+        for invalid in ["bytes 0-1/*", "bytes 0-0/0", "bytes 2-1/4", "bytes 3-4/4", "items 0-1/2"] {
+            assert_eq!(ipa_content_range(invalid), None);
+        }
+    }
+
+    #[test]
+    fn ipa_reuses_the_directory_and_reads_only_missing_bytes() {
+        use std::io::{Cursor, Write};
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("Payload/App.app/Info.plist", options).unwrap();
+        zip.write_all(br#"<?xml version="1.0"?><plist version="1.0"><dict><key>MinimumOSVersion</key><string>16.2</string></dict></plist>"#).unwrap();
+        zip.start_file("Payload/App.app/data", options.compression_method(zip::CompressionMethod::Stored)).unwrap();
+        zip.write_all(&vec![0; IPA_TAIL as usize]).unwrap();
+        let ipa = zip.finish().unwrap().into_inner();
+        let size = ipa.len() as u64;
+        let cd = le32(&ipa, ipa.len() - 6).unwrap();
+        for (start, count) in [(0, 0), (size - IPA_TAIL, 1), (cd + 10, 2)] {
+            let mut reads = Vec::new();
+            let ios = min_ios_in_archive(size, &ipa[start as usize..], |a, b| {
+                assert!(a <= b && b < start);
+                reads.push((a, b));
+                Ok(ipa[a as usize..=b as usize].to_vec())
+            }).unwrap();
+            assert_eq!(ios, "16.2");
+            assert_eq!(reads.len(), count);
+            if count == 2 { assert_eq!(reads[0], (cd, cd + 9)); }
+        }
+    }
+
+    #[test]
+    fn malformed_ipa_directory_does_not_trigger_large_downloads() {
+        let mut tail = [0u8; 100];
+        tail[78..82].copy_from_slice(b"PK\x05\x06");
+        tail[90..94].copy_from_slice(&(MAX_IPA_DIRECTORY as u32 + 1).to_le_bytes());
+        assert!(min_ios_in_archive(100_000_000, &tail, |_, _| panic!("unexpected fetch")).is_err());
+    }
 
     #[test]
     fn dsid_recovered_from_account_cookie_names() {

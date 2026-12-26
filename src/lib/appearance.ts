@@ -1,5 +1,6 @@
 import { Effect, getCurrentWindow } from "@tauri-apps/api/window";
 import type { AppSettings } from "../types";
+import { applyUiFont } from "./uiFont";
 import { ACCENT_VAR_NAMES, BRAND_ACCENT, deriveAccent, normalizeHex } from "./accent";
 
 export type ResolvedTheme = "light" | "dark";
@@ -17,7 +18,7 @@ type AppearanceSettings = Pick<
   | "lite_disable_blur"
   | "lite_disable_shadows"
   | "lite_flat_backgrounds"
-> & Partial<Pick<AppSettings, "design" | "accent" | "logo_animation" | "panel_animation">>;
+> & Partial<Pick<AppSettings, "design" | "accent" | "ui_font" | "logo_animation" | "panel_animation">>;
 
 /**
  * Снимок оформления для public/appearance-boot.js: тот применяет его до
@@ -138,6 +139,7 @@ export function applyAppearance(settings: AppearanceSettings) {
   // Windows 11 фоны и так сплошные (Mica отключает «Без размытия»).
   root.classList.toggle("lite-flat-backgrounds", lite && settings.lite_flat_backgrounds !== false && design === "default");
   root.dataset.design = design;
+  applyUiFont(settings.ui_font);
   root.style.colorScheme = resolved;
   updateThemeColor(resolved, design);
 
