@@ -1,12 +1,7 @@
 import SwiftUI
 
 extension TransferJob {
-    var inProgress: Bool {
-        switch state {
-        case .queued, .inspecting, .downloading: true
-        default: false
-        }
-    }
+    var inProgress: Bool { state.isActive }
 
     var displayTitle: String { metadata?.name ?? name }
 
@@ -142,7 +137,7 @@ private struct TransferRow: View {
     var body: some View {
         HStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.tint.opacity(0.11))
+                RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.accentColor.opacity(0.11))
                 if let name = job.metadata?.name, let initial = name.first {
                     Text(String(initial).uppercased()).font(.title2.bold()).foregroundStyle(.tint)
                 } else {
@@ -195,6 +190,14 @@ private struct TransferDetail: View {
                             ShareLink(item: file) { Label("Передать или сохранить IPA", systemImage: "square.and.arrow.up") }
                             NavigationLink { InstallationGuide() } label: {
                                 Label("Установка через Signum Desktop", systemImage: "desktopcomputer")
+                            }
+                            if let required = CatalogIOS.parse(info.minimumOS) {
+                                if required > .current {
+                                    Label("Нужна iOS \(required.label) или новее", systemImage: "exclamationmark.triangle")
+                                        .foregroundStyle(.orange)
+                                } else {
+                                    Label("Версия iOS подходит", systemImage: "checkmark.circle").foregroundStyle(.green)
+                                }
                             }
                             LabeledContent("Размер", value: info.fileSize.formatted(.byteCount(style: .file)))
                         } else {

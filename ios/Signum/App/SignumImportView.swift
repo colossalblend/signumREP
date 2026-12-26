@@ -163,12 +163,12 @@ struct SignumImportView: View {
                         review = LinkReview(url: url, manifest: manifest)
                     } catch {
                         guard !Task.isCancelled else { return }
-                        notice = error.localizedDescription
+                        notice = "Манифест недоступен или имеет неверный формат. Проверьте ссылку и подключение к сети."
                     }
                     loadingManifest = false
                 }
             }
-        } catch { notice = error.localizedDescription }
+        } catch { notice = "Вставьте прямую ссылку HTTPS на IPA или манифест, ссылку Apple либо QR-код Signum Desktop." }
     }
 }
 

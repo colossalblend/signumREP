@@ -57,6 +57,18 @@ final class TransferTests: XCTestCase {
         XCTAssertNil(missing.metadata)
     }
 
+    func testIndexDoesNotRetainQRSessionOrCompletedSignedLink() throws {
+        let files = try temporaryFiles()
+        let qr = try XCTUnwrap(URL(string: "http://192.168.10.3:5001/01234567-89ab-4cde-8123-456789abcdef/app.ipa"))
+        let signed = try XCTUnwrap(URL(string: "https://example.org/demo.ipa?ticket=once"))
+        let first = TransferJob(id: UUID(), name: "LAN", createdAt: Date(), downloadURL: qr)
+        let second = TransferJob(id: UUID(), name: "Web", state: .failed, createdAt: Date(), downloadURL: signed)
+        try files.save([first, second])
+        let restored = try files.load()
+        XCTAssertEqual(restored.count, 2)
+        XCTAssertTrue(restored.allSatisfy { $0.downloadURL == nil })
+    }
+
     func testRestorationRejectsAmbiguousAttemptsAndInvalidSources() throws {
         let files = try temporaryFiles()
         let source = try XCTUnwrap(URL(string: "https://example.org/demo.ipa"))

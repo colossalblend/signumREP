@@ -36,7 +36,7 @@ final class TransferStore: NSObject, ObservableObject {
 
     func download(_ url: URL) {
         guard storageAvailable, SignumLink.isDownloadAllowed(url) else { return }
-        if let known = jobs.first(where: { $0.downloadURL == url }) {
+        if let known = jobs.first(where: { $0.downloadURL == url && $0.state != .ready }) {
             retry(known)
             return
         }
@@ -286,6 +286,8 @@ final class TransferStore: NSObject, ObservableObject {
             return
         }
         job.state = .ready
+        // A QR session or signed CDN link is only needed until the file is in our library.
+        job.downloadURL = nil
         job.name = metadata.name
         job.metadata = metadata
         job.received = metadata.fileSize

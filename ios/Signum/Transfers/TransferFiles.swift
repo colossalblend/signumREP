@@ -77,7 +77,15 @@ struct TransferFiles: Sendable {
                 throw CocoaError(.fileWriteInvalidFileName)
             }
         }
-        try JSONEncoder().encode(jobs).write(to: index, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        // Retrying expired QR codes and signed links requires a new user selection after relaunch.
+        let persisted = jobs.map { job in
+            var copy = job
+            if let url = copy.downloadURL, url.scheme?.lowercased() == "http" || (!copy.state.isActive && url.query != nil) {
+                copy.downloadURL = nil
+            }
+            return copy
+        }
+        try JSONEncoder().encode(persisted).write(to: index, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     static func size(of url: URL) throws -> Int64 {

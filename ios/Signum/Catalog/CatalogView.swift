@@ -43,6 +43,10 @@ struct CatalogView: View {
             }
             .searchable(text: $query.search, prompt: "Название или другое имя")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Image("LaunchMark").resizable().scaledToFit().frame(width: 26, height: 26)
+                        .accessibilityLabel("Signum")
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         query.favoritesOnly.toggle()
@@ -105,6 +109,26 @@ struct CatalogView: View {
     @ViewBuilder
     private func content(_ feed: CatalogFeed) -> some View {
         let sections = query.sections(in: feed, favorites: store.favorites)
+        if query == CatalogQuery() {
+            Section {
+                NavigationLink { AppleStoreSearchView() } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 48, height: 48)
+                            .background(LinearGradient(colors: [Color(red: 0.21, green: 0.55, blue: 1), .indigo],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Поиск в App Store").font(.headline)
+                            Text("Приложения за пределами каталога").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }.accessibilityIdentifier("catalog.store")
+            }
+        }
         let active = [
             query.favoritesOnly ? "Избранное" : nil,
             feed.groups.first { $0.id == query.category }?.title,
@@ -139,6 +163,7 @@ struct CatalogView: View {
                      : "Попробуйте другое название или снимите фильтры.")
             } actions: {
                 Button("Показать все приложения") { query = CatalogQuery() }
+                NavigationLink("Найти в App Store") { AppleStoreSearchView() }
             }
             .listRowBackground(Color.clear)
         }

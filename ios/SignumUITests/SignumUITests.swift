@@ -2,6 +2,31 @@ import XCTest
 
 final class SignumUITests: XCTestCase {
     @MainActor
+    func testStoreAndConfirmationWithoutStartingDownload() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU", "-signum.appearance", "dark"]
+        app.launch()
+        let store = app.descendants(matching: .any)["catalog.store"].firstMatch
+        XCTAssertTrue(store.waitForExistence(timeout: 20))
+        try capture("06-catalog-dark")
+        store.tap()
+        XCTAssertTrue(app.navigationBars["App Store"].waitForExistence(timeout: 5))
+        try capture("07-search-dark")
+        app.tabBars.firstMatch.buttons["Добавить"].tap()
+        let input = app.descendants(matching: .any)["import.link"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("https://example.org/demo.ipa")
+        app.buttons["import.resolve"].tap()
+        XCTAssertTrue(app.buttons["import.confirm"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["example.org"].exists)
+        try capture("08-confirm-dark")
+        app.buttons["Отмена"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["import.confirm"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testMainSectionsAndInvalidLink() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
