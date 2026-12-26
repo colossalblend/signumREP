@@ -122,7 +122,7 @@ private struct StoreSearchRow: View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 12))
-        Link(destination: app.storeURL) {
+        AppStoreProductButton(url: app.storeURL) {
             layout {
                 icon
                 VStack(alignment: .leading, spacing: 4) {

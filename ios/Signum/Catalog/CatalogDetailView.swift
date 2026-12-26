@@ -75,8 +75,8 @@ struct CatalogDetailView: View {
                         CatalogMetadata(version: release.version, minimum: release.minimum)
                     }
                 }
-                Link(destination: url) {
-                    Label("Открыть в App Store", systemImage: "arrow.up.right.square")
+                AppStoreProductButton(url: url) {
+                    Label("Открыть в App Store", systemImage: "app.badge")
                 }
             } header: {
                 Text("Карточка App Store")

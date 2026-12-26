@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: signum-ios-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -48,7 +48,7 @@ jobs:
           mkdir -p build/Payload
           ditto "$RUNNER_TEMP/Derived/Build/Products/Release-iphoneos/Signum.app" build/Payload/Signum.app
           cd build
-          xcrun lipo -verify_arch arm64 Payload/Signum.app/Signum
+          xcrun lipo Payload/Signum.app/Signum -verify_arch arm64
           test -f Payload/Signum.app/CatalogSeed.json
           test -f Payload/Signum.app/Assets.car
           test -f Payload/Signum.app/PrivacyInfo.xcprivacy
@@ -57,6 +57,7 @@ jobs:
           /usr/bin/zip -qry Signum-iOS-unsigned.ipa Payload
           unzip -tq Signum-iOS-unsigned.ipa
           shasum -a 256 Signum-iOS-unsigned.ipa | tee SHA256SUMS.txt
+          cp ../README.md README.md
 
       - uses: actions/upload-artifact@v4
         with:
@@ -64,6 +65,7 @@ jobs:
           path: |
             ios/build/Signum-iOS-unsigned.ipa
             ios/build/SHA256SUMS.txt
+            ios/build/README.md
           if-no-files-found: error
           retention-days: 14
 
