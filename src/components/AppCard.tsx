@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, QrCode, RotateCcw, Star, Store } from "lucide-react";
+import { ArrowUpRight, Check, PackageOpen, QrCode, RotateCcw, Star, Store, X } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { resolveAppActivation } from "../lib/activation";
@@ -7,6 +7,7 @@ import { formatCatalogCardVersion } from "../lib/format";
 import { lightCard } from "../lib/cardMotion";
 import type { CatalogApp } from "../types";
 import "../styles/polish.css";
+import "./AccountActions.css";
 
 const badgeStyles: Record<string, string> = {
   store: "border-emerald-400/20 bg-emerald-400/10 text-emerald-300",
@@ -45,10 +46,15 @@ function AppCard(
   useLayoutEffect(() => {
     const node = menu.current;
     if (!node || !point) return;
+    const position = () => {
+      node.style.left = `${Math.max(8, Math.min(point.x, innerWidth - node.offsetWidth - 8))}px`;
+      node.style.top = `${Math.max(8, Math.min(point.y, innerHeight - node.offsetHeight - 8))}px`;
+    };
     node.showModal();
-    node.style.left = `${Math.max(8, Math.min(point.x, innerWidth - node.offsetWidth - 8))}px`;
-    node.style.top = `${Math.max(8, Math.min(point.y, innerHeight - node.offsetHeight - 8))}px`;
-    return () => node.close();
+    position();
+    node.querySelector("button")?.focus({ preventScroll: true });
+    window.addEventListener("resize", position);
+    return () => { window.removeEventListener("resize", position); node.close(); };
   }, [point]);
   function dismiss() {
     menu.current?.close();
@@ -124,20 +130,29 @@ function AppCard(
       {point && createPortal(
         <dialog ref={menu} aria-label={`Действия: ${app.title}`} onCancel={event => { event.preventDefault(); dismiss(); }}
           onMouseDown={event => { if (event.target === event.currentTarget) dismiss(); }}
-          className="fixed inset-auto m-0 max-h-[90vh] max-w-[90vw] rounded-xl border border-[var(--app-border)] bg-[var(--surface-dialog)] p-0 text-theme shadow-dialog backdrop:bg-transparent">
-          <div role="menu" aria-label={app.title} className="grid gap-1 p-1 text-sm [&>button]:rounded-lg [&>button]:px-3 [&>button]:py-2 [&>button]:text-left [&>button:hover]:bg-brand-500/10 [&>button:focus-visible]:ring-2 [&>button:focus-visible]:ring-inset [&>button:focus-visible]:ring-brand-400"
+          onFocus={event => event.stopPropagation()} onBlur={event => event.stopPropagation()} className="catalog-action-menu">
+          <div role="menu" aria-label={app.title}
             onKeyDown={event => {
+              if (event.key === "Tab") { event.preventDefault(); dismiss(); return; }
               if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
               event.preventDefault();
               const items = Array.from(event.currentTarget.querySelectorAll("button"));
               const index = items.indexOf(document.activeElement as HTMLButtonElement);
               items[event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
             }}>
-            {(!selectable || onOpen) && <button type="button" role="menuitem" onClick={() => { dismiss(); (onOpen ?? onClick)(app, trigger.current!); }}>
+            <p aria-hidden>{app.title}</p>
+            {(!selectable || onOpen) && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { dismiss(); (onOpen ?? onClick)(app, trigger.current!); }}>
+              {app.testflight?.url ? <ArrowUpRight size={16} aria-hidden /> : <PackageOpen size={16} aria-hidden />}
               {app.testflight?.url ? "Открыть TestFlight" : "Открыть карточку и версии"}
             </button>}
-            {selectable && <button type="button" role="menuitem" onClick={() => { dismiss(); onClick(app, trigger.current!); }}>{selected ? "Снять выбор" : "Выбрать"}</button>}
-            {onToggleFavorite && <button type="button" role="menuitem" onClick={() => { dismiss(); onToggleFavorite(app); }}>{favorite ? "Убрать из избранного" : "В избранное"}</button>}
+            {selectable && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { dismiss(); onClick(app, trigger.current!); }}>
+              {selected ? <X size={16} aria-hidden /> : <Check size={16} aria-hidden />}
+              {selected ? "Снять выбор" : "Выбрать"}
+            </button>}
+            {onToggleFavorite && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { dismiss(); onToggleFavorite(app); }}>
+              <Star size={16} fill={favorite ? "currentColor" : "none"} aria-hidden />
+              {favorite ? "Убрать из избранного" : "В избранное"}
+            </button>}
           </div>
         </dialog>, document.body)}
       {onToggleFavorite && (

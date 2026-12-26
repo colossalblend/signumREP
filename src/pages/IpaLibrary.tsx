@@ -1,4 +1,4 @@
-import { FileArchive, Plus, RefreshCw, Smartphone, X } from "lucide-react";
+import { ArrowDownToLine, ArrowDownWideNarrow, Archive, CheckCircle2, FileArchive, FolderOpen, HardDrive, Info, Plus, RefreshCw, Search, Smartphone, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
@@ -33,11 +33,11 @@ function title(entry: Entry) {
 }
 
 function compatibility(info: NonNullable<Entry["info"]>, phone?: DeviceInfo) {
-  if (info.families?.length && !info.families.includes(1)) return "Не для iPhone";
-  if (!validIosVersion(info.minimum)) return "Минимальная iOS неизвестна";
+  if (info.families?.length && !info.families.includes(1)) return { fit: "no", label: "Не для iPhone" };
+  if (!validIosVersion(info.minimum)) return { fit: "unknown", label: "Минимальная iOS неизвестна" };
   const meets = iosSupport(phone?.product_version, info.minimum);
-  if (meets === false) return `Нужна iOS ${info.minimum} или новее`;
-  return `iOS ${info.minimum}+${meets ? " · Версия iOS подходит" : ""}`;
+  if (meets === false) return { fit: "no", label: `Нужна iOS ${info.minimum} или новее` };
+  return { fit: meets ? "yes" : "unknown", label: `iOS ${info.minimum}+${meets ? " · Версия iOS подходит" : ""}` };
 }
 
 async function connectedPhone() {
@@ -58,6 +58,8 @@ export default function IpaLibrary() {
   const [library, setLibrary] = useState<Library>();
   const [device, setDevice] = useState<{ phone?: DeviceInfo; label: string }>({ label: "Проверяем подключение…" });
   const [query, setQuery] = useState("");
+  const [source, setSource] = useState<"all" | "exports" | "added">("all");
+  const [sort, setSort] = useState("name");
   const [busy, setBusy] = useState("refresh");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -78,7 +80,7 @@ export default function IpaLibrary() {
       setDevice(current);
       setLibrary(data);
       if (forget) setNotice("Убрано из списка. Файл остался на диске. Чтобы вернуть его, нажмите «Добавить IPA».");
-      if (action === "add") setQuery("");
+      if (action === "add") { setQuery(""); setSource("all"); }
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -113,13 +115,27 @@ export default function IpaLibrary() {
     }
   }
 
+  const collection = useMemo(() => {
+    const items = library?.items ?? [];
+    const icons: Entry[] = [];
+    let exports = 0, bytes = 0, known = 0;
+    for (const item of items) {
+      if (item.exported) exports++;
+      if (item.bytes != null) { bytes += item.bytes; known++; }
+      if (icons.length < 3 && item.icon && !icons.some(other => other.icon === item.icon)) icons.push(item);
+    }
+    return { all: items.length, exports, added: items.length - exports, icons, known, bytes };
+  }, [library]);
+
   const entries = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return (library?.items ?? []).filter(({ filename, info }) =>
+    return (library?.items ?? []).filter(({ filename, info, exported }) =>
+      (source === "all" || (source === "exports") === exported) &&
       [filename, info?.name, info?.short_name, info?.bundle, info?.version, info?.build].some(v => v?.toLowerCase().includes(term)),
-    ).sort((a, b) => title(a).localeCompare(title(b), "ru")
+    ).sort((a, b) => (sort === "size" ? (b.bytes ?? -1) - (a.bytes ?? -1) : 0)
+      || title(a).localeCompare(title(b), "ru")
       || (b.info?.version || "").localeCompare(a.info?.version || "", "ru", { numeric: true }));
-  }, [library, query]);
+  }, [library, query, source, sort]);
 
   return (
     <div className="ipa-library mx-auto max-w-6xl p-7 lg:p-9">
@@ -132,34 +148,66 @@ export default function IpaLibrary() {
             <Plus size={16} aria-hidden />{busy === "add" ? "Добавляем…" : "Добавить IPA"}
           </button>
         </>} />
+      <section className="sg-surface sg-enter ipa-overview" aria-label="Сводка медиатеки">
+        <div className="ipa-summary">
+          <div className="ipa-stack" aria-hidden>
+            {[Archive, FolderOpen, FileArchive].map((Icon, index) => {
+              const entry = collection.icons[2 - index];
+              return <span key={index}><Icon size={24} />{entry?.icon && <img key={entry.id} src={entry.icon} alt=""
+                onLoad={e => { e.currentTarget.hidden = false; }} onError={e => { e.currentTarget.hidden = true; }} />}</span>;
+            })}
+          </div>
+          <div><h2>Локальные файлы</h2><p><HardDrive size={14} aria-hidden />{library ? `IPA: ${collection.all}` : busy ? "Читаем файлы…" : "Список недоступен"}
+            {collection.known > 0 && ` · ${collection.known < collection.all ? "не менее " : ""}${formatBytes(collection.bytes)}`}</p></div>
+        </div>
+        <div className="ipa-phone" data-connected={!!device.phone}>
+          <span className="sg-emblem"><Smartphone size={20} aria-hidden /></span>
+          <div><h2>Совместимость</h2><p>{!library && !busy ? "Нет данных об устройстве" : device.label}</p></div>
+        </div>
+      </section>
       <div className="ipa-library-tools">
-        <label>Поиск в медиатеке
-          <input type="search" className="field" value={query} placeholder="Название, идентификатор, версия или файл"
+        <div className="sg-segments" role="group" aria-label="Источник IPA">
+          {([["all", "Все"], ["exports", "Экспорт"], ["added", "Добавленные"]] as const).map(([id, label]) =>
+            <button type="button" className="sg-focus" key={id} aria-pressed={id === source} onClick={() => setSource(id)}>
+              {label}{library && <b>{collection[id]}</b>}
+            </button>)}
+        </div>
+        <label className="ipa-search"><Search size={16} aria-hidden /><span className="sr-only">Поиск в медиатеке</span>
+          <input type="search" className="field" value={query} placeholder="Название, версия или файл"
             onChange={event => setQuery(event.target.value)} />
         </label>
-        <span><Smartphone size={16} aria-hidden />{device.label}</span>
+        <label className="ipa-sort"><ArrowDownWideNarrow size={16} aria-hidden /><span className="sr-only">Сортировка</span>
+          <select className="field" value={sort} onChange={event => setSort(event.target.value)}>
+            <option value="name">По имени</option><option value="size">По размеру</option>
+          </select>
+        </label>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert" className="sg-note sg-enter"><Info size={16} aria-hidden />{error}</p>}
       <div role="status" className="ipa-library-status">
         {notice && <p>{notice}</p>}
         {busy === "forget" && <p>Обновляем список…</p>}
         {library?.truncated && <p>Показана часть коллекции. Лимит — 512 IPA и 20 000 записей папки. Нужный файл можно добавить вручную.</p>}
         {library?.exports_unavailable && <p>Папка экспорта недоступна. Проверьте путь в настройках.</p>}
         {!!library?.skipped && <p>Пропущено недоступных или неподходящих файлов: {library.skipped}.</p>}
-        {library && <p>Показано: {entries.length} из {library.items.length}</p>}
+        {library && query.trim() && <p>Найдено: {entries.length} из {collection[source]}</p>}
       </div>
-      {!library && busy && <p>Читаем локальные IPA…</p>}
-      {library && !entries.length && <div className="ipa-library-empty">
-        {library.items.length ? <>Совпадений нет. <button type="button" className="btn-secondary" onClick={() => setQuery("")}>Сбросить поиск</button></>
-          : "Добавьте IPA с компьютера или экспортируйте приложение в Signum и обновите список."}
+      {!library && busy && <div className="ipa-placeholder" role="status"><span className="sr-only">Читаем локальные IPA…</span>
+        {[1, 2, 3].map(key => <i key={key} aria-hidden />)}</div>}
+      {library && !entries.length && <div className="ipa-library-empty sg-surface sg-enter">
+        <span className="sg-emblem">{library.items.length ? <Search size={22} /> : <FolderOpen size={22} />}</span>
+        <h2>{library.items.length ? "Совпадений нет" : "Добавьте первый IPA"}</h2>
+        {library.items.length ? <button type="button" className="btn-secondary" onClick={() => { setQuery(""); setSource("all"); }}>Показать все файлы</button>
+          : <><p>Выберите файлы на компьютере. IPA из папки экспорта Signum появятся здесь автоматически при обновлении списка.</p>
+            <button type="button" className="btn-secondary" disabled={!!busy} onClick={() => void refresh("add")}><Plus size={16} />Выбрать файлы</button></>}
       </div>}
       <ul className="ipa-library-list" aria-label="Локальные IPA" aria-busy={!!busy}>
         {entries.map(entry => {
           const { info, filename, icon } = entry;
+          const support = info && compatibility(info, device.phone);
           return <li key={entry.id}>
             <div className="ipa-library-icon">
               <FileArchive size={24} aria-hidden />
-              {icon && <img key={icon.slice(-48)} src={icon} width={48} height={48} alt="" loading="lazy" onError={e => { e.currentTarget.hidden = true; }} />}
+              {icon && <img src={icon} width={48} height={48} alt="" loading="lazy" onLoad={e => { e.currentTarget.hidden = false; }} onError={e => { e.currentTarget.hidden = true; }} />}
             </div>
             <div className="ipa-library-name">
               <h2><bdi>{title(entry)}</bdi></h2>
@@ -169,13 +217,15 @@ export default function IpaLibrary() {
             <div className="ipa-library-version">
               {info ? <>
                 <strong>{info.version || info.build || "Версия неизвестна"}{info.version && info.build && ` (${info.build})`}</strong>
-                <p>{compatibility(info, device.phone)}</p>
+                {support && <p className="sg-compatibility" data-fit={support.fit}>
+                  {support.fit === "yes" ? <CheckCircle2 size={14} aria-hidden /> : <Info size={14} aria-hidden />}{support.label}</p>}
               </> : entry.bytes === null ? "Файл недоступен" : "Не удалось прочитать IPA"}
             </div>
             <span className="ipa-library-size">{entry.bytes === null ? "—" : formatBytes(entry.bytes)}</span>
             <div className="ipa-library-actions">
-              <button type="button" className="btn-secondary" disabled={!!busy || !info} onClick={() => void install(entry)}>
-                {busy === entry.id ? "Проверяем…" : "Установить"}
+              <button type="button" className="btn-secondary" disabled={!!busy || !info} onClick={() => void install(entry)}
+                aria-label={`${busy === entry.id ? "Проверяем" : "Установить"} ${title(entry)}, ${filename}`}>
+                <ArrowDownToLine size={15} aria-hidden />{busy === entry.id ? "Проверяем…" : "Установить"}
               </button>
               <button type="button" className="btn-secondary" disabled={!!busy} title="Убрать из списка, сохранив файл"
                 aria-label={`Убрать ${filename} из списка, сохранив файл`} onClick={() => void refresh("forget", entry.id)}>

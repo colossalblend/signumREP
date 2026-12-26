@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   BadgeCheck, LayoutGrid, Library, Maximize2, Minus, MonitorSmartphone, Settings,
-  Smartphone, UserRound, X,
+  ShieldAlert, Smartphone, UserRound, X,
 } from "lucide-react";
 import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -240,8 +240,9 @@ export default function Layout() {
           </div>
         </header>
         <UpdateBanners />
-        {integrityError && <div role="alert" className="mx-5 mt-2 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-theme">
-          {integrityError}
+        {integrityError && <div role="alert" className="sg-note sg-enter mx-5 mt-2">
+          <ShieldAlert size={18} aria-hidden />
+          <div><strong>Не удалось проверить компоненты Signum</strong><p>{integrityError}</p></div>
         </div>}
         <AutoResignBanner />
         <IcloudSetupGate />

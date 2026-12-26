@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { JobDelivery } from "../components/JobDelivery";
-import { ArrowDown, ArrowUp, CheckCircle2, CircleDashed, Copy, Download, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2, X, XCircle } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, Check, CheckCircle2, ChevronRight, CircleDashed, Clock3, Copy, Download, Gauge, ListFilter, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Rows3, Smartphone, Trash2, X, XCircle } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { takeNoticeJob } from "../components/NotificationCenter";
@@ -14,6 +14,7 @@ import { formatBytes } from "../lib/appData";
 import { command, errorMessage } from "../lib/tauri";
 import { tourInstallJob, useTourDemo, useTourSignal } from "../lib/tourStore";
 import BulkUpdates from "../components/BulkUpdates";
+import "./Installs.css";
 import type { ActionHistoryEntry, AppActivation, AppUpdateFoundEvent, InstallJob, ProgressEvent } from "../types";
 
 /** Phases the walkthrough plays back so the progress bar is not a still image. */
@@ -94,22 +95,24 @@ function JobStages({ job }: { job: QueueJob }) {
   if (!job.stages?.length || job.status === "cancelled" || job.status === "done") return null;
   const steps = job.stages;
   const failed = job.status === "failed";
-  return <ol aria-label="Этапы задания" className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+  return <ol aria-label="Этапы задания" className="queue-stages">
     {steps.map((step, index) => {
       const current = index === steps.length - 1;
-      return <li key={index} aria-current={current ? "step" : undefined} className={`flex items-center gap-2 ${!current ? "text-muted" : failed ? "font-semibold text-rose-700 dark:text-rose-400" : "font-semibold text-theme"}`}>
-        {index > 0 && <span aria-hidden>→</span>}
+      return <li key={`${index}:${step}`} aria-current={current ? "step" : undefined}>
+        {index > 0 && <ChevronRight className="queue-next" size={14} aria-hidden />}
+        <span aria-hidden>{!current ? <Check size={12} /> : failed ? <X size={12} /> : index + 1}</span>
         {current && failed ? `Ошибка: ${step}` : step}
       </li>;
     })}
-    {!failed && job.kind === "export" && job.phase !== "export" && job.phase !== "shared" && <li className="text-muted">→ Экспорт</li>}
+    {!failed && job.kind === "export" && job.phase !== "export" && job.phase !== "shared" && <li><ChevronRight size={14} aria-hidden />Экспорт</li>}
   </ol>;
 }
 
 export default function Installs() {
   const navigate = useNavigate();
   const [jobs, setJobs] = useState<QueueJob[]>([]);
-  const { key: locationKey } = useLocation();
+  const { key: locationKey, state } = useLocation();
+  const updateLink = state?.updateAppId ? locationKey : null;
   const [noticeJob, setNoticeJob] = useState<string>();
   // До первого ответа очереди показываем заглушку, а не «Очередь пуста».
   const [jobsLoaded, setJobsLoaded] = useState(false);
@@ -278,7 +281,7 @@ export default function Installs() {
   useEffect(() => {
     void loadUpdates();
     return () => updatesRequest.current?.abort();
-  }, [loadUpdates]);
+  }, [loadUpdates, updateLink]);
 
   // Стабильный колбэк для memo-строк заданий: прогресс одного задания не должен
   // перерисовывать весь список.
@@ -291,10 +294,16 @@ export default function Installs() {
     if (jobFilter === "done") return job.status === "done" || job.status === "cancelled";
     return true;
   }), [jobFilter, shownJobs]);
-  const active = useMemo(
-    () => shownJobs.filter(j => j.status === "running" || j.status === "queued").length,
-    [shownJobs],
-  );
+  const counts = useMemo(() => {
+    const result = { all: shownJobs.length, active: 0, failed: 0, done: 0 };
+    for (const { status } of shownJobs) {
+      if (status === "running" || status === "queued") result.active++;
+      else if (status === "failed") result.failed++;
+      else result.done++;
+    }
+    return result;
+  }, [shownJobs]);
+  const { active } = counts;
 
   async function manageQueue(name: string, args?: Record<string, unknown>) {
     setQueueBusy(true); setQueueError("");
@@ -306,7 +315,7 @@ export default function Installs() {
     finally { setQueueBusy(false); }
   }
 
-  return <div className="mx-auto max-w-6xl p-7 lg:p-9">
+  return <div className="queue-page mx-auto max-w-6xl p-7 lg:p-9">
     <PageHeader
       title="Установки"
       subtitle={active
@@ -328,32 +337,31 @@ export default function Installs() {
       }
     />
 
-    {queuePaused && <p role="status" className="panel mt-5 p-4 text-sm text-amber-200">Очередь на паузе. Текущая операция завершится, остальные будут ждать нажатия «Продолжить очередь».</p>}
-    {queueError && <p role="alert" className="mt-4 whitespace-pre-wrap text-sm text-rose-700 dark:text-rose-300">{queueError}</p>}
+    {queuePaused && <div role="status" className="sg-note sg-enter mt-5"><Pause size={16} aria-hidden /><div><strong>Очередь на паузе</strong><p>Текущая операция завершится. Остальные будут ждать, пока вы не продолжите очередь.</p></div></div>}
+    {queueError && <div role="alert" className="sg-note sg-enter mt-4 whitespace-pre-wrap"><AlertCircle size={16} aria-hidden />{queueError}</div>}
 
-    {updatesError && <p className="mt-6 text-xs leading-5 text-rose-300">{updatesError}</p>}
+    {updatesError && <div role="alert" className="sg-note sg-enter mt-4"><AlertCircle size={16} aria-hidden />
+      <div><strong>Не удалось проверить обновления</strong><p>{updatesError}</p></div></div>}
 
     <BulkUpdates updates={updates} busy={updatesBusy} onQueued={ids => {
       setUpdates(prev => prev.filter(item => !ids.includes(item.app_id)));
       void load();
     }} />
 
-    <div className="mt-8">
+    <div className="queue-list mt-8">
       {shownJobs.length > 0 && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="filter-tabs flex flex-wrap gap-2">
+        <div className="queue-tools">
+          <div className="sg-segments" role="group" aria-label="Фильтр очереди">
             {([["all", "Все"], ["active", "Активные"], ["failed", "Ошибки"], ["done", "Завершённые"]] as const).map(([value, label]) => (
-              <button key={value} type="button" aria-pressed={jobFilter === value} onClick={() => setJobFilter(value)} className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${jobFilter === value ? "bg-brand-500/20 text-brand-200 ring-1 ring-brand-400/30" : "bg-white/[0.04] text-slate-500 hover:bg-white/[0.07] hover:text-white"}`}>
-                {label}
+              <button key={value} type="button" aria-pressed={jobFilter === value} onClick={() => setJobFilter(value)} className="sg-focus">
+                {label}<b>{counts[value]}</b>
               </button>
             ))}
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted">
-            <input type="checkbox" checked={compact} className="accent-brand-500" onChange={event => {
-              setCompact(event.target.checked);
-              try { localStorage.setItem("signum.queue.compact", event.target.checked ? "1" : "0"); } catch { /* Выбор остаётся в памяти. */ }
-            }} />Компактная очередь
-          </label>
+          <button type="button" className="queue-compact sg-focus" aria-pressed={compact} title="Компактная очередь" onClick={() => {
+            setCompact(!compact);
+            try { localStorage.setItem("signum.queue.compact", compact ? "0" : "1"); } catch { /* Выбор остаётся в памяти. */ }
+          }}><Rows3 size={15} aria-hidden />Компактно</button>
           {jobs.some(job => job.status === "done" || job.status === "failed" || job.status === "cancelled") && (
             <button type="button" className="btn-secondary px-2.5 py-1.5 text-[11px]" onClick={() => void command<void>("clear_finished_install_jobs").then(load).catch(e => setQueueError(errorMessage(e)))}>
               <Trash2 size={13} />Очистить завершённые
@@ -365,7 +373,7 @@ export default function Installs() {
       {!jobsLoaded && shownJobs.length === 0 ? (
         <div role="status" aria-label="Загрузка очереди" className="space-y-3">
           {[0, 1].map(i => (
-            <div key={i} className="panel flex items-center gap-4 p-5">
+            <div key={i} className="sg-surface flex items-center gap-4 p-5">
               <Skeleton className="h-9 w-9 rounded-xl" />
               <div className="min-w-0 flex-1">
                 <Skeleton className="h-4 w-1/3" />
@@ -375,8 +383,8 @@ export default function Installs() {
           ))}
         </div>
       ) : filteredJobs.length === 0 ? (
-        <div className="panel flex min-h-72 flex-col items-center justify-center p-6 text-center">
-          <div className="rounded-2xl bg-white/5 p-4 text-slate-500"><Download size={30} /></div>
+        <div className="sg-surface sg-enter queue-empty flex min-h-72 flex-col items-center justify-center p-6 text-center">
+          <div className="sg-emblem">{shownJobs.length ? <ListFilter size={24} /> : <Download size={24} />}</div>
           <h2 className="mt-4 font-bold">{shownJobs.length ? "Ничего не найдено" : "Очередь пуста"}</h2>
           <p className="mt-2 max-w-md text-sm text-slate-500">{shownJobs.length ? "Для этого фильтра задач нет." : "Выберите приложение в каталоге, скачайте его или укажите файл с компьютера. Здесь же появятся обновления для того, что уже стоит на iPhone."}</p>
           <div className="mt-5 flex flex-wrap justify-center gap-2">
@@ -385,6 +393,7 @@ export default function Installs() {
             ) : (
               <>
                 <button type="button" className="btn-primary" onClick={() => navigate("/")}>Открыть Каталог</button>
+                <button type="button" className="btn-secondary" onClick={() => navigate("/library")}>Медиатека IPA</button>
                 <button type="button" className="btn-secondary" onClick={() => navigate("/ipa-signing")}>Выбрать IPA-файл</button>
               </>
             )}
@@ -394,19 +403,19 @@ export default function Installs() {
       </div>
     </div>
     {history.length > 0 && (
-      <section className="mt-10">
-        <h2 className="mb-4 font-bold">История действий</h2>
-        <div className="space-y-2">
+      <section className="queue-history mt-8">
+        <h2 className="mb-3 flex items-center gap-2 font-semibold"><Clock3 size={17} aria-hidden />История действий</h2>
+        <div className="sg-surface">
           {history.slice(0, 20).map(entry => (
-            <div key={entry.id} className="panel flex items-center justify-between gap-4 p-4">
+            <div key={entry.id} className="queue-record" data-result={entry.status}>
               <div className="min-w-0">
-                <div className="text-sm font-semibold text-slate-100">{entry.title}</div>
-                <div className="mt-0.5 truncate text-xs text-slate-600">{entry.subtitle}</div>
-                {entry.account_email && <div className="mt-1 text-[10px] text-slate-700">{entry.account_email}</div>}
+                <h3 className="text-sm font-semibold">{entry.title}</h3>
+                <p className="truncate" title={entry.subtitle}>{entry.subtitle}</p>
+                {entry.account_email && <p>{entry.account_email}</p>}
               </div>
-              <div className="shrink-0 text-right">
-                <div className={`text-[10px] font-bold uppercase ${entry.status === "done" ? "text-emerald-300" : entry.status === "failed" ? "text-rose-300" : "text-slate-500"}`}>{historyStatusLabel(entry.status)}</div>
-                <div className="mt-1 text-[10px] text-slate-700">{new Date(entry.finished_at * 1000).toLocaleString("ru-RU")}</div>
+              <div className="text-right">
+                <strong>{historyStatusLabel(entry.status)}</strong>
+                <time>{new Date(entry.finished_at * 1000).toLocaleString("ru-RU")}</time>
               </div>
             </div>
           ))}
@@ -432,12 +441,12 @@ function formatEta(seconds: number) {
 function DownloadStats({ job }: { job: InstallJob }) {
   const { downloaded_bytes: received, total_bytes: total, speed_bps: speed, eta_seconds: eta } = job;
   const size = (n: number) => <span title={`${n.toLocaleString("ru-RU")} Б`}>{formatBytes(n)}</span>;
-  return <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs tabular-nums">
-    <span className="font-medium">
+  return <div className="queue-stats">
+    {(received != null || total != null) && <span><Download size={14} aria-hidden />
       {received != null ? <>Скачано {size(received)}{total != null && <> из {size(total)}</>}</> : total != null && <>Размер {size(total)}</>}
-    </span>
-    {!job.paused && received !== total && <span>{speed == null ? "Измеряем скорость…" : speed === 0 ? "Нет новых данных" : `${formatBytes(speed)}/с`}</span>}
-    {!job.paused && speed != null && speed > 0 && eta != null && eta > 0 && <span className="text-muted">Осталось ≈ {formatEta(Math.ceil(eta))}</span>}
+    </span>}
+    {!job.paused && (total == null || received !== total) && <span className="queue-speed"><Gauge size={14} aria-hidden />{speed == null ? "Измеряем скорость…" : speed === 0 ? "Нет новых данных" : `${formatBytes(speed)}/с`}</span>}
+    {!job.paused && speed != null && speed > 0 && eta != null && eta > 0 && <span><Clock3 size={14} aria-hidden />Осталось ≈ {formatEta(Math.ceil(eta))}</span>}
   </div>;
 }
 
@@ -451,8 +460,9 @@ function JobRowImpl({ job, onChanged, canMove, compact, demo = false }: { job: Q
   const paused = downloading && job.paused;
   const waiting = running && job.phase === "waiting_device";
   const verifying = running && job.phase === "verifying";
-  const Icon = paused ? Pause : job.status === "done" ? CheckCircle2 : job.status === "failed" ? XCircle : job.status === "cancelled" ? X : running && !waiting ? LoaderCircle : CircleDashed;
-  const tone = job.status === "done" ? "text-emerald-700 dark:text-emerald-400" : job.status === "failed" ? "text-rose-700 dark:text-rose-400" : running && !paused && !waiting ? "text-brand-600 dark:text-brand-300" : "text-muted";
+  const unconfirmed = job.status === "done" && job.version_unconfirmed;
+  const Icon = unconfirmed ? AlertCircle : paused ? Pause : waiting ? Smartphone : job.status === "done" ? CheckCircle2 : job.status === "failed" ? XCircle : job.status === "cancelled" ? X : running ? LoaderCircle : CircleDashed;
+  const tone = paused || waiting || unconfirmed ? "attention" : job.status;
   const exportJob = job.kind === "export" || job.kind === "open_exports";
   const details = job.error
     ? exportJob && job.error.startsWith("Не удалось выполнить операцию. Проверьте Apple ID, подключение iPhone")
@@ -532,13 +542,13 @@ function JobRowImpl({ job, onChanged, canMove, compact, demo = false }: { job: Q
     }
   }
 
-  return <div className={`panel ${collapsed ? "px-3 py-2" : running || job.error ? "p-4" : "px-4 py-3"}`} data-tour={demo ? "install-job" : undefined}>
-    <div className="flex items-start gap-3"><div className={`mt-1 ${tone}`}><Icon size={18} className={Icon === LoaderCircle ? "motion-safe:animate-spin" : ""} /></div>
+  return <div className="sg-surface queue-job" data-tone={tone} data-compact={collapsed} data-tour={demo ? "install-job" : undefined}>
+    <div className="flex items-start gap-3"><div className="sg-emblem queue-symbol" key={tone}><Icon size={18} className={Icon === LoaderCircle ? "motion-safe:animate-spin" : ""} /></div>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-auto break-words"><h3 className="font-semibold">{job.title}</h3>{!collapsed && <p className="mt-0.5 text-xs text-muted">{job.subtitle}</p>}</div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className={`text-xs font-semibold tabular-nums ${tone}`}>
+            <div className="sg-chip queue-badge">
               {statusLabel(job)}{showBar && !indeterminate && percent != null && ` · ${Math.floor(percent)}%`}
             </div>
             {compact && !demo && !job.error && <button type="button" className="btn-secondary px-2 py-1 text-xs" aria-expanded={expanded}
@@ -561,19 +571,19 @@ function JobRowImpl({ job, onChanged, canMove, compact, demo = false }: { job: Q
           </div>
         </div>
         {!collapsed && <JobStages job={job} />}
-        {showBar && <div role="progressbar" aria-label={job.title} aria-valuenow={indeterminate ? undefined : percent ?? undefined} className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-500/15">
+        {showBar && <div role="progressbar" aria-label={job.title} aria-valuenow={indeterminate ? undefined : percent ?? undefined} className="queue-progress">
           {indeterminate ? (
             <div className="signum-progress-indeterminate h-full w-2/5 rounded-full bg-brand-500 motion-reduce:!animate-none" />
           ) : (
-            <div className={`h-full rounded-full ${paused ? "bg-slate-500" : "bg-brand-500"}`} style={{ width: `${percent}%` }} />
+            <div className="queue-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(100, percent ?? 0)) / 100})` }} />
           )}
         </div>}
         {hasStats ? <DownloadStats job={job} /> : job.status === "failed" && details ? (
-          <div className="mt-3 rounded-xl border border-rose-400/15 bg-rose-500/[0.06] p-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <p className="select-text whitespace-pre-wrap break-words text-xs leading-5 text-rose-800 dark:text-rose-100">{details}</p>
-                {actionHint && <p className="mt-2 border-t border-rose-400/15 pt-2 text-xs font-medium text-rose-800 dark:text-rose-200">Что сделать: {actionHint}</p>}
+          <div className="queue-error mt-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-[1_1_240px]">
+                <p className="select-text whitespace-pre-wrap break-words">{details}</p>
+                {actionHint && <p className="mt-2 font-medium"><strong>Что сделать:</strong> {actionHint}</p>}
               </div>
               <button type="button" onClick={() => void copyError()} className="btn-secondary shrink-0 px-2.5 py-1.5 text-[11px]">
                 <Copy size={13} />{copied ? "Скопировано" : "Копировать"}

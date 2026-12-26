@@ -12,7 +12,8 @@ import { useCatalogExport } from "./ExistingExport";
 import { directExportInput, matchesStoreTarget, parseStoreTarget, type StoreTarget } from "../lib/storeSearch";
 import RollbackDialog from "./RollbackDialog";
 import { isTwoFactorError } from "../lib/auth";
-import { formatMinIos, formatVersionWithIos } from "../lib/format";
+import { formatVersionWithIos } from "../lib/format";
+import VersionOption from "./VersionOption";
 import VersionComparison from "./VersionComparison";
 import { availableRelease } from "../lib/deviceInsights";
 import {
@@ -193,6 +194,7 @@ function formatAppStoreVersionLabel(version: string, externalVersionId: string):
 
 type StoreSearchProps = {
   deviceUdid?: string;
+  deviceIos?: string | null;
   /** Текст из общей строки поиска Каталога. Владеет им страница, а не этот блок. */
   query: string;
   /** Обучение показывает демо-результаты вместо запроса к Apple. */
@@ -217,7 +219,7 @@ type StoreSearchProps = {
  * вкладка «App Store» и введено от двух символов.
  */
 export default function StoreSearch({
-  deviceUdid,
+  deviceUdid, deviceIos,
   query, tourShowHits, catalogApps, shownCatalogIds, onOpenCatalogApp, favoriteIds, onToggleFavorite, onSearchingChange,
 }: StoreSearchProps) {
   const navigate = useNavigate();
@@ -518,7 +520,7 @@ export default function StoreSearch({
           app_store_id: selected.app_store_id,
           in_store: selected.in_store,
           already_owned: selected.source === "restore",
-          min_ios: selected.min_ios ?? null,
+          min_ios: (chosenVersion ? chosenVersion.minIos : selected.min_ios) ?? null,
           version: chosenVersion?.version ?? selected.version,
           external_version_id: chosenVersion?.externalVersionId,
         },
@@ -550,7 +552,7 @@ export default function StoreSearch({
         app_store_id: selected.app_store_id,
         in_store: selected.in_store,
         already_owned: selected.source === "restore",
-        min_ios: selected.min_ios ?? null,
+        min_ios: (chosenVersion ? chosenVersion.minIos : selected.min_ios) ?? null,
         version: chosenVersion?.version ?? selected.version,
         external_version_id: chosenVersion?.externalVersionId,
       } : { ...directExportInput(selected), export_account: email }, direct ? undefined : selected.icon_url);
@@ -1017,7 +1019,7 @@ export default function StoreSearch({
                 <div>
                   <h2 className="text-xl font-bold">{offer.app_title}</h2>
                   <p className="mt-1 text-xs text-slate-500">
-                    {formatVersionWithIos(availableRelease(offer.version, chosenVersion) ?? undefined, offer.min_ios)}
+                    {formatVersionWithIos(availableRelease(offer.version, chosenVersion) ?? undefined, chosenVersion ? chosenVersion.minIos : offer.min_ios)}
                   </p>
                   {!tourDemo && <VersionComparison udid={deviceUdid} offer={offer} chosen={chosenVersion} />}
                 </div>
@@ -1118,36 +1120,10 @@ export default function StoreSearch({
                   </label>
                   <div className="mt-2 max-h-52 space-y-1 overflow-y-auto overscroll-contain pr-0.5">
                     {filteredVersions.slice(0, versionsVisibleCount).map(version => (
-                      <label
-                        key={version.externalVersionId}
-                        className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-white/[0.05]"
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <input
-                            type="radio"
-                            name="find-store-version"
-                            checked={chosenVersion?.externalVersionId === version.externalVersionId}
-                            onChange={() => setChosenVersion(version)}
-                          />
-                          <span className="min-w-0 truncate">
-                            {formatAppStoreVersionLabel(version.version, version.externalVersionId)}
-                            {/* Apple выпускает одну маркетинговую версию несколькими
-                                сборками — без номера такие строки неразличимы. */}
-                            {!formatAppStoreVersionLabel(version.version, version.externalVersionId).includes(version.externalVersionId) && (
-                              <span className="ml-1.5 text-[10px] text-slate-400">{version.externalVersionId}</span>
-                            )}
-                          </span>
-                          {version.isLatest && <span className="shrink-0 text-brand-300">Последняя</span>}
-                        </span>
-                        <span className="flex shrink-0 items-center gap-2">
-                          {version.minIos && <span className="text-slate-500">{formatMinIos(version.minIos)}</span>}
-                          {!version.minIos && iosLoadingIds.has(version.externalVersionId) && (
-                            <span className="inline-flex items-center gap-1 text-slate-500" role="status">
-                              <LoaderCircle size={12} className="animate-spin" />iOS…
-                            </span>
-                          )}
-                        </span>
-                      </label>
+                      <VersionOption key={version.externalVersionId} name="find-store-version" version={version}
+                        label={formatAppStoreVersionLabel(version.version, version.externalVersionId)} deviceIos={deviceIos}
+                        checking={iosLoadingIds.has(version.externalVersionId)}
+                        checked={chosenVersion?.externalVersionId === version.externalVersionId} onChange={() => setChosenVersion(version)} />
                     ))}
                   </div>
                   {versionsVisibleCount < filteredVersions.length && (
@@ -1247,7 +1223,7 @@ export default function StoreSearch({
             app_store_id: offer.app_store_id,
             in_store: offer.in_store,
             already_owned: offer.source === "restore" || version.alreadyOwned === true,
-            min_ios: version.minIos ?? offer.min_ios ?? null,
+            min_ios: version.minIos ?? null,
             version: version.version,
             external_version_id: version.externalVersionId,
           })}

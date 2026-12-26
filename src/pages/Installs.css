@@ -1,0 +1,169 @@
+/* Keep the fixed activation dialog outside the size containers. */
+.queue-list, .queue-updates { container-type: inline-size; }
+.queue-page .page-header .btn-secondary { padding: 8px 12px; font-size: 12px; }
+.queue-tools, .queue-stats, .queue-stages, .updates-head, .updates-select,
+.updates-steps, .updates-row, .updates-footer, .updates-destination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+}
+.queue-tools { margin-bottom: 16px; }
+.queue-tools .sg-segments { margin-right: auto; }
+.queue-compact {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sg-muted);
+}
+.queue-compact:hover { background: var(--fill-subtle-hover); }
+.queue-compact[aria-pressed=true] { color: var(--sg-accent); background: var(--sg-tint); }
+.queue-empty .sg-emblem { width: 56px; height: 56px; border-radius: var(--radius-card); }
+.queue-empty p { color: var(--sg-muted); }
+.queue-job {
+  --job-color: var(--sg-muted);
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+.queue-job[data-tone=running] { --job-color: var(--sg-accent); }
+.queue-job[data-tone=failed] { --job-color: var(--sg-error); }
+.queue-job[data-tone=attention] { --job-color: var(--sg-warn); }
+.queue-job[data-tone=done] { --job-color: var(--sg-ok); }
+.queue-job:is([data-tone=running], [data-tone=failed], [data-tone=attention]) {
+  border-color: color-mix(in srgb, var(--job-color) 30%, var(--stroke-card));
+}
+.queue-job[data-compact=true] { padding: 8px 12px; }
+.queue-job[data-compact=true] .queue-symbol { width: 32px; height: 32px; }
+.queue-job[data-compact=true] h3 { font-size: 14px; }
+.queue-job .queue-symbol, .queue-job .queue-badge {
+  color: var(--job-color);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.queue-job .queue-badge { flex-shrink: 1; text-align: center; }
+.queue-job .text-muted { color: var(--sg-muted); }
+.queue-job .btn-secondary { min-height: 32px; }
+.queue-stages { gap: 8px; margin-top: 16px; color: var(--sg-muted); font-size: 12px; }
+.queue-stages li, .queue-stages li > span, .updates-steps li, .updates-steps span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.queue-stages li > span, .updates-steps span {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--fill-control);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.queue-stages li:not([aria-current]) > span { color: var(--sg-ok); background: color-mix(in srgb, currentColor 12%, transparent); }
+.queue-stages li[aria-current] { color: var(--job-color); font-weight: 600; }
+.queue-stages li[aria-current] > span { background: color-mix(in srgb, currentColor 16%, transparent); }
+.queue-stages .queue-next { color: var(--sg-muted); }
+.queue-progress {
+  margin-top: 12px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--sg-edge);
+}
+.queue-fill { height: 100%; background: rgb(var(--accent-fill)); border-radius: inherit; transform-origin: left center; }
+.queue-job[data-tone=attention] .queue-fill { background: var(--job-color); }
+.queue-stats { gap: 8px 20px; margin-top: 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.queue-stats > span { display: inline-block; color: var(--sg-muted); }
+.queue-stats > .queue-speed { color: var(--sg-accent); font-weight: 600; }
+.queue-stats svg { display: inline; vertical-align: -2px; margin-right: 6px; }
+.queue-error { padding: 12px; background: color-mix(in srgb, var(--sg-error) 8%, transparent); border-radius: var(--radius-control); font-size: 12px; line-height: 1.65; }
+.queue-error p:first-child { color: var(--sg-error); }
+.queue-delivery-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  color: var(--sg-accent);
+  font-weight: 600;
+}
+.queue-delivery-toggle:hover { text-decoration: underline; text-underline-offset: 3px; }
+.queue-delivery-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.queue-options { margin-top: 8px; padding: 12px; border-radius: var(--radius-control); background: var(--fill-subtle-hover); }
+.queue-options .field { font-size: 13px; padding: 8px 12px; }
+.queue-options option { color: CanvasText; background: Canvas; }
+.queue-history h2 svg { color: var(--sg-accent); }
+.queue-record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(100px, max-content);
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+  color: var(--sg-muted);
+  font-size: 12px;
+}
+.queue-record + .queue-record { border-top: 1px solid var(--stroke-divider); }
+.queue-record h3 { color: var(--text-primary); }
+.queue-record time { display: block; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.queue-record[data-result=failed] strong { color: var(--sg-error); }
+.queue-record[data-result=done] strong, .queue-record[data-result=shared] strong { color: var(--sg-ok); }
+.queue-updates { margin-top: 24px; padding: clamp(16px, 2%, 20px); font-size: 14px; overflow-wrap: anywhere; }
+.updates-head h2 { font-size: 16px; font-weight: 650; margin-right: auto; }
+.updates-head button[aria-expanded=true] svg { transform: rotate(180deg); }
+.updates-steps { font-size: 12px; color: var(--sg-muted); }
+.updates-steps li[aria-current] { color: var(--sg-accent); font-weight: 600; }
+.updates-steps li[aria-current] span { background: var(--sg-tint); }
+.updates-select, .updates-destination { margin: 16px 0 12px; font-size: 12px; color: var(--sg-muted); }
+.updates-select button { padding: 6px 12px; font-size: 12px; }
+.updates-destination { gap: 8px 20px; color: var(--text-primary); }
+.updates-destination p, .updates-footer p { display: flex; align-items: flex-start; gap: 8px; }
+.updates-destination svg, .updates-footer p svg { flex-shrink: 0; color: var(--sg-accent); margin-top: 1px; }
+.updates-list {
+  max-height: min(38vh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--stroke-card);
+  border-radius: var(--radius-control);
+  scroll-padding: 8px;
+}
+.updates-row { justify-content: space-between; padding: 12px 16px; }
+.updates-row + .updates-row { border-top: 1px solid var(--stroke-divider); }
+label.updates-row { cursor: pointer; }
+label.updates-row:hover { background: var(--fill-subtle-hover); }
+.updates-row[data-picked=true] { background: var(--sg-tint); }
+.updates-row small, .updates-change { font-size: 12px; color: var(--sg-muted); }
+.updates-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.updates-change b { color: var(--sg-accent); }
+.updates-row select.field { width: 100%; padding: 8px 12px; font-size: 13px; }
+.updates-row option { color: CanvasText; background: Canvas; }
+.updates-footer { margin-top: 16px; justify-content: flex-end; }
+.updates-footer p { flex: 1 1 240px; color: var(--sg-muted); font-size: 12px; max-width: 64ch; margin-right: auto; }
+.updates-skipped { color: var(--sg-warn); font-size: 12px; margin-top: 12px; max-height: 180px; overflow: auto; }
+.updates-skipped li { padding-block: 4px; }
+@container (max-width: 740px) {
+  .updates-steps { flex-basis: 100%; order: 1; }
+  .queue-tools { gap: 8px; }
+  .queue-job:not([data-compact=true]) .queue-symbol { width: 32px; height: 32px; }
+}
+@container (max-width: 500px) {
+  .updates-row > .updates-change { flex-basis: 100%; }
+  .updates-row > label { min-width: 0; width: 100%; }
+  .queue-tools .sg-segments { width: 100%; }
+  .queue-tools .sg-segments button { flex: 1 1 40%; }
+  .queue-job .queue-symbol { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.lite, .static-panels) .queue-fill { transition: transform 230ms var(--sg-ease); }
+  html:not(.lite, .static-panels) :is(.updates-head button, .queue-delivery-toggle) > svg { transition: transform 180ms var(--sg-ease); }
+  html:not(.lite, .static-panels) .queue-job .queue-symbol, html:not(.lite, .static-panels) .queue-stages li[aria-current],
+  html:not(.lite, .static-panels) .updates-steps li[aria-current] { animation: sg-settle 200ms var(--sg-ease); }
+  html:not(.lite, .static-panels) .queue-page .cv-row:nth-child(-n+5) .queue-job { animation: sg-enter 240ms var(--sg-ease) backwards; }
+}
+html.lite .queue-page :is(.signum-progress-indeterminate, .motion-safe\:animate-spin) { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .queue-page :is(.signum-progress-indeterminate, .animate-spin) { animation: none; }
+}

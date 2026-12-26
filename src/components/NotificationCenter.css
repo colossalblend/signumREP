@@ -1,0 +1,89 @@
+.notice-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 8px;
+  margin-right: 4px;
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+}
+.notice-trigger:hover, .notice-item:hover { background: var(--fill-subtle-hover); }
+.notice-trigger:active, .notice-item:active { background: var(--fill-subtle-pressed); }
+.notice-trigger span {
+  min-width: 20px;
+  padding: 0 4px;
+  line-height: 20px;
+  border-radius: 999px;
+  color: var(--sg-accent);
+  background: var(--accent-subtle);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+dialog.notice-dialog {
+  position: fixed;
+  inset: 48px 16px auto auto;
+  margin: 0;
+  width: min(420px, 94vw);
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 64px);
+  padding: 0;
+  border: 1px solid var(--stroke-card);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-flyout);
+  background: var(--surface-dialog);
+  color: var(--text-primary);
+  transform-origin: top right;
+}
+.notice-dialog::backdrop { background: color-mix(in srgb, var(--smoke) 38%, transparent); }
+.notice-content { font-size: 14px; padding: 16px; overflow-wrap: anywhere; }
+.notice-content header, .notice-content footer { display: flex; gap: 12px; align-items: center; }
+.notice-content h2 { font-size: 16px; font-weight: 650; }
+.notice-content footer { justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--stroke-divider); padding-top: 12px; }
+.notice-content ul { margin-block: 12px; max-height: 52vh; overflow-y: auto; overscroll-behavior: contain; }
+.notice-content li + li { margin-top: 4px; }
+.notice-content li[data-kind=done] { --notice-color: var(--sg-ok); }
+.notice-content li[data-kind=error] { --notice-color: var(--sg-error); }
+.notice-content li[data-kind=device], .notice-content li[data-kind=account] { --notice-color: var(--sg-warn); }
+.notice-content li[data-kind=cancelled] { --notice-color: var(--sg-muted); }
+.notice-item {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  text-align: left;
+  border-radius: var(--radius-control);
+  line-height: 1.4;
+}
+.notice-dialog .notice-item:focus-visible { outline-offset: -2px; }
+[data-read=false] > .notice-item { font-weight: 600; background: var(--sg-tint); }
+[data-read=false] > .notice-item:hover { background: var(--accent-subtle); }
+.notice-item .sg-emblem {
+  width: 36px;
+  height: 36px;
+  color: var(--notice-color, var(--sg-accent));
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.notice-item > svg { color: var(--sg-muted); }
+.notice-item small { display: block; margin-top: 4px; color: var(--sg-muted); font-size: 12px; font-weight: 400; }
+.notice-item small b { font-weight: 600; color: var(--sg-accent); }
+.notice-item time { font-variant-numeric: tabular-nums; }
+.notice-empty { display: grid; justify-items: center; gap: 8px; text-align: center; padding: 28px 16px; }
+.notice-empty .sg-emblem { width: 52px; height: 52px; margin-bottom: 8px; border-radius: 50%; }
+.notice-empty p { color: var(--sg-muted); font-size: 13px; max-width: 36ch; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.lite, .static-panels) .notice-trigger span { animation: sg-settle 160ms var(--sg-ease); }
+  html:not(.lite, .static-panels) dialog.notice-dialog[open] { animation: sg-settle 200ms var(--sg-ease); }
+  html:not(.lite, .static-panels) .notice-dialog[open] li:nth-child(-n+5) { animation: sg-enter 220ms var(--sg-ease) backwards; }
+  html:not(.lite, .static-panels) .notice-dialog[open] li:nth-child(2) { animation-delay: 30ms; }
+  html:not(.lite, .static-panels) .notice-dialog[open] li:nth-child(3) { animation-delay: 60ms; }
+  html:not(.lite, .static-panels) .notice-item > svg { transition: transform 150ms var(--sg-ease); }
+  html:not(.lite, .static-panels) .notice-item:hover > svg { transform: translateX(2px); }
+}
+html.lite dialog.notice-dialog[open] { animation: none; }
+html.lite.lite-disable-shadows dialog.notice-dialog { box-shadow: none; }

@@ -1,4 +1,9 @@
-import { useEffect, useState } from "react";
+import {
+  Activity, AlertCircle, Check, CheckCircle2, Clock, Eye, FileText, HardDrive, Info,
+  ListChecks, Play, RefreshCw, Send, TriangleAlert, X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { formatBytes } from "../lib/appData";
 import { command, errorMessage } from "../lib/tauri";
 import "./DiagnosticCenter.css";
 
@@ -7,9 +12,15 @@ type Preview = { ticket: string; body: string };
 type Stats = { files: number; bytes: number };
 
 const events = new Map(Object.entries({
-  start: "Задача запущена", begin: "Начало этапа", phase: "В работе", ok: "Этап пройден",
-  error: "Ошибка этапа, возможен повтор", failed: "Задача не выполнена", done: "Готово",
-  cancelled: "Отменено", notice: "Сообщение журнала",
+  start: { label: "Задача запущена", icon: Play, tone: "accent" },
+  begin: { label: "Начало этапа", icon: Play, tone: "muted" },
+  phase: { label: "В работе", icon: Activity, tone: "accent" },
+  ok: { label: "Этап пройден", icon: Check, tone: "ok" },
+  error: { label: "Ошибка этапа", icon: TriangleAlert, tone: "warn" },
+  failed: { label: "Задача не выполнена", icon: AlertCircle, tone: "error" },
+  done: { label: "Задача выполнена", icon: CheckCircle2, tone: "ok" },
+  cancelled: { label: "Отменено", icon: X, tone: "muted" },
+  notice: { label: "Сообщение журнала", icon: Info, tone: "warn" },
 }));
 const steps = new Map(Object.entries({
   catalog: "Каталог", export: "Экспорт", local: "Локальный IPA", sign: "Подпись", manifest: "Манифест", folder: "Папка экспорта",
@@ -65,12 +76,76 @@ export function CleanupSummary() {
     const timer = window.setInterval(refresh, 30000);
     return () => { disposed = true; window.clearInterval(timer); };
   }, []);
-  return <div className="diag-center">
-    <strong>Автоочистка временных файлов</strong>
-    <p>Раз в 6 часов Signum проверяет временные файлы загрузок и пакеты обновлений старше 7 дней. Активные задачи, файлы для докачки и выбранное обновление сохраняются.</p>
-    <p role="status">{failed ? "Статистика недоступна. Проверим снова через 30 секунд." : stats === undefined ? "Получаем статистику…"
-      : stats === null ? "Первая проверка — через 30 секунд после запуска."
-      : `За сеанс освобождено ${stats.bytes.toLocaleString("ru-RU")} байт · удалено файлов: ${stats.files}`}</p>
+  const exact = stats ? `${stats.bytes.toLocaleString("ru-RU")} байт` : undefined;
+  return <div className="diag-center diag-panel sg-surface sg-enter">
+    <div className="diag-heading">
+      <span className="sg-emblem"><HardDrive size={20} aria-hidden /></span>
+      <div className="diag-schedule">
+        <h3>Автоочистка</h3>
+        <span className="sg-chip"><Clock size={12} aria-hidden /> Каждые 6 часов</span>
+      </div>
+    </div>
+    <div className="diag-cleanup" role="status" aria-atomic="true">
+      {failed ? <p><TriangleAlert size={16} aria-hidden />Статистика недоступна. Проверим снова через 30 секунд.</p>
+        : !stats ? <p><Clock size={16} aria-hidden />{stats === undefined ? "Получаем статистику…" : "Первая проверка — через 30 секунд после запуска."}</p>
+        : <dl>
+          <div>
+            <dt>Освобождено за сеанс</dt>
+            <dd key={stats.bytes} className="sg-enter" title={exact}>
+              {formatBytes(stats.bytes)}{stats.bytes >= 1024 && <span className="sr-only"> ({exact})</span>}
+            </dd>
+          </div>
+          <div><dt>Удалено файлов</dt><dd>{stats.files.toLocaleString("ru-RU")}</dd></div>
+        </dl>}
+    </div>
+    <p>Signum удаляет временные файлы загрузок и пакеты обновлений старше 7 дней. Файлы активных задач, данные для докачки и выбранное обновление сохраняются.</p>
+  </div>;
+}
+
+const localDay = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+const localTime = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function isIssue(row: Entry) {
+  return row.event === "failed" || row.event === "error" || row.event === "notice";
+}
+
+function EventTimeline({ rows }: { rows: Entry[] }) {
+  const groups: { day: string; job: string; items: { row: Entry; date: Date | null }[] }[] = [];
+  for (const row of rows) {
+    const time = new Date(row.time * 1000);
+    const date = Number.isNaN(time.getTime()) ? null : time;
+    const day = date ? localDay.format(date) : "Дата неизвестна";
+    const last = groups[groups.length - 1];
+    // Объединяем только соседние записи, чтобы не менять порядок параллельных задач.
+    if (!last || last.day !== day || last.job !== row.job) {
+      groups.push({ day, job: row.job, items: [{ row, date }] });
+    } else last.items.push({ row, date });
+  }
+
+  return <div className="diag-timeline sg-enter sg-focus" role="region" tabIndex={0} aria-label="События диагностики">
+    {groups.map(({ day, job, items }, index) => <section key={index}>
+      <h4>
+        {job ? <span>Задача <code title={job}>{job.slice(-6)}</code></span> : <span>Журнал приложения</span>}
+        <span>{day}</span>
+      </h4>
+      <ol>
+        {items.map(({ row, date }, i) => {
+          const { icon: Icon, label, tone } = events.get(row.event) ?? { icon: Info, label: row.event, tone: "muted" };
+          return <li key={i} data-tone={tone}>
+            <time dateTime={date?.toISOString()}>{date ? localTime.format(date) : "—"}</time>
+            <span className="diag-node"><Icon size={15} aria-hidden /></span>
+            <div className="diag-detail">
+              <div className="diag-line">
+                <strong>{label}</strong>
+                {row.step && <span>{steps.get(row.step) ?? row.step}</span>}
+                {row.code && <code>{row.code}</code>}
+              </div>
+              {row.code && <p>{recommendation(row.code)}</p>}
+            </div>
+          </li>;
+        })}
+      </ol>
+    </section>)}
   </div>;
 }
 
@@ -81,12 +156,19 @@ type Props = {
 
 export function DiagnosticCenter({ active, hasLog, automatic, busy, setBusy, setHasLog }: Props) {
   const [preview, setPreview] = useState<Preview>();
-  const [message, setMessage] = useState("");
+  const previewRef = useRef<HTMLPreElement>(null);
+  const [message, setMessage] = useState<{ text: string; tone: "muted" | "ok" | "error" }>();
   const [auto, setAuto] = useState(false);
+  const [issuesOnly, setIssuesOnly] = useState(false);
   const [rows, setRows] = useState<Entry[]>();
   const [failure, setFailure] = useState("");
   const [refresh, setRefresh] = useState(0);
   const source = auto && automatic;
+  const issues = rows?.filter(isIssue) ?? [];
+  const visible = issuesOnly ? issues : rows;
+  const MessageIcon = message?.tone === "ok" ? CheckCircle2 : message?.tone === "error" ? AlertCircle : Clock;
+  useEffect(() => { previewRef.current?.focus(); }, [preview]);
+  useEffect(() => { setIssuesOnly(false); }, [source]);
   useEffect(() => {
     let cancelled = false;
     setRows(undefined);
@@ -99,51 +181,86 @@ export function DiagnosticCenter({ active, hasLog, automatic, busy, setBusy, set
 
   async function reviewOrSend() {
     setBusy(true);
-    setMessage("");
+    setMessage({ tone: "muted", text: preview ? "Отправляем отчёт в AppBank…" : "Готовим предпросмотр…" });
     try {
       if (!preview) {
         setPreview(await command<Preview>("preview_diag_log"));
+        setMessage(undefined);
       } else {
         const removed = await command<boolean>("send_diag_log", { ticket: preview.ticket });
         setHasLog(!removed);
         setPreview(undefined);
-        setMessage(removed ? "Отчёт отправлен." : "Отчёт отправлен. Локальная запись сохранена.");
+        setMessage({ tone: "ok", text: removed ? "Отчёт отправлен." : "Отчёт отправлен. Локальная запись сохранена." });
       }
     } catch (e) {
       setPreview(undefined);
-      setMessage(`${errorMessage(e)} Можно сохранить журнал на компьютер.`);
+      setMessage({ tone: "error", text: `${errorMessage(e)} Можно сохранить журнал на компьютер.` });
     } finally { setBusy(false); }
   }
 
   return <div className="diag-center">
-    {!active && hasLog && <>
-      {preview && <>
-        <strong>Ручной отчёт для AppBank</strong>
-        <p>Ниже — полное тело запроса после маскирования данных. Проверьте текст перед отправкой.</p>
-        <pre tabIndex={0} aria-label="Содержимое ручного отчёта">{preview.body}</pre>
-      </>}
-      <div className="diag-actions">
-        <button type="button" className="btn-primary" disabled={busy} onClick={() => void reviewOrSend()}>
-          {preview ? "Отправить этот отчёт" : "Просмотреть ручной отчёт"}
+    {!active && hasLog && <section className="diag-panel sg-surface sg-enter">
+      <div className="diag-bar">
+        <div className="diag-heading">
+          <span className="sg-emblem"><FileText size={20} aria-hidden /></span>
+          <div>
+            <h3>Ручной отчёт для AppBank</h3>
+            <p>{preview ? "Проверьте полный текст запроса после маскирования данных." : "Откройте отчёт, чтобы проверить его перед отправкой."}</p>
+          </div>
+        </div>
+        <button type="button" className="btn-secondary" disabled={busy} aria-expanded={!!preview}
+          onClick={() => preview ? setPreview(undefined) : void reviewOrSend()}>
+          {preview ? <><X size={16} aria-hidden />Закрыть без отправки</> : <><Eye size={16} aria-hidden />Просмотреть отчёт</>}
         </button>
-        {preview && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setPreview(undefined)}>Закрыть без отправки</button>}
       </div>
-    </>}
-    <p role="status">{message}</p>
-    <h3>Локальная диагностика</h3>
-    <p>До 100 последних событий записи, новые сверху. Ошибка этапа не означает, что вся задача завершилась неудачно.</p>
-    <div className="diag-actions">
-      {automatic && <label>Запись <select value={source ? "auto" : "manual"} onChange={e => setAuto(e.target.value === "auto")}>
-        <option value="manual">Ручная</option><option value="auto">Автоматическая</option>
-      </select></label>}
-      <button type="button" className="btn-secondary" disabled={!rows && !failure} onClick={() => setRefresh(n => n + 1)}>Обновить события</button>
+      {preview && <div className="diag-preview sg-enter">
+        <pre ref={previewRef} className="sg-focus" tabIndex={0} aria-label="Содержимое ручного отчёта">{preview.body}</pre>
+        <div className="diag-bar">
+          <p>Будет отправлен весь текст выше, независимо от фильтра событий.</p>
+          <button type="button" className="btn-primary" disabled={busy} onClick={() => void reviewOrSend()}>
+            <Send size={16} aria-hidden />Отправить в AppBank
+          </button>
+        </div>
+      </div>}
+    </section>}
+    <div role="status" className="diag-message" data-tone={message?.tone}>
+      {message && <><MessageIcon size={16} aria-hidden />{message.text}</>}
     </div>
-    {failure ? <p role="alert">{failure}</p> : !rows ? <p role="status">Читаем локальную запись…</p> : !rows.length
-      ? <p>{source || active ? "Повторите действие и обновите события." : "Для разбора задачи запустите ручную запись и повторите действие."}</p>
-      : <ol tabIndex={0} aria-label="События диагностики">{rows.map((row, i) => <li key={i}>
-        <div>{new Date(row.time * 1000).toLocaleString("ru-RU")} {row.job && `· Задача ${row.job.slice(-6)}`}</div>
-        <strong>{events.get(row.event) ?? row.event}{row.step && ` · ${steps.get(row.step) ?? row.step}`}</strong>
-        {row.code && <p><code>{row.code}</code> · {recommendation(row.code)}</p>}
-      </li>)}</ol>}
+    <section className="diag-panel sg-surface sg-enter">
+      <div className="diag-bar">
+        <div className="diag-heading">
+          <span className="sg-emblem"><Activity size={20} aria-hidden /></span>
+          <div>
+            <h3>Локальная диагностика</h3>
+            <p>До 100 последних событий, сначала новые.</p>
+          </div>
+        </div>
+        <div className="diag-actions">
+          {automatic && <label>Запись <select value={source ? "auto" : "manual"} onChange={e => setAuto(e.target.value === "auto")}>
+            <option value="manual">Ручная</option><option value="auto">Автоматическая</option>
+          </select></label>}
+          <button type="button" className="btn-secondary diag-refresh" disabled={!rows && !failure} onClick={() => setRefresh(n => n + 1)}>
+            <RefreshCw size={15} aria-hidden />Обновить события
+          </button>
+        </div>
+      </div>
+      {failure ? <p role="alert" className="diag-message" data-tone="error"><AlertCircle size={16} aria-hidden />{failure} Попробуйте обновить события.</p>
+        : !rows ? <p role="status" className="diag-message"><Clock size={16} aria-hidden />Читаем локальную запись…</p>
+        : !rows.length ? <p role="status" className="diag-message"><Info size={16} aria-hidden />
+          {source || active ? "Повторите действие и обновите события." : "Для разбора задачи запустите ручную запись и повторите действие."}
+        </p> : <>
+          <div className="diag-filters sg-segments" role="group" aria-label="Фильтр событий">
+            <button type="button" aria-pressed={!issuesOnly} onClick={() => setIssuesOnly(false)}>
+              <ListChecks size={15} aria-hidden />Все <b>{rows.length}</b>
+            </button>
+            <button type="button" aria-pressed={issuesOnly} onClick={() => setIssuesOnly(true)}>
+              <TriangleAlert size={15} aria-hidden />Ошибки и предупреждения <b>{issues.length}</b>
+            </button>
+          </div>
+          {rows.some(row => row.event === "error") && <p>После ошибки этапа задача может завершиться успешно.</p>}
+          {visible?.length ? <EventTimeline key={String(issuesOnly)} rows={visible} />
+            : <p role="status" className="diag-message" data-tone="ok"><CheckCircle2 size={16} aria-hidden />Ошибок и предупреждений нет. Выберите «Все», чтобы увидеть остальные события.</p>}
+        </>}
+    </section>
   </div>;
 }

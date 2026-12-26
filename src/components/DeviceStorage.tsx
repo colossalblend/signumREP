@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { HardDrive, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { gigabytes, storageUsage } from "../lib/deviceInsights";
 import { catalogCommand } from "../lib/catalogRequest";
@@ -18,22 +18,27 @@ export default function DeviceStorage({ udid, connection, locked }: { udid: stri
     return () => request.abort();
   }, [udid, connection, revision]);
 
+  const percent = usage && 100 * usage.used / usage.total;
   return (
-    <div className="mt-4 flex max-w-xl items-center gap-3 text-xs tabular-nums text-theme">
-      <div className="min-w-0 flex-1" role="status">
+    <div className="device-storage">
+      <div role="status">
+        <div className="device-storage-heading">
+          <h3><HardDrive size={16} aria-hidden />Хранилище</h3>
+          {percent != null && <span>{Math.round(percent)}%</span>}
+        </div>
         {usage ? <>
-          <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
-            <span>Занято <strong>{gigabytes(usage.used)}</strong> из {gigabytes(usage.total)} ({Math.round(100 * usage.used / usage.total)}%)</span>
-            <span>Свободно {gigabytes(usage.free)}</span>
+          <div className="device-storage-track" aria-hidden>
+            <span className="device-meter-fill" style={{ width: `${percent}%` }} />
           </div>
-          <div aria-hidden className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-500/30">
-            <div className="h-full rounded-full bg-brand-400" style={{ width: `${100 * usage.used / usage.total}%` }} />
+          <div className="device-storage-amounts">
+            <span>Занято <strong>{gigabytes(usage.used)}</strong> из {gigabytes(usage.total)}</span>
+            <span>Свободно <strong>{gigabytes(usage.free)}</strong></span>
           </div>
-        </> : usage === undefined ? "Проверяем хранилище…" : connection === "offline" ? "Хранилище недоступно без связи." : "Разблокируйте iPhone и повторите проверку хранилища."}
+        </> : <p>{usage === undefined ? "Проверяем хранилище…" : connection === "offline" ? "Хранилище недоступно без связи." : "Разблокируйте iPhone и повторите проверку хранилища."}</p>}
       </div>
-      <button type="button" className="btn-secondary p-2" title="Обновить хранилище" aria-label="Обновить хранилище"
+      <button type="button" className="device-refresh" title="Обновить хранилище" aria-label="Обновить хранилище" aria-busy={usage === undefined}
         disabled={locked || usage === undefined || connection === "offline"} onClick={() => setRevision(n => n + 1)}>
-        <RefreshCw size={14} />
+        <RefreshCw size={15} aria-hidden />
       </button>
     </div>
   );

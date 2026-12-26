@@ -33,7 +33,8 @@ import {
 } from "../lib/activation";
 import { bankDisplayName, bankIconUrl, detectBankFromApp, detectBankKey } from "../lib/bankAlt";
 import { searchCatalogApps } from "../lib/catalogSearch";
-import { formatMinIos, formatVersionWithIos } from "../lib/format";
+import { formatVersionWithIos } from "../lib/format";
+import VersionOption from "../components/VersionOption";
 import { command, errorMessage, logUi, fetchAppStoreVersions, resolveAppStoreVersionsIos, namedAppStoreVersions, prefetchAppLicense } from "../lib/tauri";
 import type { LicensePrefetchStatus } from "../lib/tauri";
 import {
@@ -1353,6 +1354,7 @@ function AccountCatalog() {
             query={effectiveSearchQuery}
             tourShowHits={tourShowHits}
             deviceUdid={catalogDevice?.udid}
+            deviceIos={deviceIosUi}
             catalogApps={apps}
             shownCatalogIds={shownCatalogIds}
             onOpenCatalogApp={onStoreCatalogCardClick}
@@ -1485,7 +1487,7 @@ function AccountCatalog() {
                       {filteredRestoreVersions.slice(0, restoreVisibleCount).map(item => (
                         <button
                           key={`${item.app_id}-${item.app_store_id ?? item.bundle_id}-${item.version}`}
-                          className="panel flex w-full items-center gap-4 p-4 text-left transition hover:border-white/[0.12] hover:bg-white/[0.04]"
+                          className="sg-restore-option sg-surface sg-focus"
                           onClick={() => {
                             const next = restoreItemToOffer(item, appRestoreScan.device_ios ?? deviceIos);
                             setAppRestoreOpen(false);
@@ -1510,18 +1512,16 @@ function AccountCatalog() {
                               </div>
                             )}
                             {item.device_compatible === false && (
-                              <div className="mt-1 text-[11px] text-amber-300">
+                              <div className="sg-compatibility" data-fit="no"><AlertTriangle size={14} aria-hidden />
                                 Не запустится на iOS {appRestoreScan.device_ios ?? deviceIos ?? "устройства"}
                               </div>
                             )}
                           </div>
-                          <div className="flex shrink-0 flex-col items-end gap-1">
-                            {item.in_store && <span className="rounded-lg bg-emerald-400/10 px-2 py-1 text-[10px] font-bold uppercase text-emerald-300">App Store</span>}
-                            {!item.in_store && <span className="rounded-lg bg-slate-400/10 px-2 py-1 text-[10px] font-bold uppercase text-slate-400">Не в Store</span>}
-                            {item.installed_on_device && <span className="rounded-lg bg-sky-400/10 px-2 py-1 text-[10px] font-bold uppercase text-sky-300">Установлено</span>}
-                            {item.device_compatible === true && iosSupport(appRestoreScan.device_ios || deviceIos, item.min_ios) === true && <span className="rounded-lg bg-emerald-400/10 px-2 py-1 text-[10px] font-bold uppercase text-emerald-300">Подходит</span>}
-                            {item.device_compatible === false && <span className="rounded-lg bg-amber-400/10 px-2 py-1 text-[10px] font-bold uppercase text-amber-300">Не запустится</span>}
-                            {item.device_compatible == null && appRestoreScan.device_ios && <span className="text-[10px] text-slate-600">—</span>}
+                          <div className="sg-restore-tags">
+                            <span>{item.in_store ? "App Store" : "Нет в App Store"}</span>
+                            {item.device_compatible === true && iosSupport(appRestoreScan.device_ios || deviceIos, item.min_ios) === true
+                              ? <span className="sg-compatibility" data-fit="yes"><Check size={14} aria-hidden />Подходит</span>
+                              : item.device_compatible !== false && (appRestoreScan.device_ios || deviceIos) && <span>Совместимость неизвестна</span>}
                           </div>
                         </button>
                       ))}
@@ -1577,13 +1577,9 @@ function AccountCatalog() {
                   <h2 className="text-xl font-bold">{offer.app_title}</h2>
                   <p className="mt-1 text-xs text-muted">{offer.title !== offer.app_title && `${offer.title} · `}{formatVersionWithIos(availableRelease(offer.version, chosenVersion) ?? undefined, shownMinimum)}</p>
                   {shownDevice && (
-                    <p className={`mt-1 flex items-center gap-1 text-[11px] ${
-                      shownSupport === false
-                        ? "text-amber-300"
-                        : "text-slate-600"
-                    }`}>
-                      <Smartphone size={12} />
-                      iPhone iOS {shownDevice}
+                    <p className="sg-compatibility" data-fit={shownSupport === null ? "unknown" : shownSupport ? "yes" : "no"}>
+                      {shownSupport === null ? <Smartphone size={14} /> : shownSupport ? <Check size={14} /> : <AlertTriangle size={14} />}
+                      iPhone · iOS {shownDevice}
                       {shownSupport === null ? " · совместимость неизвестна" : !shownSupport
                         ? " · не поддерживает эту версию"
                         : " · совместимо"}
@@ -1636,7 +1632,7 @@ function AccountCatalog() {
             </details>}
 
             <div data-tour="sheet-versions" className="mt-5 rounded-xl border border-white/[0.08] p-3">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="text-xs font-semibold text-slate-200">
                   Версия для скачивания
                   {!versionsLoading && appStoreVersions.length > 0 && (
@@ -1649,13 +1645,14 @@ function AccountCatalog() {
                     </span>
                   )}
                 </span>
-                <span className="flex items-center gap-3">
+                <span className="flex flex-wrap items-center gap-3">
                   {!tourDemo && deviceIos && offer.app_store_id && (
                     <button
-                      className="text-[11px] text-brand-300 hover:text-white disabled:opacity-50"
+                      className="sg-chip sg-fit-action sg-focus"
                       disabled={fitBusy || versionsLoading || checkingVersions || versionsLoadingMore}
                       onClick={() => void pickVersionForDevice(offer)}
                     >
+                      {fitBusy ? <LoaderCircle size={14} className="motion-safe:animate-spin" /> : <Smartphone size={14} />}
                       {fitBusy ? "Подбираем…" : "Последняя для моего iPhone"}
                     </button>
                   )}
@@ -1668,7 +1665,7 @@ function AccountCatalog() {
                   </button>
                 </span>
               </div>
-              {(checkingVersions || versionNotice) && <p role="status" className="mt-2 text-xs text-muted">{checkingVersions ? "Показаны сохранённые версии. Проверяем обновления…" : versionNotice}</p>}
+              {(checkingVersions || versionNotice) && <p role="status" className="sg-version-note sg-enter">{checkingVersions ? "Показаны сохранённые версии. Проверяем обновления…" : versionNotice}</p>}
               {versionsLoading ? (
                 <div className="mt-3 flex items-center gap-2 text-xs text-slate-500">
                   <LoaderCircle size={14} className="animate-spin text-brand-300" />
@@ -1742,42 +1739,11 @@ function AccountCatalog() {
                     <>
                       <div className="mt-2 max-h-52 space-y-1 overflow-y-auto overscroll-contain pr-0.5">
                         {filteredAppStoreVersions.slice(0, versionsVisibleCount).map(version => (
-                          <label
-                            key={version.externalVersionId}
-                            className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-white/[0.05]"
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <input
-                                type="radio"
-                                name="app-store-version"
-                                checked={chosenVersion?.externalVersionId === version.externalVersionId}
-                                disabled={fitBusy}
-                                onChange={() => { manualVersion.current = version.externalVersionId; setChosenVersion(version); setVersionNotice(""); }}
-                              />
-                              <span className="min-w-0 truncate">
-                                {formatAppStoreVersionLabel(version.version, version.externalVersionId)}
-                                {/* Безымянной сборке номер уже вписан в ярлык; второй раз он только
-                                    переполнял строку, и truncate срезал его до голого «сборка». */}
-                                {!formatAppStoreVersionLabel(version.version, version.externalVersionId).includes(version.externalVersionId) && (
-                                  <span className="ml-1.5 text-[10px] text-slate-400">{version.externalVersionId}</span>
-                                )}
-                              </span>
-                              {version.isLatest && <span className="shrink-0 text-brand-300">Последняя</span>}
-                            </span>
-                            <span className="flex shrink-0 items-center gap-2">
-                              {version.minIos && (
-                                iosSupport(deviceIosUi, version.minIos) === false
-                                  ? <span className="text-rose-300">Не запустится · {formatMinIos(version.minIos)}</span>
-                                  : <span className="text-slate-500">{formatMinIos(version.minIos)}</span>
-                              )}
-                              {!version.minIos && !iosLoadingIds.has(version.externalVersionId) && <span className="text-muted">Мин. iOS неизвестна</span>}
-                              {!version.minIos && iosLoadingIds.has(version.externalVersionId) && (
-                                <span className="inline-flex items-center gap-1 text-slate-500" role="status">
-                                  <LoaderCircle size={12} className="animate-spin" />iOS…
-                                </span>
-                              )}
-                            </span>
-                          </label>
+                          <VersionOption key={version.externalVersionId} name="app-store-version" version={version}
+                            label={formatAppStoreVersionLabel(version.version, version.externalVersionId)} deviceIos={shownDevice}
+                            checking={iosLoadingIds.has(version.externalVersionId)} disabled={fitBusy}
+                            checked={chosenVersion?.externalVersionId === version.externalVersionId}
+                            onChange={() => { manualVersion.current = version.externalVersionId; setChosenVersion(version); setVersionNotice(""); }} />
                         ))}
                       </div>
                       {versionsVisibleCount < filteredAppStoreVersions.length && (

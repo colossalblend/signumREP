@@ -5,6 +5,7 @@ import UninstallApp from "./pages/Uninstall";
 import "./index.css";
 import "./styles/win11.css";
 import "./styles/personalization.css";
+import "./styles/workspace.css";
 
 export function mount(uninstall: boolean) {
   ReactDOM.createRoot(document.getElementById("root")!).render(

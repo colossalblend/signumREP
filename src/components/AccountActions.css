@@ -1,0 +1,198 @@
+.account-dialog, .catalog-action-menu {
+  position: fixed;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--stroke-surface, var(--stroke-card));
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.account-dialog {
+  --account-gutter: 24px;
+  inset: 0;
+  margin: auto;
+  width: min(32rem, 100vw - 32px);
+  max-height: 88vh;
+  background: var(--surface-dialog);
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-dialog);
+}
+.account-dialog[open] { display: flex; flex-direction: column; }
+.account-dialog::backdrop { background: var(--smoke); }
+.account-dialog svg, .catalog-action-menu svg { flex-shrink: 0; }
+.account-heading, .account-identity, .account-dialog .account-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.account-heading { flex: none; padding: var(--account-gutter) var(--account-gutter) 0; }
+.account-heading:has(details[open]) { align-items: flex-start; }
+.account-heading h2 { font-size: 20px; font-weight: 650; line-height: 1.2; }
+.account-heading p, .account-heading details { margin-top: 4px; color: var(--sg-muted); }
+.account-heading p, .account-heading ul { max-height: min(16vh, 6rem); overflow: auto; }
+.account-heading summary, .account-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: rgb(var(--accent-text));
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: var(--radius-control);
+}
+.account-heading summary::-webkit-details-marker { display: none; }
+.account-heading details[open] svg { transform: rotate(180deg); }
+.account-heading ul { padding-top: 4px; list-style: decimal inside; }
+.account-heading summary:hover, .account-toolbar button:hover { text-decoration: underline; }
+.account-heading summary:active, .account-toolbar button:active { opacity: .75; }
+
+.account-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 12px;
+  min-height: min(96px, 30vh);
+  padding: 16px var(--account-gutter) var(--account-gutter);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.account-body:has(.account-option) { gap: 8px; }
+html .account-dialog .account-body:focus-visible { outline: 2px solid var(--focus-outer, var(--sg-accent)); outline-offset: -4px; }
+.account-dialog > .sg-note { flex: none; margin: 0 var(--account-gutter) 16px; }
+.account-toolbar, .account-detail, .account-detail > span {
+  display: flex;
+  align-items: center;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+}
+.account-toolbar, .account-detail { color: var(--sg-muted); font-size: 12px; font-weight: 400; }
+.account-toolbar { flex: none; justify-content: space-between; padding: 16px var(--account-gutter) 0; }
+.account-toolbar button { min-height: 24px; }
+.account-toolbar + .account-body { padding-top: 8px; }
+.account-dialog .account-option {
+  padding: 12px;
+  border-radius: var(--radius-card);
+  cursor: pointer;
+  scroll-margin-block: 4px;
+}
+.account-dialog .account-option:disabled { opacity: 1; cursor: not-allowed; background: var(--fill-subtle-hover); }
+.account-dialog .account-option:disabled .account-address { color: var(--sg-muted); }
+.account-dialog .account-option:hover:not(:disabled) {
+  border-color: var(--sg-edge);
+  background: var(--fill-subtle-hover);
+}
+dialog.account-dialog .account-body .account-option:is([aria-checked=true], :has(input:checked)) {
+  border-color: color-mix(in srgb, rgb(var(--accent-text)) 64%, transparent);
+  background: var(--accent-subtle);
+}
+.account-option > .signum-check { order: 1; }
+.account-option > input { flex: none; width: 20px; height: 20px; cursor: inherit; }
+.account-option:has(input:focus-visible), .account-dialog .account-option:focus-visible {
+  outline: 2px solid var(--focus-outer, var(--sg-accent));
+  outline-offset: 2px;
+}
+.account-identity, .account-address { flex: 1; min-width: 0; }
+.account-address { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.account-address bdi { display: block; }
+.account-address bdi + bdi { font-weight: 400; }
+.account-detail { margin-top: 4px; }
+.account-detail > span { flex-wrap: nowrap; gap: 4px; }
+.account-detail .sg-chip { padding: 0 8px; }
+.account-ok { color: var(--sg-ok); }
+.account-warn { color: var(--sg-warn); }
+.account-error { color: var(--sg-error); }
+.account-dialog .account-info { color: var(--sg-accent); }
+.account-switch { display: flex; align-items: flex-start; gap: 12px; }
+.account-switch svg { margin-top: 4px; color: var(--sg-accent); }
+.account-route, .account-progress { display: grid; gap: 8px; padding: 16px; }
+.account-route > svg { margin-left: 8px; color: var(--sg-accent); }
+.account-route .account-identity:last-child .account-detail { color: var(--sg-accent); font-weight: 600; }
+.account-meter { height: 4px; border-radius: var(--radius-control); overflow: hidden; background: var(--sg-edge); }
+.account-meter span { display: block; height: 100%; transform-origin: left; background: rgb(var(--accent-fill)); }
+.account-list > * { padding: 12px 16px; }
+.account-list > * + * { border-top: 1px solid var(--stroke-divider); }
+.account-list p { font-size: 12px; }
+.account-list div > p { margin-top: 8px; }
+.account-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 16px var(--account-gutter);
+  background: var(--surface-dialog-footer, var(--fill-subtle-hover));
+  border-top: 1px solid var(--stroke-divider);
+}
+.account-actions button { min-width: 96px; max-width: 100%; border-radius: var(--radius-control); }
+html:not([data-design=win11]) .account-actions .btn-primary,
+html:not([data-design=win11]) .account-dialog .signum-check.is-on .signum-check-box {
+  background: rgb(var(--accent-fill));
+  box-shadow: none;
+}
+
+.catalog-action-menu {
+  inset: auto;
+  margin: 0;
+  width: 16.5rem;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  border-radius: var(--radius-card);
+  background: var(--surface-flyout);
+  box-shadow: var(--shadow-flyout);
+}
+.catalog-action-menu::backdrop { background: transparent; }
+.catalog-action-menu [role=menu] { padding: 4px; }
+.catalog-action-menu p {
+  margin: 0 8px 4px;
+  padding: 4px 4px 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sg-muted);
+  border-bottom: 1px solid var(--stroke-divider);
+}
+.catalog-action-menu button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  text-align: left;
+}
+.catalog-action-menu button svg { color: var(--sg-muted); }
+.catalog-action-menu button:is(:hover, :focus-visible) { background: var(--fill-subtle-hover); }
+.catalog-action-menu button:is(:hover, :focus-visible) svg { color: var(--sg-accent); }
+.catalog-action-menu button:active { background: var(--accent-subtle); }
+.catalog-action-menu [role=menuitem]:focus-visible { outline: 2px solid var(--focus-outer, var(--sg-accent)); outline-offset: -2px; }
+
+@media (max-width: 480px), (max-height: 440px) {
+  .account-dialog { --account-gutter: 16px; max-height: calc(100vh - 16px); }
+  .account-heading h2 { font-size: 16px; }
+  .account-actions { padding-block: 12px; }
+  .account-actions button { flex: 1 1 auto; }
+  .account-dialog .account-option, .account-list > * { padding: 8px; }
+}
+
+/* Не наследуем общую анимацию dialog из polish.css в облегчённом режиме. */
+html body dialog:is(.account-dialog, .catalog-action-menu)[open],
+html body .account-dialog .account-heading details[open]::details-content { animation: none; }
+html body .account-dialog :is(button, .signum-check-box, .signum-check-mark) { transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes account-menu-open {
+    from { opacity: 0; transform: translateY(-4px) scale(.98); }
+  }
+  html:not(.lite, .static-panels) dialog.account-dialog[open] { animation: sg-enter 220ms var(--sg-ease) backwards; }
+  html:not(.lite, .static-panels) dialog.catalog-action-menu[open] { animation: account-menu-open 150ms var(--sg-ease) backwards; }
+  html:not(.lite, .static-panels) .account-dialog :is(button, .signum-check-mark, summary svg),
+  html:not(.lite, .static-panels) .catalog-action-menu button { transition: transform 140ms var(--sg-ease), opacity 140ms; }
+  html:not(.lite, .static-panels) .account-meter span { transition: transform 200ms var(--sg-ease); }
+  html:not(.lite, .static-panels) .account-dialog button:enabled:active,
+  html:not(.lite, .static-panels) .catalog-action-menu button:active { transform: scale(.98); }
+}
+html.lite.lite-disable-shadows :is(.account-dialog, .catalog-action-menu) { box-shadow: none; }

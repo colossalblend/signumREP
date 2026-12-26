@@ -992,22 +992,33 @@ export default function Settings() {
 
       <section className="panel mt-5 p-6">
         <SectionTitle icon={<FileText />} title="Диагностика и поддержка" />
-          <div className="mt-4 flex items-center justify-between gap-4">
-            <span className="min-w-0">
-              <span className="block text-xs font-medium">Автоматические отчёты</span>
-              <span className="mt-1 block text-[11px] leading-5 text-slate-500">
-                Записывать действия и ошибки, отправлять журнал в AppBank при выходе и повторять неудачные отправки при запуске. Ручной отчёт отправляется только по кнопке.
-              </span>
+        <div className="mt-4 flex items-center justify-between gap-4">
+          <span className="min-w-0">
+            <span className="block text-sm font-semibold">Автоматические отчёты</span>
+            <span className="diag-explainer">
+              Записывать действия и ошибки, отправлять журнал в AppBank при выходе и повторять неудачные отправки при запуске. Ручной отчёт отправляется только по кнопке.
             </span>
-            <ToggleSwitch checked={settings.auto_diag_opt_in}
-              onChange={checked => setSettings(s => ({ ...s, auto_diag_opt_in: checked }))}
-              aria-label="Автоматические отчёты" />
+          </span>
+          <ToggleSwitch checked={settings.auto_diag_opt_in}
+            onChange={checked => setSettings(s => ({ ...s, auto_diag_opt_in: checked }))}
+            aria-label="Автоматические отчёты" />
+        </div>
+        <section className="diag-center diag-panel diag-record sg-surface sg-enter" aria-label="Ручная запись">
+          <div className="diag-bar">
+            <div className="diag-heading">
+              <span className="sg-emblem"><FileText size={20} aria-hidden /></span>
+              <h3>Ручная запись</h3>
+            </div>
+            <span className="sg-chip diag-state" data-active={diagActive} role="status">
+              {diagBusy && <LoaderCircle size={14} className="motion-safe:animate-spin" aria-label="Обработка отчёта" />}
+              {diagActive ? "Идёт запись" : diagHasLog ? "Отчёт на компьютере" : "Остановлена"}
+            </span>
           </div>
-        <p className="mt-3 text-xs leading-5 text-slate-500">
-          {diagActive ? "Идёт ручная запись. Повторите проблему и остановите запись для просмотра отчёта."
-            : "Запустите ручную запись, повторите проблему и остановите запись. Перед отправкой проверьте содержимое отчёта."}
-        </p>
-        <div className="mt-4 flex flex-wrap gap-2">
+          <p className="diag-explainer">
+            {diagActive ? "Повторите проблему и остановите запись, чтобы просмотреть отчёт."
+              : diagHasLog ? "Проверьте отчёт ниже или сохраните его на компьютере. Новая запись заменит предыдущую."
+              : "Запустите запись, повторите проблему и остановите запись. Перед отправкой проверьте содержимое отчёта."}
+          </p>
           <button
             type="button"
             className="btn-secondary flex-1"
@@ -1021,7 +1032,7 @@ export default function Settings() {
               });
             }}
           >
-            {diagBusy && !diagActive ? <LoaderCircle size={16} className="animate-spin" /> : <Play size={16} />}
+            <Play size={16} aria-hidden />
             Запустить
           </button>
           <button
@@ -1042,7 +1053,7 @@ export default function Settings() {
               }
             }}
           >
-            <Square size={16} />
+            <Square size={16} aria-hidden />
             Остановить
           </button>
           <button
@@ -1066,10 +1077,10 @@ export default function Settings() {
               }
             }}
           >
-            <Save size={16} />
+            <Save size={16} aria-hidden />
             Сохранить журнал на компьютер
           </button>
-        </div>
+        </section>
         <DiagnosticCenter active={diagActive} hasLog={diagHasLog} busy={busy || diagBusy}
           setBusy={setDiagBusy} setHasLog={setDiagHasLog} automatic={settings.auto_diag_opt_in} />
       </section>

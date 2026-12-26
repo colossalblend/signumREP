@@ -1,13 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
-import { LoaderCircle, ShoppingBag } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, ArrowLeft, ArrowRight, ArrowRightLeft, CheckCircle2, ChevronDown, History, Info, ListChecks, ShoppingBag } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { command, errorMessage, type LicensePrefetchStatus } from "../lib/tauri";
 import type { AppleAccountInfo } from "../types";
-import { profileName, readAppleAuth } from "../lib/appleAccounts";
-import { AppleAvatar } from "./AppleProfile";
+import { readAppleAuth } from "../lib/appleAccounts";
+import { AccountIdentity } from "./DownloadAccount";
 import Checkbox from "./Checkbox";
 import { usePurchaseEvidence } from "../lib/usePurchaseEvidence";
+import "./AccountActions.css";
 
 type Item = { appStoreId: string; title: string; bundleId?: string; removedFromStore?: boolean };
 type Progress = { email: string; completed: number; total: number };
@@ -48,6 +49,7 @@ function PurchaseDialog({ items, onClose, license, owned }: {
   items: Item[]; onClose: (success: boolean) => void; license?: LicensePrefetchStatus | null; owned: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const chargeId = useId();
   const [accounts, setAccounts] = useState<AppleAccountInfo[]>([]);
   const [emails, setEmails] = useState<string[]>([]);
   const [phase, setPhase] = useState<"loading" | "choose" | "confirm" | "busy" | "done">("loading");
@@ -81,6 +83,12 @@ function PurchaseDialog({ items, onClose, license, owned }: {
     return () => { active = false; node.close(); };
   }, []);
 
+  useEffect(() => {
+    const node = dialog.current;
+    const option = phase === "choose" && node?.querySelector<HTMLButtonElement>('[role="checkbox"]:enabled');
+    (option || node?.querySelector("h2"))?.focus();
+  }, [phase]);
+
   async function purchase() {
     if (phase !== "confirm" || submitting.current || !chosen.length || chosen.length > 20) return;
     submitting.current = true;
@@ -113,75 +121,94 @@ function PurchaseDialog({ items, onClose, license, owned }: {
     if (result && (result.restoreError || !result.restoredAccount)) window.dispatchEvent(new CustomEvent("signum:account-changed"));
   }
 
+  const free = onlyActive && license === "free";
+  const heading = {
+    loading: "Покупка на Apple ID", choose: "Выберите Apple ID", confirm: "Подтвердите покупку",
+    busy: "Покупка на Apple ID", done: "Итоги покупки",
+  }[phase];
   return (
-    <dialog ref={dialog} aria-label="Покупка на Apple ID"
-      className="fixed inset-0 m-auto w-[min(28rem,92vw)] rounded-2xl border border-subtle bg-[var(--surface-dialog)] p-0 text-theme shadow-dialog backdrop:bg-black/60"
+    <dialog ref={dialog} aria-label="Покупка на Apple ID" className="account-dialog"
       onCancel={event => { event.preventDefault(); close(); }}>
-      <div className="flex max-h-[85vh] flex-col gap-4 p-5">
-        <header>
-          <h2 className="text-lg font-bold">{phase === "done" ? "Итоги покупки" : phase === "confirm" ? "Подтвердите покупку" : "Выберите Apple ID"}</h2>
-          {items.length === 1 ? <p className="mt-1 truncate text-sm text-muted">{items[0].title}</p> : (
-            <details className="mt-1 text-xs text-muted">
-              <summary className="cursor-pointer">Приложений: {items.length}</summary>
-              <ul className="mt-2 max-h-24 overflow-auto">{items.map(item => <li key={item.appStoreId}>{item.title}</li>)}</ul>
+      <header className="account-heading">
+        <span className="sg-emblem" aria-hidden>{phase === "done" ? <ListChecks size={20} /> : <ShoppingBag size={20} />}</span>
+        <div className="min-w-0 flex-1">
+          <h2 tabIndex={-1}>{heading}</h2>
+          {items.length === 1 ? <p title={items[0].title}>{items[0].title}</p> : (
+            <details>
+              <summary>Приложений: {items.length} <ChevronDown size={14} aria-hidden /></summary>
+              <ul tabIndex={0}>{items.map(item => <li key={item.appStoreId}>{item.title}</li>)}</ul>
             </details>
           )}
-        </header>
-        {(phase === "loading" || busy) && <p role="status" className="flex items-center gap-2 text-sm">
-          <LoaderCircle size={16} className="shrink-0 animate-spin" />
-          {progress ? <span className="break-all tabular-nums">{progress.email} · {progress.completed} из {progress.total}</span>
-            : busy ? `Покупаем на ${emails.length} Apple ID…` : "Загружаем Apple ID…"}
-        </p>}
-        {phase === "choose" && accounts.length > 0 && <>
-          <div className="flex justify-between text-xs text-muted">
-            <span>{eligible.length ? `Выбрано: ${chosen.length} из ${Math.min(eligible.length, 20)}` : "Приложение уже в покупках"}</span>
-            {eligible.length > 1 && eligible.length <= 20 && <button className="font-semibold text-accent-text hover:underline"
-              onClick={() => setEmails(chosen.length === eligible.length ? [] : eligible.map(a => a.email))}>
-              {chosen.length === eligible.length ? "Снять все" : "Выбрать все"}
-            </button>}
-          </div>
-          <div className="space-y-1 overflow-y-auto">
-            {accounts.map(({ email, active }) => <Checkbox key={email} className="!px-3 !py-2 break-all"
-              checked={chosen.includes(email)} disabled={(active && currentOwned) || (chosen.length >= 20 && !chosen.includes(email))}
-              label={<span className="flex items-center gap-3"><AppleAvatar email={email} />
-                <span>{profileName(email) && <bdi className="block font-medium">{profileName(email)}</bdi>}{email}</span>
-                <span className="ml-auto text-xs text-muted">{active && "Текущий · "}{active && currentOwned ? "Уже куплено" : inHistory(email) ? "В истории покупок" : "Не подтверждено"}</span></span>}
-              onChange={checked => setEmails(checked ? [...emails, email] : emails.filter(value => value !== email))} />)}
-          </div>
-        </>}
+        </div>
+      </header>
+      {phase === "choose" && accounts.length > 0 && <div className="account-toolbar">
+        <span aria-live="polite">{eligible.length ? `Выбрано: ${chosen.length} из ${Math.min(eligible.length, 20)}` : "Приложение уже в покупках"}</span>
+        {eligible.length > 1 && eligible.length <= 20 && <button type="button"
+          onClick={() => setEmails(chosen.length === eligible.length ? [] : eligible.map(a => a.email))}>
+          {chosen.length === eligible.length ? "Снять все" : "Выбрать все"}
+        </button>}
+        {eligible.length > 20 && <span>До 20 Apple ID за раз</span>}
+      </div>}
+      <div key={phase} className={phase === "loading" ? "account-body" : "account-body sg-enter"}
+        tabIndex={phase === "confirm" || phase === "done" ? 0 : undefined}>
+        {error && <p role="alert" className="sg-note"><AlertTriangle size={16} aria-hidden />{error}</p>}
+        {(phase === "loading" || busy) && <div role="status" className="account-progress sg-surface">
+          {progress ? <>
+            <AccountIdentity email={progress.email} detail={`Обработано: ${progress.completed} из ${progress.total}`} />
+            {progress.total > 0 && <div className="account-meter" aria-hidden>
+              <span style={{ transform: `scaleX(${progress.completed / progress.total})` }} />
+            </div>}
+          </> : busy ? `Покупаем на ${emails.length} Apple ID…` : "Загружаем Apple ID…"}
+        </div>}
+        {phase === "choose" && accounts.map(({ email, active }) => <Checkbox key={email} className="account-option sg-surface"
+          checked={chosen.includes(email)} disabled={(active && currentOwned) || (chosen.length >= 20 && !chosen.includes(email))}
+          label={<AccountIdentity email={email} current={active} detail={active && currentOwned ? "Уже куплено" : inHistory(email)
+            ? <span className="account-ok"><History size={13} aria-hidden />В истории покупок</span>
+            : "Покупка не подтверждена"} />}
+          onChange={checked => setEmails(checked ? [...emails, email] : emails.filter(value => value !== email))} />)}
         {phase === "confirm" && <>
-          {!onlyActive && chosen.length > 0 && <p className="break-words text-sm">Signum переключится на выбранные Apple ID и попробует вернуть исходный{activeEmail ? ` (${activeEmail})` : ""}.</p>}
-          <ul className="divide-y divide-[var(--app-border)] overflow-auto break-all text-sm">{chosen.map(email => <li className="flex items-center gap-3 py-2" key={email}><AppleAvatar email={email} />{email}</li>)}</ul>
-          {!chosen.length ? <p role="status" className="text-sm text-muted">Приложение уже в покупках.</p> :
-            <p className="rounded-xl bg-amber-400/10 p-3 text-xs leading-5">{license === "paid" && chosen.includes(activeEmail ?? "")
-              ? "Приложение платное. Деньги спишутся с выбранных Apple ID."
-              : onlyActive && license === "free" ? "Приложение будет добавлено в покупки без скачивания."
-              : "Если приложение платное, App Store спишет деньги с каждого выбранного Apple ID."}</p>}
+          {!chosen.length && <p role="status">Приложение уже в покупках.</p>}
+          {!onlyActive && chosen.length > 0 && <p className="account-switch"><ArrowRightLeft size={16} aria-hidden />
+            <span>Signum переключится на выбранные Apple ID и попробует вернуть исходный{activeEmail ? ` (${activeEmail})` : ""}.</span>
+          </p>}
+          <ul className="account-list sg-surface" aria-label="Выбранные Apple ID">
+            {chosen.map(email => <li key={email}><AccountIdentity email={email} current={email === activeEmail} /></li>)}
+          </ul>
         </>}
-        {result && <div role="status" className="space-y-3 overflow-auto break-words text-sm">
+        {result && <div role="status" className="account-list sg-surface">
           {emails.map((email, index) => {
             const row = rows[index];
+            const complete = row && row.ok === items.length && !row.failed.length;
             return <div key={email}>
-              <div className="flex flex-wrap justify-between gap-1"><strong>{email}</strong>
-                <span className="tabular-nums">{row ? `Куплено: ${row.ok} из ${items.length}` : "Пропущено"}</span>
-              </div>
-              {row?.failed.map((reason, i) => <p key={i} className="text-xs text-rose-300">Ошибка: {reason}</p>)}
-              {row?.warnings.map((warning, i) => <p key={i} className="text-xs">Внимание: {warning}</p>)}
+              <AccountIdentity email={email} detail={<span className={complete ? "account-ok" : "account-warn"}>
+                {complete ? <CheckCircle2 size={14} aria-hidden /> : <AlertTriangle size={14} aria-hidden />}
+                {row ? `Куплено: ${row.ok} из ${items.length}` : "Пропущено"}
+              </span>} />
+              {row?.failed.map((reason, i) => <p key={i} className="account-error">Ошибка: {reason}</p>)}
+              {row?.warnings.map((warning, i) => <p key={i} className="account-warn">Внимание: {warning}</p>)}
             </div>;
           })}
-          {!error && <p className="border-t border-subtle pt-3 text-xs">Активный Apple ID: {result.restoredAccount}</p>}
+          {!error && <p>Активный Apple ID: <bdi>{result.restoredAccount}</bdi></p>}
         </div>}
-        {error && <p role="alert" className="overflow-auto break-words text-xs text-rose-300">{error}</p>}
-        <footer className="flex flex-wrap justify-end gap-2">
-          <button type="button" className="btn-secondary" disabled={busy}
-            onClick={() => phase === "confirm" ? setPhase("choose") : close()}>
-            {phase === "confirm" ? "Назад" : "Закрыть"}
-          </button>
-          {phase === "choose" && eligible.length > 0 && <button className="btn-primary" disabled={!chosen.length}
-            onClick={() => setPhase("confirm")}>Далее</button>}
-          {phase === "confirm" && !!chosen.length && <button className="btn-primary" onClick={() => void purchase()}>{onlyActive ? "Купить" : "Переключить и купить"} · {chosen.length} Apple ID</button>}
-        </footer>
       </div>
+      {phase === "confirm" && !!chosen.length && <p id={chargeId} className={free ? "sg-note account-info" : "sg-note"}>
+        {free ? <Info size={16} aria-hidden /> : <AlertTriangle size={16} aria-hidden />}
+        {license === "paid" && chosen.includes(activeEmail ?? "")
+          ? "Приложение платное. Деньги спишутся с выбранных Apple ID."
+          : free ? "Приложение будет добавлено в покупки без скачивания."
+          : "Если приложение платное, App Store спишет деньги с каждого выбранного Apple ID."}
+      </p>}
+      <footer className="account-actions">
+        <button type="button" className="btn-secondary" disabled={busy}
+          onClick={() => phase === "confirm" ? setPhase("choose") : close()}>
+          {phase === "confirm" && <ArrowLeft size={16} aria-hidden />}{phase === "confirm" ? "Назад" : "Закрыть"}
+        </button>
+        {phase === "choose" && eligible.length > 0 && <button type="button" className="btn-primary" disabled={!chosen.length}
+          onClick={() => setPhase("confirm")}>Далее <ArrowRight size={16} aria-hidden /></button>}
+        {phase === "confirm" && !!chosen.length && <button type="button" className="btn-primary" aria-describedby={chargeId} onClick={() => void purchase()}>
+          <ShoppingBag size={16} aria-hidden />{onlyActive ? "Купить" : "Переключить и купить"} · {chosen.length} Apple ID
+        </button>}
+      </footer>
     </dialog>
   );
 }

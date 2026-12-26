@@ -1,9 +1,27 @@
-import { Check, Download } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowRightLeft, Download, History, Info } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { profileName, readAppleAuth } from "../lib/appleAccounts";
 import { AppleAvatar } from "./AppleProfile";
 import { usePurchaseEvidence } from "../lib/usePurchaseEvidence";
 import type { AppleAccountInfo } from "../types";
+import "./AccountActions.css";
+
+export function AccountIdentity({ email, current, detail }: { email: string; current?: boolean; detail?: ReactNode }) {
+  const name = profileName(email);
+  return (
+    <span className="account-identity">
+      <AppleAvatar email={email} />
+      <span className="account-address">
+        {name && <bdi>{name}</bdi>}
+        <bdi dir="ltr">{email}</bdi>
+        {(current || detail) && <span className="account-detail">
+          {current && <span className="sg-chip">Текущий</span>}
+          {detail}
+        </span>}
+      </span>
+    </span>
+  );
+}
 
 /** Resolve the choice once, before queueing. Batch downloads share it. */
 export function useDownloadAccount() {
@@ -27,6 +45,9 @@ export function useDownloadAccount() {
     return () => { alive.current = false; pending.current?.(null); pending.current = null; };
   }, []);
   useEffect(() => { if (accounts.length) dialog.current?.showModal(); }, [accounts]);
+  useEffect(() => {
+    dialog.current?.querySelector<HTMLElement>(confirm ? "h2" : "input:checked")?.focus();
+  }, [accounts, confirm]);
 
   async function choose(app: { id?: string; owned?: boolean } = {}) {
     const auth = await readAppleAuth(true);
@@ -44,31 +65,43 @@ export function useDownloadAccount() {
     return new Promise<string | null>(resolve => { pending.current = resolve; });
   }
 
+  const switching = selected !== original.current;
   const picker = accounts.length ? (
-    <dialog ref={dialog} aria-label="Apple ID для скачивания" className="fixed inset-0 m-auto max-h-[85vh] w-[min(26rem,92vw)] rounded-2xl bg-[var(--surface-dialog)] p-5 text-theme shadow-dialog backdrop:bg-black/60"
+    <dialog ref={dialog} aria-label="Apple ID для скачивания" className="account-dialog"
       onMouseDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); finish(null); }}>
-      <h2 className="text-base font-bold">{confirm ? "Переключить Apple ID для скачивания?" : "С какого Apple ID скачать?"}</h2>
-      {confirm ? <div role="status" className="my-4 space-y-2 break-all text-sm">
-        <p>Текущий: {original.current}</p><p>Для скачивания: <strong>{selected}</strong></p>
-        <p className="text-xs text-muted">После загрузки Signum попробует вернуть текущий Apple ID.</p>
-        {target.id && <p className="text-xs text-muted">{inHistory(selected) ? "Есть в истории покупок. Доступность выбранной версии проверит App Store." : "Покупка не подтверждена. Выбранная версия может быть недоступна."}</p>}
-      </div> : <div className="my-4 max-h-[52vh] space-y-1.5 overflow-y-auto">
-        {accounts.map(({ email }) => <label key={email} className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 focus-within:ring-2 focus-within:ring-brand-400 ${selected === email ? 'border-brand-400/50 bg-brand-500/10' : 'border-transparent hover:bg-brand-400/10'}`}>
-          <input className="sr-only" type="radio" name="download-account" value={email} checked={selected === email} onChange={() => setSelected(email)} />
-          <AppleAvatar email={email} />
-          <span className="min-w-0 flex-1 truncate text-sm" title={email}>
-            {profileName(email) && <bdi className="block truncate font-medium">{profileName(email)}</bdi>}
-            <span className="block truncate">{email}</span>
-            {target.id && <small className="block text-muted">{email === original.current && target.owned ? "Есть в покупках" : inHistory(email) ? "Есть в истории покупок" : "Покупка не подтверждена"}</small>}
-          </span>
-          {email === original.current && <small className="text-muted">Текущий</small>}
-          {selected === email && <Check size={16} className="shrink-0 text-brand-400" />}
-        </label>)}
+      <header className="account-heading">
+        <span className="sg-emblem" aria-hidden>{confirm ? <ArrowRightLeft size={20} /> : <Download size={20} />}</span>
+        <h2 tabIndex={-1}>{confirm ? "Переключить Apple ID?" : "С какого Apple ID скачать?"}</h2>
+      </header>
+      {confirm ? <div key="confirm" className="account-body sg-enter" role="status" tabIndex={0}>
+        <div className="account-route sg-surface">
+          <AccountIdentity email={original.current} detail="Текущий Apple ID" />
+          <ArrowDown size={16} aria-hidden />
+          <AccountIdentity email={selected} detail="Для скачивания" />
+        </div>
+        <p>После загрузки Signum попробует вернуть текущий Apple ID.</p>
+        {target.id && <p className="sg-note account-info"><Info size={16} aria-hidden />{inHistory(selected)
+          ? "Есть в истории покупок. Доступность выбранной версии проверит App Store."
+          : "Покупка не подтверждена. Выбранная версия может быть недоступна."}</p>}
+      </div> : <div className="account-body" role="radiogroup" aria-label="Apple ID для скачивания">
+        {accounts.map(({ email }) => {
+          const current = email === original.current;
+          const owned = current && target.owned;
+          return <label key={email} className="account-option sg-surface">
+            <AccountIdentity email={email} current={current} detail={target.id && (owned || inHistory(email)
+              ? <span className="account-ok"><History size={13} aria-hidden />{owned ? "Есть в покупках" : "Есть в истории покупок"}</span>
+              : "Покупка не подтверждена")} />
+            <input type="radio" name="download-account" value={email} checked={selected === email} onChange={() => setSelected(email)} />
+          </label>;
+        })}
       </div>}
-      <footer className="flex justify-end gap-2">
-        <button type="button" className="btn-secondary" onClick={() => confirm ? setConfirm(false) : finish(null)}>{confirm ? "Назад" : "Отмена"}</button>
-        <button key={String(confirm)} type="button" className="btn-primary" onClick={() => selected !== original.current && !confirm ? setConfirm(true) : finish(selected)}>
-          <Download size={15} />{confirm ? "Переключить и скачать" : selected === original.current ? "Скачать" : "Далее"}</button>
+      <footer className="account-actions">
+        <button type="button" className="btn-secondary" onClick={() => confirm ? setConfirm(false) : finish(null)}>
+          {confirm && <ArrowLeft size={16} aria-hidden />}{confirm ? "Назад" : "Отмена"}
+        </button>
+        <button key={String(confirm)} type="button" className="btn-primary" onClick={() => switching && !confirm ? setConfirm(true) : finish(selected)}>
+          {switching && !confirm ? <>Далее <ArrowRight size={16} aria-hidden /></> : <><Download size={16} aria-hidden />{confirm ? "Переключить и скачать" : "Скачать"}</>}
+        </button>
       </footer>
     </dialog>
   ) : null;

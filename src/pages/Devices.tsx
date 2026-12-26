@@ -1,4 +1,4 @@
-import { Battery, Cable, Download, HardDrive, List, LoaderCircle, RefreshCw, Save, Search, ShieldCheck, Smartphone, X } from "lucide-react";
+import { Cable, CheckCircle2, Download, List, LoaderCircle, RefreshCw, Save, Search, Settings, ShieldCheck, Smartphone, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { deviceModel, deviceDisplayName, deviceSubtitle } from "../lib/deviceNames";
@@ -12,6 +12,7 @@ import PageHeader from "../components/PageHeader";
 import { command, errorMessage } from "../lib/tauri";
 import { useDeviceLinks } from "../lib/useDeviceLinks";
 import type { BulkInstallResult, DeviceInfo, InstalledApp } from "../types";
+import "./DeviceOverview.css";
 
 export default function Devices() {
   const navigate = useNavigate();
@@ -193,23 +194,23 @@ export default function Devices() {
         actions={<button className="btn-secondary" disabled={locked} onClick={() => void refreshDevices()}><RefreshCw size={15} />Обновить</button>}
       />
 
-      {linkWarning && devices.length > 0 && <p role="status" className="mt-3 text-sm text-muted">{linkWarning}</p>}
+      {linkWarning && devices.length > 0 && <p role="status" className="sg-note sg-enter mt-3"><Cable size={16} aria-hidden />{linkWarning}</p>}
       {loading ? (
-        <div className="panel mt-8 flex min-h-80 flex-col items-center justify-center gap-3">
-          <LoaderCircle className="animate-spin text-brand-400" />
-          <div className="text-sm text-slate-400">Ищем iPhone…</div>
-          <div className="max-w-xs text-center text-xs leading-5 text-slate-500">
+        <div role="status" className="sg-surface device-empty mt-6">
+          <span className="sg-emblem"><LoaderCircle className="motion-safe:animate-spin" aria-hidden /></span>
+          <h2>Ищем iPhone…</h2>
+          <div className="max-w-xs text-xs leading-5">
             Подключите телефон кабелем и разблокируйте экран
           </div>
         </div>
       ) : devices.length === 0 ? (
-        <div className="panel mt-8 flex min-h-80 flex-col items-center justify-center px-8 text-center">
-          <div className="rounded-2xl bg-white/5 p-4 text-slate-500"><Cable size={34} /></div>
-          <h2 className="mt-4 font-bold">iPhone не найден</h2>
-          <p className="mt-2 max-w-md text-sm text-slate-500">
+        <div className="sg-surface sg-enter device-empty mt-6">
+          <span className="sg-emblem"><Cable size={26} aria-hidden /></span>
+          <h2>iPhone не найден</h2>
+          <p className="max-w-md text-sm">
             {message || "Разблокируйте iPhone и подключите его кабелем USB с передачей данных."}
           </p>
-          <div className="mt-5 flex flex-wrap justify-center gap-2">
+          <div className="mt-2 flex flex-wrap justify-center gap-2">
             <button className="btn-primary" disabled={locked} onClick={() => void refreshDevices()}><RefreshCw size={16} />Проверить снова</button>
             <button className="btn-secondary" disabled={locked} onClick={() => void trust()}><ShieldCheck size={16} />Доверять устройству</button>
           </div>
@@ -218,9 +219,9 @@ export default function Devices() {
       {loading || devices.length === 0 ? null : (
         <>
           {(devices.length > 1 || !device) && (
-            <section className="panel mt-8 p-4">
-              <h2 className="text-sm font-bold text-slate-200">{device ? "Подключённые iPhone" : "Выберите подключённый iPhone"}</h2>
-              <div className="mt-3 grid gap-2 md:grid-cols-2">
+            <section className="sg-surface sg-enter mt-6 p-4">
+              <h2 className="text-sm font-semibold">{device ? "Подключённые iPhone" : "Выберите подключённый iPhone"}</h2>
+              <div className="device-picker mt-3">
                 {devices.map(item => (
                   <button
                     key={item.udid}
@@ -228,20 +229,16 @@ export default function Devices() {
                     onClick={() => void selectDevice(item.udid)}
                     disabled={locked || device?.udid === item.udid}
                     aria-pressed={device?.udid === item.udid}
-                    className={`flex items-center gap-3 rounded-xl border p-4 text-left transition ${
-                      device?.udid === item.udid
-                        ? "border-emerald-400/25 bg-emerald-400/[0.05]"
-                        : "border-white/[0.06] bg-black/10 hover:border-white/[0.12]"
-                    }`}
+                    className="flex items-center gap-3 text-left"
                   >
-                    <Smartphone size={18} className="shrink-0 text-brand-300" />
+                    {device?.udid === item.udid ? <CheckCircle2 size={18} aria-hidden /> : <Smartphone size={18} aria-hidden />}
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold">{deviceDisplayName(item, devices)}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-500">
+                      <div className="break-words text-sm font-semibold">{deviceDisplayName(item, devices)}</div>
+                      <div className="mt-0.5 text-xs">
                         {deviceSubtitle(item) || "Подключено"}
                       </div>
                     </div>
-                    <span className="shrink-0 rounded-lg bg-white/5 px-2 py-1 text-[10px] font-semibold text-slate-400">
+                    <span className="sg-chip">
                       {connectionLabel(item.connection)}
                     </span>
                   </button>
@@ -251,22 +248,22 @@ export default function Devices() {
           )}
 
           {device && (
-            <section className="panel mt-5 p-4">
-              <div className="flex flex-wrap items-center gap-6">
-                <div className="h-[168px] w-[85px] shrink-0">
+            <section className="sg-surface sg-enter device-overview mt-5" aria-labelledby="device-name">
+              <div className="device-overview-main">
+                <div className="device-preview-stage">
                   <DevicePreview key={device.udid} device={device} />
                 </div>
-                <div className="min-w-56 flex-1">
-                  <h2 className="truncate text-xl font-bold">{device.device_name?.trim() || deviceDisplayName(device, devices)}</h2>
-                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
-                    <Metric icon={<Smartphone />} label="Модель" value={deviceModel(device)} />
-                    <Metric icon={<HardDrive />} label="Система" value={device.product_version ? `iOS ${device.product_version}` : "—"} />
+                <div className="device-profile">
+                  <h2 id="device-name" className="section-title">{device.device_name?.trim() || deviceDisplayName(device, devices)}</h2>
+                  <dl className="device-metrics">
+                    <Metric icon={<Smartphone size={16} aria-hidden />} label="Модель" value={deviceModel(device)} />
+                    <Metric icon={<Settings size={16} aria-hidden />} label="Система" value={device.product_version ? `iOS ${device.product_version}` : "—"} />
                     <DeviceBattery key={device.udid} device={device} connection={connection} locked={locked || appsLoading} />
-                  </div>
-                  {udid && <DeviceStorage key={udid} udid={udid} connection={connection} locked={locked || appsLoading} />}
-                  <DeviceWifiPanel key={device.udid} device={device} locked={locked} onTrust={trust} onConnection={updateConnection} />
+                  </dl>
                 </div>
+                {udid && <DeviceStorage key={udid} udid={udid} connection={connection} locked={locked || appsLoading} />}
               </div>
+              <DeviceWifiPanel key={device.udid} device={device} locked={locked} onTrust={trust} onConnection={updateConnection} />
             </section>
           )}
 
@@ -390,30 +387,29 @@ function DeviceBattery({ device, connection, locked }: { device: DeviceInfo; con
       .catch(() => { if (active) setPercent(null); });
     return () => { active = false; };
   }, [device, connection, revision]);
-  const value = percent === undefined ? "…" : percent === null ? "Нет данных" : `${percent}%`;
   return (
-    <div className="min-w-0">
-      <div className="flex flex-wrap items-center justify-between gap-1">
-        <Metric icon={<Battery />} label="Заряд" value={value} />
+    <div className="device-battery">
+      <dt>
+        <span className="device-cell" aria-hidden data-low={percent != null && percent <= 20}>
+          {percent != null && <span className="device-meter-fill" style={{ width: `${percent}%` }} />}
+        </span>
+        Заряд
+      </dt>
+      <dd>
+        <span role="status">{percent === undefined ? "…" : percent === null ? "Нет данных" : `${percent}%`}</span>
         {!device.udid.startsWith("demo") && <button type="button" title="Обновить заряд" aria-label="Обновить заряд"
-          className="btn-secondary p-2" disabled={locked || percent === undefined || connection === "offline"}
-          onClick={() => setRevision(n => n + 1)}><RefreshCw size={14} /></button>}
-      </div>
-      {percent != null && <div aria-hidden className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-500/30">
-        <div className="h-full rounded-full bg-brand-400" style={{ width: `${percent}%` }} />
-      </div>}
+          className="device-refresh" aria-busy={percent === undefined} disabled={locked || percent === undefined || connection === "offline"}
+          onClick={() => setRevision(n => n + 1)}><RefreshCw size={15} aria-hidden /></button>}
+      </dd>
     </div>
   );
 }
 
 function Metric({ icon, label, value }: { icon: React.ReactElement; label: string; value: string }) {
   return (
-    <div className="min-w-0">
-      <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-        <span className="text-brand-300 [&>svg]:size-4">{icon}</span>
-        {label}
-      </div>
-      <div className="mt-1 text-sm font-semibold text-slate-200">{value}</div>
+    <div>
+      <dt>{icon}{label}</dt>
+      <dd>{value}</dd>
     </div>
   );
 }
