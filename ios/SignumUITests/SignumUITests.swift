@@ -65,6 +65,41 @@ final class SignumUITests: XCTestCase {
     }
 
     @MainActor
+    func testTransferFromDesktopThroughConfirmationAndLibrary() throws {
+        continueAfterFailure = false
+        struct Fixture: Decodable { let link: String; let sha256: String }
+        guard let url = Bundle(for: Self.self).url(forResource: "TransferFixture", withExtension: "json") else {
+            throw XCTSkip("Этот сценарий запускает тестовый сервер в GitHub Actions.")
+        }
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU", "-signum.appearance", "light"]
+        app.launch()
+        let add = app.tabBars.firstMatch.buttons["Добавить"]
+        XCTAssertTrue(add.waitForExistence(timeout: 20))
+        add.tap()
+        let input = app.descendants(matching: .any)["import.link"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText(fixture.link)
+        app.buttons["import.resolve"].tap()
+        let confirm = app.buttons["import.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+        confirm.tap()
+        XCTAssertTrue(app.navigationBars["Медиатека"].waitForExistence(timeout: 10))
+        let ready = app.descendants(matching: .any)["library.job.ready"].firstMatch
+        XCTAssertTrue(ready.waitForExistence(timeout: 30))
+        try capture("10-downloaded")
+        ready.tap()
+        XCTAssertTrue(app.navigationBars["Сведения об IPA"].waitForExistence(timeout: 6))
+        try capture("11-metadata")
+        let hash = app.descendants(matching: .any)["library.sha256"].firstMatch
+        if !hash.exists { app.swipeUp() }
+        XCTAssertTrue(hash.waitForExistence(timeout: 5))
+        XCTAssertEqual(hash.label, fixture.sha256)
+    }
+
+    @MainActor
     private func capture(_ name: String) throws {
         let shot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: shot)

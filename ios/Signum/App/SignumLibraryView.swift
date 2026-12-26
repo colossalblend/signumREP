@@ -107,6 +107,7 @@ struct SignumLibraryView: View {
                 Section {
                     ForEach(entries, id: \.id) { job in
                         NavigationLink(value: job.id) { TransferRow(job: job) }
+                            .accessibilityIdentifier("library.job.\(job.state.rawValue)")
                             .swipeActions(allowsFullSwipe: false) {
                                 if job.inProgress {
                                     Button("Отменить", role: .destructive) { transfers.cancel(job) }
@@ -216,6 +217,8 @@ private struct TransferDetail: View {
                         }
                         Section {
                             Text(info.sha256).font(.footnote.monospaced()).textSelection(.enabled)
+                                .accessibilityLabel(Text(verbatim: info.sha256))
+                                .accessibilityIdentifier("library.sha256")
                             Button { UIPasteboard.general.string = info.sha256 } label: { Label("Скопировать SHA-256", systemImage: "doc.on.doc") }
                         } header: { Text("Контрольная сумма") } footer: {
                             Text("Сравните SHA-256 со значением разработчика. Проверка структуры IPA не подтверждает подлинность подписи.")
