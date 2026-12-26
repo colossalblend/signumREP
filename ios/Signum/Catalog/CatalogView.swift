@@ -177,6 +177,7 @@ struct CatalogView: View {
                         NavigationLink(value: app) {
                             CatalogRow(app: app, favorite: favorite)
                         }
+                        .accessibilityIdentifier("catalog.card.\(app.id)")
                         .swipeActions {
                             CatalogFavoriteButton(favorite: favorite) { store.toggleFavorite(app.id) }
                                 .tint(Color.accentColor)
@@ -210,6 +211,7 @@ struct CatalogView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("catalog.card.\(app.id)")
                     .contextMenu {
                         CatalogFavoriteButton(favorite: store.favorites.contains(app.id)) {
                             store.toggleFavorite(app.id)

@@ -40,6 +40,7 @@ struct SignumImportView: View {
                         }
                         .padding(.vertical, 10).contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("import.files")
                     Button { focused = false; scanner = true } label: {
                         Label("Сканировать QR-код", systemImage: "qrcode.viewfinder")
@@ -182,7 +183,11 @@ private struct LinkReviewSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Источник", value: url.host ?? "—")
+                    let host = url.host ?? "—"
+                    LabeledContent("Источник", value: host)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: "Источник: \(host)"))
+                        .accessibilityIdentifier("import.source")
                     if let manifest {
                         LabeledContent("Название", value: manifest.title)
                         LabeledContent("Версия", value: manifest.version)

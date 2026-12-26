@@ -75,6 +75,8 @@ private struct AppleProductSheet: UIViewControllerRepresentable {
     @MainActor final class Coordinator: NSObject, SKStoreProductViewControllerDelegate {
         let close: () -> Void
         init(_ close: @escaping () -> Void) { self.close = close }
-        func productViewControllerDidFinish(_ viewController: SKStoreProductViewController) { close() }
+        nonisolated func productViewControllerDidFinish(_ viewController: SKStoreProductViewController) {
+            Task { @MainActor in self.close() }
+        }
     }
 }

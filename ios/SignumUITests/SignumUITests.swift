@@ -20,7 +20,9 @@ final class SignumUITests: XCTestCase {
         input.typeText("https://example.org/demo.ipa")
         app.buttons["import.resolve"].tap()
         XCTAssertTrue(app.buttons["import.confirm"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["example.org"].exists)
+        let source = app.descendants(matching: .any)["import.source"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.label, "Источник: example.org")
         try capture("08-confirm-dark")
         app.buttons["Отмена"].firstMatch.tap()
         XCTAssertTrue(app.buttons["import.confirm"].waitForNonExistence(timeout: 5))
@@ -35,7 +37,12 @@ final class SignumUITests: XCTestCase {
         let tabs = app.tabBars.firstMatch
         XCTAssertTrue(tabs.waitForExistence(timeout: 20))
         XCTAssertTrue(app.navigationBars["Каталог"].waitForExistence(timeout: 10))
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'catalog.card.'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
         try capture("01-catalog")
+        card.tap()
+        XCTAssertTrue(app.navigationBars["Приложение"].waitForExistence(timeout: 5))
+        try capture("09-card")
         tabs.buttons["Добавить"].tap()
         XCTAssertTrue(app.buttons["import.files"].waitForExistence(timeout: 5))
         try capture("02-import")
