@@ -93,7 +93,7 @@ pub(crate) fn redact(input: &str) -> String {
         Regex::new(r"(?im)<key>(password|[a-z0-9_-]*token|dsPersonId|dsid|myacinfo|name|firstName|lastName|udid|uniqueDeviceID)</key>\s*<string>[^<\r\n]*(?:</string>|$)").unwrap()
     });
     let kv_secret = KV_SECRET.get_or_init(|| {
-        Regex::new(r"(?i)\b(passwordToken|accessToken|sessionToken|dsPersonId|dsid|myacinfo|guid)\s*[:=]\s*\S+").unwrap()
+        Regex::new(r"(?i)\b(passwordToken|accessToken|sessionToken|dsPersonId|dsid|myacinfo|guid|password|passphrase|api[_-]?key|secret|udid|authorization|cookie)[ \t]*[:=][^\r\n]*").unwrap()
     });
     text = json_secret.replace_all(&text, r#""$1":"[hidden]""#).into_owned();
     text = plist_secret
@@ -352,6 +352,8 @@ pub fn status(app: &AppHandle) -> DiagStatus {
 }
 
 pub fn enable(app: &AppHandle) -> Result<(), String> {
+    let mut preview = PREVIEW.lock().map_err(|_| REVIEW_AGAIN)?;
+    *preview = None;
     let flag = flag_path(app)?;
     let log = log_file_path(app)?;
     fs::write(&log, b"").map_err(|e| e.to_string())?;
@@ -405,10 +407,10 @@ fn post_log_blocking(body: serde_json::Value) -> Result<(), String> {
     Err("Не удалось отправить отчёт.".into())
 }
 
-async fn post_log_async(body: serde_json::Value) -> Result<(), String> {
+async fn post_log_async(body: &str) -> Result<(), String> {
     let client = api_http_client()?;
     for url in api_urls("logs.php") {
-        match client.post(url).json(&body).send().await {
+        match client.post(url).header("Content-Type", "application/json").body(body.to_owned()).send().await {
             Ok(resp) if resp.status().is_success() => return Ok(()),
             Ok(resp) if !resp.status().is_server_error() => {
                 return Err("Не удалось отправить отчёт.".into());
@@ -419,8 +421,28 @@ async fn post_log_async(body: serde_json::Value) -> Result<(), String> {
     Err("Не удалось отправить отчёт.".into())
 }
 
-fn payload(app: &AppHandle) -> serde_json::Value {
-    support_payload(&read_log(app), "recording")
+const REVIEW_AGAIN: &str = "Откройте отчёт заново и проверьте его перед отправкой.";
+static PREVIEW: Mutex<Option<ManualPreview>> = Mutex::new(None);
+
+#[derive(Clone, Serialize)]
+pub struct ManualPreview {
+    ticket: String,
+    body: String,
+}
+
+fn manual_body(app: &AppHandle) -> Result<String, String> {
+    if manual_recording(app) { return Err("Сначала остановите ручную запись.".into()); }
+    let log = read_log(app);
+    if log.trim().is_empty() { return Err("Нет ручного отчёта. Запустите запись и повторите проблему.".into()); }
+    serde_json::to_string_pretty(&support_payload(&log, "recording")).map_err(|_| REVIEW_AGAIN.into())
+}
+
+#[tauri::command(async)]
+pub fn preview_diag_log(app: AppHandle) -> Result<ManualPreview, String> {
+    let mut slot = PREVIEW.lock().map_err(|_| REVIEW_AGAIN)?;
+    let preview = ManualPreview { ticket: uuid::Uuid::new_v4().to_string(), body: manual_body(&app)? };
+    *slot = Some(preview.clone());
+    Ok(preview)
 }
 
 fn support_payload(log: &str, source: &str) -> serde_json::Value {
@@ -505,45 +527,48 @@ fn pending_source(dir: &Path, path: &Path) -> Option<&'static str> {
 
 fn process_pending(dir: &Path, path: &Path, send: impl FnOnce(&str, &str) -> bool) {
     let Some(source) = pending_source(dir, path) else { return };
-    with_pending_file(dir, path, |file| {
+    remove_checked_file(dir, path, |file| {
         let mut log = String::new();
         file.read_to_string(&mut log).is_ok() && (log.trim().is_empty() || send(&log, source))
     });
 }
 
 #[cfg(unix)]
-fn with_pending_file(dir: &Path, path: &Path, remove: impl FnOnce(&mut fs::File) -> bool) {
+pub(crate) fn remove_checked_file(dir: &Path, path: &Path, remove: impl FnOnce(&mut fs::File) -> bool) -> bool {
     use std::os::unix::{
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawFd, FromRawFd},
     };
 
-    let Some(parent) = dir.parent() else { return };
+    let Some(parent) = dir.parent() else { return false };
     let Ok(app) = fs::OpenOptions::new().read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(parent) else { return };
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(parent) else { return false };
     let open = |base: &fs::File, name: &std::ffi::CStr, flags| {
         // Each component is a single name relative to a pinned directory.
         let fd = unsafe { libc::openat(base.as_raw_fd(), name.as_ptr(),
             libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags) };
         (fd >= 0).then(|| unsafe { fs::File::from_raw_fd(fd) })
     };
-    let Some(queue) = open(&app, c"diag", libc::O_DIRECTORY) else { return };
-    let Some(name) = path.file_name() else { return };
-    let Ok(name) = std::ffi::CString::new(name.as_encoded_bytes()) else { return };
-    let Some(mut file) = open(&queue, &name, libc::O_NONBLOCK) else { return };
-    let Ok(meta) = file.metadata() else { return };
+    let Some(folder) = dir.file_name() else { return false };
+    let Ok(folder) = std::ffi::CString::new(folder.as_encoded_bytes()) else { return false };
+    let Some(queue) = open(&app, &folder, libc::O_DIRECTORY) else { return false };
+    let Some(name) = path.file_name() else { return false };
+    let Ok(name) = std::ffi::CString::new(name.as_encoded_bytes()) else { return false };
+    let Some(mut file) = open(&queue, &name, libc::O_NONBLOCK) else { return false };
+    let Ok(meta) = file.metadata() else { return false };
     if !meta.is_file() || meta.nlink() != 1 || !remove(&mut file) {
-        return;
+        return false;
     }
-    let Some(current) = open(&queue, &name, libc::O_NONBLOCK) else { return };
-    let Ok(now) = current.metadata() else { return };
+    let Some(current) = open(&queue, &name, libc::O_NONBLOCK) else { return false };
+    let Ok(now) = current.metadata() else { return false };
     if now.nlink() == 1 && (now.dev(), now.ino()) == (meta.dev(), meta.ino()) {
-        unsafe { libc::unlinkat(queue.as_raw_fd(), name.as_ptr(), 0) };
+        return unsafe { libc::unlinkat(queue.as_raw_fd(), name.as_ptr(), 0) == 0 };
     }
+    false
 }
 
 #[cfg(windows)]
-fn with_pending_file(dir: &Path, path: &Path, remove: impl FnOnce(&mut fs::File) -> bool) {
+pub(crate) fn remove_checked_file(dir: &Path, path: &Path, remove: impl FnOnce(&mut fs::File) -> bool) -> bool {
     use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         FileDispositionInfo, GetFileInformationByHandle, SetFileInformationByHandle,
@@ -561,23 +586,23 @@ fn with_pending_file(dir: &Path, path: &Path, remove: impl FnOnce(&mut fs::File)
         let meta = file.metadata().ok()?;
         (meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(file)
     };
-    let Some(_app) = dir.parent().and_then(pin) else { return };
-    let Some(_queue) = pin(dir) else { return };
+    let Some(_app) = dir.parent().and_then(pin) else { return false };
+    let Some(_queue) = pin(dir) else { return false };
     let Ok(mut file) = fs::OpenOptions::new().access_mode(FILE_GENERIC_READ | DELETE)
-        .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path) else { return };
+        .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path) else { return false };
     let handle = file.as_raw_handle();
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
         || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || info.nNumberOfLinks != 1 || !file.metadata().is_ok_and(|meta| meta.is_file()) {
-        return;
+        return false;
     }
     if !remove(&mut file) {
-        return;
+        return false;
     }
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
     unsafe { SetFileInformationByHandle(handle, FileDispositionInfo,
-        std::ptr::from_ref(&disposition).cast(), std::mem::size_of_val(&disposition) as u32) };
+        std::ptr::from_ref(&disposition).cast(), std::mem::size_of_val(&disposition) as u32) != 0 }
 }
 
 fn retry_pending_uploads(app: &AppHandle) {
@@ -937,17 +962,19 @@ pub fn report_auto_error(source: String, message: String, detail: Option<String>
     report_error(&source, &message, detail.as_deref());
 }
 
-pub async fn send_and_disable(app: &AppHandle) -> Result<(), String> {
-    if read_log(app).trim().is_empty() {
-        return Err("Запись не включена.".into());
-    }
-    let body = payload(app);
-    post_log_async(body).await?;
-    if let Ok(path) = log_file_path(app) {
-        let _ = fs::remove_file(path);
-    }
-    resume_auto(app);
-    Ok(())
+fn consume_preview(slot: &mut Option<ManualPreview>, ticket: &str, body: &str) -> Result<ManualPreview, String> {
+    slot.take_if(|p| p.ticket == ticket && p.body == body).ok_or_else(|| REVIEW_AGAIN.into())
+}
+
+async fn send_reviewed(app: &AppHandle, ticket: &str) -> Result<bool, String> {
+    let reviewed = {
+        let mut slot = PREVIEW.lock().map_err(|_| REVIEW_AGAIN)?;
+        consume_preview(&mut slot, ticket, &manual_body(app)?)?
+    };
+    post_log_async(&reviewed.body).await?;
+    let Ok(slot) = PREVIEW.lock() else { return Ok(false) };
+    Ok(slot.is_none() && manual_body(app).is_ok_and(|body| body == reviewed.body)
+        && log_file_path(app).is_ok_and(|path| fs::remove_file(path).is_ok()))
 }
 
 pub fn on_exit(app: &AppHandle) {
@@ -996,6 +1023,81 @@ pub fn get_diag_status(app: AppHandle) -> DiagStatus {
     status(&app)
 }
 
+#[derive(Serialize)]
+pub struct LocalEvent {
+    time: u64,
+    job: String,
+    event: String,
+    step: String,
+    code: String,
+}
+
+fn local_event(line: &str) -> Option<LocalEvent> {
+    let (ts, text) = line.split_once(' ')?;
+    let time = ts.parse().ok()?;
+    if let Some(fields) = text.strip_prefix("[task] job=") {
+        let job = fields.split_whitespace().next()?.strip_prefix('j')?;
+        if job.len() != 16 || !job.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        let field = |key: &str| fields.split_whitespace().find_map(|s| s.strip_prefix(key))
+            .filter(|s| s.len() <= 48 && s.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric()))
+            .unwrap_or_default().to_owned();
+        let event = field("event=");
+        if event.is_empty() { return None; }
+        let step = field(if event == "start" { "kind=" } else { "step=" });
+        return Some(LocalEvent { time, job: job.into(), event, step, code: field("code=") });
+    }
+    let code = classify_en(text).0;
+    if code.starts_with("UNCLASSIFIED") { return None; }
+    Some(LocalEvent { time, job: String::new(), event: "notice".into(), step: String::new(), code: code.into() })
+}
+
+#[tauri::command(async)]
+pub fn local_diag_events(app: AppHandle, automatic: bool) -> Result<Vec<LocalEvent>, String> {
+    use std::io::{Seek, SeekFrom};
+    let dir = diag_dir(&app)?;
+    if automatic && !opted_in(&dir) { return Ok(Vec::new()); }
+    let path = dir.join(if automatic { "automatic.log" } else { "session.log" });
+    let message = "Не удалось прочитать локальную запись.";
+    let size = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        _ => return Err(message.into()),
+    };
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let mut file = fs::File::open(path).map_err(|_| message)?;
+    file.seek(SeekFrom::Start(size.saturating_sub(LIMIT))).map_err(|_| message)?;
+    let mut tail = Vec::new();
+    file.take(LIMIT).read_to_end(&mut tail).map_err(|_| message)?;
+    let text = String::from_utf8_lossy(&tail);
+    let mut lines = text.lines();
+    if size > LIMIT { lines.next(); }
+    Ok(lines.rev().filter_map(local_event).take(100).collect())
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn preview_is_exact_and_single_use() {
+        let body = support_payload("1 [ui] password=private\n2 [task] job=j0123456789abcdef event=done step=complete code=-\n", "recording").to_string();
+        assert!(!body.contains("private"));
+        let mut slot = Some(ManualPreview { ticket: "review".into(), body: body.clone() });
+        assert!(consume_preview(&mut slot, "review", "changed").is_err());
+        assert!(consume_preview(&mut slot, "wrong", &body).is_err());
+        assert_eq!(consume_preview(&mut slot, "review", &body).unwrap().body, body);
+        assert!(consume_preview(&mut slot, "review", &body).is_err());
+    }
+
+    #[test]
+    fn intermediate_error_is_not_a_terminal_failure() {
+        let row = local_event("1 [task] job=j0123456789abcdef event=error step=ios_reply code=DEVICE_FULL ios=18").unwrap();
+        assert_eq!((row.event.as_str(), row.step.as_str(), row.code.as_str()), ("error", "ios_reply", "DEVICE_FULL"));
+        assert!(local_event("1 [task] job=bad event=failed").is_none());
+        assert_eq!(local_event("2 [app] errkeynotfound").unwrap().code, "KEYRING_ITEM_MISSING");
+    }
+}
+
 #[tauri::command]
 pub fn start_diag_recording(app: AppHandle) -> Result<(), String> {
     enable(&app)?;
@@ -1006,8 +1108,8 @@ pub fn start_diag_recording(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn send_diag_log(app: AppHandle) -> Result<(), String> {
-    send_and_disable(&app).await
+pub async fn send_diag_log(app: AppHandle, ticket: String) -> Result<bool, String> {
+    send_reviewed(&app, &ticket).await
 }
 
 /// «Остановить запись»: флаг/активность выключаются, файл остаётся —

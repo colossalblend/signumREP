@@ -15,6 +15,11 @@ mod file_open;
 mod auth_cache;
 mod child_guard;
 mod catalog_media;
+mod bulk_updates;
+mod download_cleanup;
+mod version_requests;
+mod release_trust;
+mod tool_integrity;
 mod personal_catalog;
 mod bank_creds_page;
 mod bank_otp;
@@ -28,6 +33,7 @@ mod existing_export;
 mod history_secrets;
 mod install_server;
 mod install_ready;
+mod ipa_library;
 mod job_route;
 #[cfg(windows)]
 mod launch_window;
@@ -522,6 +528,8 @@ struct ManagedToolState {
     version: String,
     sha256: String,
     file: String,
+    #[serde(default)]
+    signature: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -699,6 +707,7 @@ struct AppUpdateFoundEvent {
 #[derive(Debug, Clone, Serialize)]
 struct ProgressEvent {
     job_id: String,
+    version_unconfirmed: bool,
     #[serde(flatten)]
     download: Option<download_flow::Stats>,
     phase: String,
@@ -959,16 +968,35 @@ fn version_list_checks() -> &'static StdMutex<HashMap<String, (Instant, bool)>> 
 
 const VERSION_LIST_RECHECK_SECS: u64 = 10;
 const NOT_PURCHASED_RECHECK_SECS: u64 = 60;
+const VERSION_LIST_TTL_SECS: u64 = 15 * 60;
+
+fn version_cache_scope(app: &AppHandle, email: &str) -> String {
+    let region = cached_store_region_for_email(app, email).map(|entry| entry.country_code).unwrap_or_default();
+    version_requests::scope(email, &region)
+}
+
+fn active_version_scope(app: &AppHandle) -> Option<String> {
+    let cache = load_cache(app);
+    let email = normalize_account_email(&cache.active_account_email.or(cache.auth_email)?);
+    if email.is_empty() { return None; }
+    let region = cache.store_region_cache.iter().find(|entry| entry.email == email)
+        .map(|entry| entry.country_code.as_str()).unwrap_or_default();
+    Some(version_requests::scope(&email, region))
+}
+
+fn version_cache_bound(app: &AppHandle) -> bool {
+    let Some(scope) = active_version_scope(app) else { return false; };
+    app.state::<AppState>().account_cache_owner.lock().ok().is_some_and(|owner| owner.as_ref() == Some(&scope))
+}
 
 fn version_list_check_key(app: &AppHandle, key: &str) -> Option<String> {
-    let email = active_account_email(app)?;
-    Some(format!("{}|{}", normalize_account_email(&email), key.trim()))
+    Some(format!("{}|{}", active_version_scope(app)?, key.trim()))
 }
 
 fn note_version_list_check(app: &AppHandle, key: &str, not_purchased: bool) {
     let Some(key) = version_list_check_key(app, key) else { return; };
     if let Ok(mut map) = version_list_checks().lock() {
-        map.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(NOT_PURCHASED_RECHECK_SECS));
+        map.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(VERSION_LIST_TTL_SECS));
         map.insert(key, (Instant::now(), not_purchased));
     }
 }
@@ -986,6 +1014,18 @@ fn recent_version_list_check(app: &AppHandle, key: &str) -> Option<bool> {
     version_list_recheck_window(checked)
 }
 
+fn version_list_fresh(app: &AppHandle, key: &str, refresh: bool) -> bool {
+    let Some(scope) = active_version_scope(app) else { return false; };
+    scoped_version_fresh(&scope, key, refresh)
+}
+
+fn scoped_version_fresh(scope: &str, key: &str, refresh: bool) -> bool {
+    let key = format!("{scope}|{}", key.trim());
+    let checked = version_list_checks().lock().ok().and_then(|map| map.get(&key).copied());
+    if refresh { return version_list_recheck_window(checked).is_some(); }
+    checked.is_some_and(|(at, negative)| version_requests::fresh(at.elapsed(), negative))
+}
+
 fn forget_version_list_checks(key: Option<&str>) {
     if let Ok(mut map) = version_list_checks().lock() {
         match key {
@@ -997,6 +1037,7 @@ fn forget_version_list_checks(key: Option<&str>) {
 
 fn clear_account_version_cache(state: &AppState) {
     forget_version_list_checks(None);
+    unlabelable_versions().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     *state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
@@ -1013,6 +1054,10 @@ struct AccountCatalogCache {
     probe_schema: u8,
     email: String,
     saved_at: u64,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    checked: HashMap<String, (u64, bool)>,
     owned: HashMap<String, Vec<JsonValue>>,
     probes: HashMap<String, Vec<String>>,
     pickers: HashMap<String, VersionPickerList>,
@@ -1037,29 +1082,46 @@ fn account_catalog_cache_matches(cache: &AccountCatalogCache, email: &str) -> bo
 fn bind_account_catalog_cache(app: &AppHandle, email: &str) {
     let state = app.state::<AppState>();
     let email = normalize_account_email(email);
-    if state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() == Some(email.as_str()) {
+    let scope = version_cache_scope(app, &email);
+    if state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() == Some(scope.as_str()) {
         return;
     }
     clear_account_version_cache(&state);
     let cached = account_catalog_cache_path(app, &email).ok()
         .and_then(|path| fs::read(path).ok())
         .and_then(|raw| serde_json::from_slice::<AccountCatalogCache>(&raw).ok())
-        .filter(|cache| account_catalog_cache_matches(cache, &email))
+        .filter(|cache| account_catalog_cache_matches(cache, &email) && cache.scope == scope)
         .unwrap_or_default();
+    let timestamp = now();
+    if let Ok(mut checks) = version_list_checks().lock() {
+        for (key, (saved, negative)) in cached.checked {
+            let Some(age) = timestamp.checked_sub(saved) else { continue; };
+            if age >= VERSION_LIST_TTL_SECS || !key.starts_with(&format!("{scope}|")) { continue; }
+            if let Some(at) = Instant::now().checked_sub(Duration::from_secs(age)) {
+                checks.insert(key, (at, negative));
+            }
+        }
+    }
     *state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.owned;
     *state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.probes;
     *state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.pickers;
     *state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cached.pages;
-    *state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(email);
+    *state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scope);
 }
 
 fn persist_account_catalog_cache(app: &AppHandle) {
     if DEMO_MODE { return; }
     let state = app.state::<AppState>();
-    let Some(email) = state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() else { return; };
-    if stored_auth_email(app).as_deref() != Some(email.as_str()) { return; }
+    let Some(email) = stored_auth_email(app) else { return; };
+    let scope = version_cache_scope(app, &email);
+    if state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() != Some(&scope) { return; }
+    let timestamp = now();
+    let checked = version_list_checks().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter().map(|(key, (at, negative))| (key.clone(), (timestamp.saturating_sub(at.elapsed().as_secs()), *negative))).collect();
     let cache = AccountCatalogCache {
         probe_schema: PROBE_SCHEMA,
+        scope,
+        checked,
         email: email.clone(),
         saved_at: now(),
         owned: state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
@@ -1068,8 +1130,8 @@ fn persist_account_catalog_cache(app: &AppHandle) {
         pages: state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
     };
     if let (Ok(path), Ok(raw)) = (account_catalog_cache_path(app, &email), serde_json::to_vec(&cache)) {
-        // A truncated cache is ignored on read; account/session secrets are never stored here.
-        if let Err(error) = fs::write(path, raw) {
+        // Keep the previous snapshot until the replacement has been flushed.
+        if let Err(error) = settings_transfer::write_atomic(&path, &raw) {
             ipatool_debug_log(&format!("catalog cache save failed: {error}"));
         }
     }
@@ -1081,11 +1143,44 @@ struct InstallerProgress {
     link: &'static str,
     on_device: bool,
     percent: f64,
+    upload_start: Option<Instant>,
+    upload_percent: Option<(f64, Instant)>,
+    upload_elapsed: Option<Duration>,
 }
 
 impl InstallerProgress {
     fn new(network: bool) -> Self {
-        Self { link: if network { "Wi-Fi" } else { "USB" }, on_device: false, percent: 0.0 }
+        Self { link: if network { "Wi-Fi" } else { "USB" }, on_device: false, percent: 0.0,
+            upload_start: None, upload_percent: None, upload_elapsed: None }
+    }
+
+    fn with_transfer_summary(&self, message: &str, ipa_bytes: Option<u64>) -> String {
+        if !self.on_device {
+            // Only a transfer counter between Uploading and Installing can be
+            // used to estimate bytes. Never reuse installation percentages.
+            if let (Some(start), Some((pct, at)), Some(bytes)) = (self.upload_start, self.upload_percent, ipa_bytes) {
+                let seconds = at.saturating_duration_since(start).as_secs_f64();
+                if seconds >= 0.5 && at.elapsed() < Duration::from_secs(3) && pct > 0.0 && pct < 100.0 {
+                    let rate = bytes as f64 * pct / (100.0 * 1_048_576.0 * seconds);
+                    let left = (seconds * (100.0 - pct) / pct).ceil() as u64;
+                    let rate = format!("{rate:.2}").replace('.', ",");
+                    return format!("{message} · {pct:.0}% · ≈ {rate} МБ/с · осталось ≈ {left} с");
+                }
+            }
+            return message.into();
+        }
+        let Some(elapsed) = self.upload_elapsed else { return message.into() };
+        let Some(bytes) = ipa_bytes.filter(|&n| n > 0) else {
+            return format!("{message} · IPA передан, объём и скорость недоступны");
+        };
+        let mb = bytes as f64 / 1_048_576.0;
+        let size = format!("{mb:.2}").replace('.', ",");
+        // Вывод утилиты бывает буферизован: короткий интервал не годится для оценки.
+        if elapsed < Duration::from_millis(500) {
+            return format!("{message} · Передано {size} МБ");
+        }
+        let rate = format!("{:.2}", mb / elapsed.as_secs_f64()).replace('.', ",");
+        format!("{message} · Передано {size} МБ · средняя скорость ≈ {rate} МБ/с")
     }
 
     fn message(&self) -> String {
@@ -1109,7 +1204,16 @@ impl InstallerProgress {
         let lower = line.trim().to_ascii_lowercase();
         if installer_failure_line(&lower) || lower.starts_with("warning:") { return None; }
         if lower.starts_with("uploading ") || lower.starts_with("copying ") {
+            if !self.on_device {
+                self.upload_start.get_or_insert_with(Instant::now);
+                // Ignore filenames such as "20% discount.ipa".
+                if lower.ends_with('%') { self.note_upload_counter(line); }
+            }
             return (!self.on_device).then(|| self.message());
+        }
+        if !self.on_device && self.upload_start.is_some() && (is_progress_only_line(line)
+            || lower.strip_suffix('%').is_some_and(|p| p.trim().replace(',', ".").parse::<f64>().is_ok())) {
+            return self.note_upload_counter(line).then(|| self.message());
         }
         let status = lower.strip_prefix("install:").or_else(|| lower.strip_prefix("upgrade:"))
             .or_else(|| lower.strip_prefix("install - ")).or_else(|| lower.strip_prefix("upgrade - "))
@@ -1118,6 +1222,9 @@ impl InstallerProgress {
         if status.is_none() && !lower.starts_with("installing ") && !lower.starts_with("upgrading ") {
             // A bare upload counter must not move the iOS installation bar to 100%.
             if !self.on_device || percent.is_none() || !(lower.ends_with('%') || is_progress_only_line(line)) { return None; }
+        }
+        if !self.on_device {
+            self.upload_elapsed = self.upload_start.map(|start| start.elapsed());
         }
         self.on_device = true;
         if let Some(value) = percent.filter(|_| !lower.starts_with("installing '") && !lower.starts_with("upgrading '")) {
@@ -1134,6 +1241,15 @@ impl InstallerProgress {
             _ => return Some(self.message()),
         };
         Some(format!("{} · {stage}", self.link))
+    }
+
+    fn note_upload_counter(&mut self, line: &str) -> bool {
+        let Some(pct) = extract_percent(line) else { return false };
+        if !(0.0..100.0).contains(&pct) || self.upload_percent.is_some_and(|(last, _)| pct <= last) {
+            return false;
+        }
+        self.upload_percent = Some((pct, Instant::now()));
+        true
     }
 }
 
@@ -1178,6 +1294,18 @@ impl ProcessProgress {
         progress
     }
 
+    fn with_ipa_path(self, path: &Path) -> Self {
+        if let Ok(file) = fs::metadata(path) {
+            if file.is_file() { self.note_total_bytes(file.len()); }
+        }
+        self
+    }
+
+    fn installer_message(&self, progress: &InstallerProgress, message: &str) -> String {
+        let bytes = *self.known_total_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        progress.with_transfer_summary(message, bytes)
+    }
+
     async fn explain_install_wait(&self) {
         let Some(installer) = &self.installer else { return };
         let progress = installer.lock().await;
@@ -1185,7 +1313,8 @@ impl ProcessProgress {
         let percent = self.from + (self.to - self.from) * progress.percent / 100.0;
         diag_log::note("install", &format!("no output for 30s: link={} on_device={} percent={}",
             progress.link, progress.on_device, progress.percent));
-        update_job(&self.app, &self.job_id, "install", percent, progress.waiting_message(), JobStatus::Running, None).await;
+        let message = self.installer_message(&progress, progress.waiting_message());
+        update_job(&self.app, &self.job_id, "install", percent, &message, JobStatus::Running, None).await;
     }
 
     /// Таймаут процесса — по бездействию. IPA_Downloader вообще не ограничивает
@@ -1283,6 +1412,7 @@ impl ProcessProgress {
             let mut progress = installer.lock().await;
             if let Some(message) = progress.parse(&clean) {
                 let percent = self.from + (self.to - self.from) * progress.percent / 100.0;
+                let message = self.installer_message(&progress, &message);
                 update_job(&self.app, &self.job_id, "install", percent, &message, JobStatus::Running, None).await;
             }
             return;
@@ -2221,13 +2351,24 @@ fn remove_apple_account_from_cache(app: &AppHandle, email: &str) -> Result<(), S
 }
 
 fn save_cache(app: &AppHandle, cache: &AppCache) -> Result<(), String> {
+    // Account and catalogue operations can hold an older snapshot for a long
+    // time. Never let them roll back an install handoff or resurrect a job.
+    let guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current = load_cache(app);
     let mut payload = cache.clone();
+    payload.pending_jobs = current.pending_jobs;
+    payload.queue_paused = current.queue_paused;
+    payload.action_history = current.action_history;
+    save_locked_cache(app, payload, &guard)
+}
+
+fn save_locked_cache(app: &AppHandle, mut payload: AppCache, _guard: &std::sync::MutexGuard<'_, ()>) -> Result<(), String> {
     #[cfg(windows)]
     downloads_migration::repair_cache(&mut payload);
     payload.known_app_ids.sort();
     payload.known_app_ids.dedup();
     let raw = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-    fs::write(cache_path(app)?, raw).map_err(|e| e.to_string())
+    settings_transfer::write_atomic(&cache_path(app)?, raw.as_bytes())
 }
 
 fn cache_remember_app_ids(app: &AppHandle, ids: HashSet<String>) {
@@ -2243,19 +2384,33 @@ fn cache_remember_app_ids(app: &AppHandle, ids: HashSet<String>) {
 
 static JOB_CACHE_WRITE: StdMutex<()> = StdMutex::new(());
 
-fn persist_pending_job(app: &AppHandle, record: PendingJobRecord) {
+async fn persist_pending_job(app: &AppHandle, record: PendingJobRecord) -> Result<(), String> {
+    let id = record.id.clone();
+    let rollback = record.target.preserve_data;
+    if store_pending_job(app, record).is_err() {
+        diag_log::note("task", "event=pending_save_failed");
+        let state = app.state::<AppState>();
+        state.jobs.lock().await.remove(&id);
+        clear_cancel_flag(&state, &id);
+        if rollback { app_data_backup::finish_rollback(app, &id); }
+        return Err("Не удалось сохранить очередь. Проверьте свободное место и доступ к папке данных Signum.".into());
+    }
+    Ok(())
+}
+
+fn store_pending_job(app: &AppHandle, record: PendingJobRecord) -> Result<(), String> {
     let _guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(app);
     cache.pending_jobs.retain(|job| job.id != record.id);
     cache.pending_jobs.push(record);
-    let _ = save_cache(app, &cache);
+    save_locked_cache(app, cache, &_guard)
 }
 
 fn remove_pending_job(app: &AppHandle, job_id: &str) {
     let _guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(app);
     cache.pending_jobs.retain(|job| job.id != job_id);
-    let _ = save_cache(app, &cache);
+    let _ = save_locked_cache(app, cache, &_guard);
 }
 
 fn append_action_history(app: &AppHandle, entry: ActionHistoryEntry) {
@@ -2267,14 +2422,14 @@ fn append_action_history(app: &AppHandle, entry: ActionHistoryEntry) {
         .action_history
         .sort_by_key(|item| std::cmp::Reverse(item.finished_at));
     cache.action_history.truncate(200);
-    let _ = save_cache(app, &cache);
+    let _ = save_locked_cache(app, cache, &_guard);
 }
 
 fn remove_action_history(app: &AppHandle, job_id: &str) {
     let _guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(app);
     cache.action_history.retain(|item| item.id != job_id);
-    let _ = save_cache(app, &cache);
+    let _ = save_locked_cache(app, cache, &_guard);
 }
 
 fn record_job_history(
@@ -2417,6 +2572,7 @@ fn notify_job_finished(app: &AppHandle, job: &InstallJob, success: bool) {
         (true, _) if job.phase == "shared" => format!("{title}: IPA передан по Wi-Fi. Установка не запускалась."),
         (false, _) if job.phase == "shared" => format!("{title}: передача IPA по Wi-Fi не завершена."),
         (true, "export") => format!("{title}: файл сохранён в папку экспорта"),
+        (true, _) if job.target.version_unconfirmed => format!("{title}: установщик завершил работу, версия на iPhone не подтверждена"),
         (true, "install") => format!("{title}: установлено на iPhone"),
         (false, "export") => format!("{title}: загрузка не удалась. {}", job.error.as_deref().unwrap_or("Откройте Signum и повторите.")),
         (false, "install") => format!("{title}: установка не удалась. {}", job.error.as_deref().unwrap_or("Откройте Signum и повторите.")),
@@ -2492,8 +2648,7 @@ fn parse_ota_for_package(value: &JsonValue, prefer_deb: bool) -> OtaUpdateInfo {
             .map(str::to_string),
         build: value
             .get("build")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
+            .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string()))),
         download_url: value
             .get(if use_deb { "deb_download_url" } else { "download_url" })
             .and_then(|v| v.as_str())
@@ -2552,6 +2707,7 @@ fn catalog_item_title(item: &JsonValue) -> String {
 }
 
 fn dev_candidate(relative: &str) -> Option<PathBuf> {
+    if !cfg!(debug_assertions) { return None; }
     let cwd = std::env::current_dir().ok()?;
     [cwd.join(relative), cwd.parent()?.join(relative)]
         .into_iter()
@@ -4389,6 +4545,7 @@ fn is_transient_ipatool_timeout(error: &str) -> bool {
 }
 
 fn resolve_tool_paths(app: &AppHandle) -> Result<ToolPaths, String> {
+    tool_integrity::check(app)?;
     remember_bundled_tools_root(app);
     let chosen = load_settings(app)
         .map(|settings| normalize_ipatool_engine(&settings.ipatool_engine))
@@ -4735,6 +4892,7 @@ fn resolve_tool_paths(app: &AppHandle) -> Result<ToolPaths, String> {
 /// selected ipatool engine — Windows catalog restore needs these headers even
 /// when GSA login went through ipatool-cpp.
 fn resolve_anisette_exe(app: &AppHandle) -> Option<String> {
+    tool_integrity::check(app).ok()?;
     #[cfg(target_os = "windows")]
     {
         let path = managed_or(
@@ -4763,6 +4921,7 @@ fn resolve_anisette_exe(app: &AppHandle) -> Option<String> {
 /// here makes `helper_available`/`version_display` work so labels show `v___`
 /// instead of the raw externalVersionId.
 fn resolve_store_sap_helper(app: &AppHandle) -> Option<String> {
+    tool_integrity::check(app).ok()?;
     #[cfg(target_os = "macos")]
     {
         if let Some(path) = managed_tool_path(app, "sapsigner") {
@@ -4893,6 +5052,7 @@ fn order_login_candidates(
 }
 
 fn login_tool_paths(app: &AppHandle) -> Vec<(String, ToolPaths)> {
+    if tool_integrity::check(app).is_err() { return Vec::new(); }
     #[cfg(target_os = "windows")]
     {
         let base = match resolve_tool_paths(app) {
@@ -5818,12 +5978,15 @@ fn retry_api_status(status: reqwest::StatusCode) -> bool {
     status.is_server_error() || matches!(status.as_u16(), 404 | 408 | 429)
 }
 
+mod catalog_route;
+
 async fn api_get_json(
     client: &reqwest::Client,
     urls: &[String],
     query: &[(&str, &str)],
     endpoint: &str,
 ) -> Result<(reqwest::StatusCode, JsonValue), String> {
+    let route = catalog_route::for_request(endpoint, urls);
     let mut last_error = "Не удалось получить данные".to_string();
     for round in 0..=API_RETRY_DELAYS.len() {
         if round > 0 {
@@ -5837,10 +6000,30 @@ async fn api_get_json(
         // переподключается или машина просыпается. Таймаут уже стоил 15+ с, а
         // ответ сервера (HTTP-статус, кривое тело) повтор не исправит.
         let mut transient = true;
-        for url in urls {
-            let response = match client.get(url).query(query).send().await {
+        let reserve_first = route.is_some_and(|r| r.reserve_first(started));
+        for attempt in 0..urls.len() {
+            let index = if reserve_first { urls.len() - 1 - attempt } else { attempt };
+            let url = &urls[index];
+            let primary = route.filter(|_| index == 0);
+            let sent = Instant::now();
+            let request = client.get(url).query(query).send();
+            let result = if route.is_some() && attempt == 0 {
+                match tokio::time::timeout(catalog_route::FIRST_HEADERS, request).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        if let Some(r) = primary { r.record_primary(sent, true); }
+                        transient = false;
+                        last_error = "Сервер каталога не ответил вовремя".into();
+                        continue;
+                    }
+                }
+            } else {
+                request.await
+            };
+            let response = match result {
                 Ok(response) => response,
                 Err(error) => {
+                    if let Some(r) = primary { r.record_primary(sent, true); }
                     diag_log::http_err("GET", url, &diag_log::error_chain(&error));
                     if error.is_timeout() {
                         transient = false;
@@ -5852,6 +6035,7 @@ async fn api_get_json(
             transient = false;
             let status = response.status();
             if retry_api_status(status) {
+                if let Some(r) = primary { r.record_primary(sent, true); }
                 last_error = http_status_message(status, "Не удалось получить данные");
                 diag_log::note("api", &format!("API returned HTTP {}; trying next server", status.as_u16()));
                 continue;
@@ -5859,6 +6043,7 @@ async fn api_get_json(
             let bytes = match response.bytes().await {
                 Ok(bytes) => bytes,
                 Err(error) => {
+                    if let Some(r) = primary { r.record_primary(sent, true); }
                     diag_log::http_err("GET", url, &diag_log::error_chain(&error));
                     last_error = http_transport_message(&error, "Не удалось прочитать ответ сервиса");
                     continue;
@@ -5866,9 +6051,15 @@ async fn api_get_json(
             };
             diag_log::http("GET", url, status.as_u16(), "", &bytes);
             match serde_json::from_slice::<JsonValue>(&bytes) {
-                Ok(value) if value.is_object() && (!status.is_success() || !matches!(endpoint, "main.php" | "info.php") || valid_catalog_response(endpoint, &value)) => return Ok((status, value)),
+                Ok(value) if value.is_object() && (!status.is_success() || !matches!(endpoint, "main.php" | "info.php") || valid_catalog_response(endpoint, &value)) => {
+                    if let Some(r) = primary { r.record_primary(sent, false); }
+                    return Ok((status, value));
+                }
                 _ if status.as_u16() == 426 => return Ok((status, serde_json::json!({"error":"client_outdated", "message": http_status_message(status, "Не удалось получить данные")}))),
-                _ => last_error = "Не удалось обработать ответ сервиса".into(),
+                _ => {
+                    if let Some(r) = primary { r.record_primary(sent, true); }
+                    last_error = "Не удалось обработать ответ сервиса".into();
+                }
             }
         }
         if !transient || urls.is_empty() || started.elapsed() > API_RETRY_MAX_ROUND {
@@ -6147,7 +6338,9 @@ fn load_managed_tool_state(app: &AppHandle, slot: &str) -> Option<ManagedToolSta
     let path = managed_tool_state_path(app, slot)?;
     let raw = fs::read_to_string(path).ok()?;
     let state = serde_json::from_str::<ManagedToolState>(&raw).ok()?;
-    if !valid_sha256_hex(&state.sha256) || !valid_managed_tool_file_name(&state.file) {
+    if !valid_sha256_hex(&state.sha256) || !valid_managed_tool_file_name(&state.file)
+        || state.file != format!("{slot}-{}{}", &state.sha256[..16], managed_tool_extension())
+        || !release_trust::tool(slot, &state.version, &state.sha256, &state.signature) {
         return None;
     }
     Some(state)
@@ -6162,7 +6355,7 @@ fn managed_tool_path(app: &AppHandle, slot: &str) -> Option<PathBuf> {
         return None;
     }
     let path = managed_tools_dir(app).ok()?.join(&state.file);
-    if !path.is_file() || fs::metadata(&path).ok()?.len() == 0 {
+    if !path.symlink_metadata().ok()?.is_file() || fs::metadata(&path).ok()?.len() == 0 {
         return None;
     }
     let actual = sha256_file_hex(&path).ok()?;
@@ -6267,7 +6460,7 @@ async fn download_managed_tool_once(
     let file_name = format!("{slot}-{short_sha}{}", managed_tool_extension());
     let dir = managed_tools_dir(app)?;
     let final_path = dir.join(&file_name);
-    if final_path.is_file()
+    if final_path.symlink_metadata().is_ok_and(|meta| meta.is_file())
         && fs::metadata(&final_path).map(|meta| meta.len()).unwrap_or_default() == release.size
         && sha256_file_hex(&final_path).ok().is_some_and(|hash| hash == expected_sha)
     {
@@ -6294,7 +6487,7 @@ async fn download_managed_tool_once(
 
     let temp_path = dir.join(format!(".{file_name}.{}.part", Uuid::new_v4()));
     let result = async {
-        let mut file = fs::File::create(&temp_path).map_err(|e| format!("Не удалось сохранить обновление: {e}"))?;
+        let mut file = fs::File::create_new(&temp_path).map_err(|e| format!("Не удалось сохранить обновление: {e}"))?;
         let mut written = 0u64;
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
@@ -6352,7 +6545,9 @@ async fn refresh_managed_tools(app: &AppHandle) -> Result<ToolUpdateReport, Stri
         checked: true,
         updated: Vec::new(),
     };
+    let mut unsigned = false;
     for slot in MANAGED_TOOL_NAMES {
+        if matches!(*slot, "ipatool-v2" | "ipatool-v3") { continue; }
         let Some(release) = manifest.tools.get(*slot) else {
             continue;
         };
@@ -6376,8 +6571,18 @@ async fn refresh_managed_tools(app: &AppHandle) -> Result<ToolUpdateReport, Stri
             continue;
         }
 
+        let relative = validated_tool_download_path(target, slot, &release.path)
+            .ok_or("Сервис вернул недопустимый адрес обновления.")?;
+        let signature = release_trust::sidecar(api_urls(&relative)).await.ok()
+            .filter(|s| release_trust::tool(slot, release.version.trim(), &release.sha256, s));
+        let Some(signature) = signature else {
+            unsigned = true;
+            diag_log::note("integrity", &format!("tool={slot} signature=unverified"));
+            continue;
+        };
         let path = download_managed_tool(app, target, slot, release).await?;
         let state = ManagedToolState {
+            signature,
             version: release.version.trim().to_string(),
             sha256: release.sha256.to_ascii_lowercase(),
             file: path
@@ -6387,12 +6592,15 @@ async fn refresh_managed_tools(app: &AppHandle) -> Result<ToolUpdateReport, Stri
                 .to_string(),
         };
         let raw = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
-        fs::write(
-            managed_tool_state_path(app, slot).ok_or_else(|| "Не удалось сохранить обновление.".to_string())?,
-            raw,
+        settings_transfer::write_atomic(
+            &managed_tool_state_path(app, slot).ok_or_else(|| "Не удалось сохранить обновление.".to_string())?,
+            raw.as_bytes(),
         )
         .map_err(|e| format!("Не удалось сохранить обновление: {e}"))?;
         report.updated.push((*slot).to_string());
+    }
+    if unsigned && report.updated.is_empty() {
+        return Err("Подпись обновления компонентов не подтверждена. Сохранены проверенные версии Signum.".into());
     }
     Ok(report)
 }
@@ -6861,11 +7069,29 @@ fn ipatool_metadata_version(output: &str, fallback: &str) -> String {
     fallback.to_string()
 }
 
+fn invalidate_version_views(state: &AppState, key: &str) {
+    state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(key);
+    state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|page, _| !page.starts_with(&format!("{key}:")));
+    state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}
+
+async fn run_version_list(program: &str, args: &[String], budget: Duration) -> Result<String, String> {
+    let started = Instant::now();
+    let result = run_process_raw_error(program, args, budget, None).await;
+    version_requests::Query::List.record(started, &result);
+    result
+}
+
 async fn load_owned_version_ids(
     app: &AppHandle,
     adam_id: &str,
 ) -> Result<VersionPickerList, String> {
-    if let Some(ids) = app.state::<AppState>().version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(adam_id).cloned() {
+    let state = app.state::<AppState>();
+    let cached = version_list_fresh(app, adam_id, false).then(|| {
+        state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(adam_id).cloned()
+    }).flatten();
+    if let Some(ids) = cached {
         let ids = take_recent_version_ids(ids, None, usize::MAX);
         return Ok(VersionPickerList {
             latest_id: ids.first().cloned(), ids, latest_display: None, region_blocked: false,
@@ -6885,6 +7111,9 @@ async fn load_owned_version_ids(
                         native.latest_id.as_deref(),
                         usize::MAX,
                     );
+                    invalidate_version_views(&state, adam_id);
+                    state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(adam_id.into(), ids.clone());
+                    note_version_list_check(app, adam_id, false);
                     return Ok(VersionPickerList {
                         ids,
                         latest_id: native.latest_id,
@@ -6912,14 +7141,10 @@ async fn load_owned_version_ids(
         adam_id.to_string(),
     ]);
     cleanup_stale_cookie_lock(true);
-    let output = run_process_raw_error(
-        &tools.ipatool,
-        &list_args,
-        Duration::from_secs(ACCOUNT_VERSION_PROBE_TIMEOUT_SECS),
-        None,
-    )
-    .await
-    .unwrap_or_else(|error| error);
+    let output = match run_version_list(&tools.ipatool, &list_args, version_requests::Query::List.budget()).await {
+        Err(error) if is_process_timeout_error(&error) => return Err(error),
+        Ok(text) | Err(text) => text,
+    };
     if is_password_token_expired_error(&output)
         || output.to_ascii_lowercase().contains("not logged in")
     {
@@ -6959,6 +7184,11 @@ async fn load_owned_version_ids(
         return Err(password_token_expired_message());
     }
     let region_blocked = ids.is_empty() && is_region_locked_owned_app_error(&output);
+    invalidate_version_views(&state, adam_id);
+    {
+        let mut probes = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if region_blocked { probes.remove(adam_id); } else { probes.insert(adam_id.into(), ids.clone()); }
+    }
     note_version_list_check(
         app,
         adam_id,
@@ -6975,12 +7205,10 @@ async fn load_owned_version_ids(
 }
 
 fn valid_min_ios(value: &str) -> bool {
-    !value.is_empty()
+    !value.starts_with('0') && (1..=3).contains(&value.split('.').count())
         && value.split('.').all(|part| {
-            !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
-                && part.parse::<u32>().is_ok()
+            (1..=3).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
         })
-        && value.split('.').next().and_then(|part| part.parse::<u32>().ok()).is_some_and(|major| major > 0)
 }
 
 fn require_known_min_ios(value: Option<String>) -> Result<String, String> {
@@ -7028,14 +7256,20 @@ async fn run_ipatool_version_metadata(
     // IPA_Downloader повторяет get-version-metadata один раз, последовательно:
     // одиночный сетевой сбой CDN/Apple не должен оставлять сборку без подписи
     // и минимальной iOS. Таймаут не повторяем — он уже выел бюджет.
+    let started = Instant::now();
     let first = run_process_raw_error(program, &args, timeout, None).await;
+    version_requests::Query::Metadata.record(started, &first);
     match first {
-        Err(error) if version_metadata_retry_worthwhile(&error) => {
+        Err(error) if version_metadata_retry_worthwhile(&error) && started.elapsed() + Duration::from_secs(3) < timeout => {
             ipatool_debug_log(&format!(
                 "get-version-metadata retry {adam_id}:{external_version_id}: {}",
                 technical_excerpt(&error, 200)
             ));
-            run_process_raw_error(program, &args, timeout, None).await
+            let remaining = timeout.saturating_sub(started.elapsed());
+            let retry = Instant::now();
+            let result = run_process_raw_error(program, &args, remaining, None).await;
+            version_requests::Query::Metadata.record(retry, &result);
+            result
         }
         other => other,
     }
@@ -7087,6 +7321,10 @@ const IPATOOL_MIN_IOS_TIMEOUT_SECS: u64 = 180;
 
 /// Caller holds ipatool_lock: all engines share account files and cookies.
 async fn resolve_build_min_ios(app: &AppHandle, adam_id: &str, ext: &str) -> Option<String> {
+    resolve_build_min_ios_with_budget(app, adam_id, ext, Duration::from_secs(IPATOOL_MIN_IOS_TIMEOUT_SECS)).await
+}
+
+async fn resolve_build_min_ios_with_budget(app: &AppHandle, adam_id: &str, ext: &str, budget: Duration) -> Option<String> {
     if let Some(known) = apple_store::cached_version_min_ios(adam_id, &[ext.to_string()])
         .remove(ext).filter(|value| valid_min_ios(value))
     {
@@ -7097,7 +7335,7 @@ async fn resolve_build_min_ios(app: &AppHandle, adam_id: &str, ext: &str) -> Opt
         let keychain = resolve_ipatool_keychain(app).ok()?;
         let output = match run_ipatool_version_metadata(
             &tools.ipatool, &keychain, adam_id, ext,
-            Duration::from_secs(IPATOOL_MIN_IOS_TIMEOUT_SECS),
+            budget,
         ).await {
             Ok(output) => output,
             Err(error) => {
@@ -7113,6 +7351,7 @@ async fn resolve_build_min_ios(app: &AppHandle, adam_id: &str, ext: &str) -> Opt
         ipatool_debug_log(&format!("min-ios source=ipatool {adam_id}:{ext} ios={required}"));
         Some(required)
     }, || async {
+        if version_requests::timed_out() { return None; }
         ipatool_debug_log(&format!("min-ios source=signum-reserve {adam_id}:{ext}"));
         let email = active_account_email(app)?;
         if !apple_store::load_session(&email).is_some_and(|session| session.is_ready()) {
@@ -7188,7 +7427,7 @@ async fn ipatool_version_labels(
             async move {
                 let output = match run_ipatool_version_metadata(
                     &program, &keychain, &adam, &ext,
-                    Duration::from_secs(IPATOOL_LABEL_TIMEOUT_SECS),
+                    version_requests::Query::Metadata.budget().min(Duration::from_secs(IPATOOL_LABEL_TIMEOUT_SECS)),
                 ).await {
                     Ok(output) => output,
                     Err(_) => return,
@@ -7344,13 +7583,33 @@ struct AppStoreVersionsIosInput {
 }
 
 #[tauri::command]
+fn cancel_version_requests(app_id: String) {
+    version_requests::cancel(&app_id);
+}
+
+// Stay out of the mutex FIFO while downloads and explicit picker requests are queued.
+async fn lock_version_background<'a>(lock: &'a Mutex<()>, label: &'static str) -> Result<IpatoolLease<'a>, String> {
+    loop {
+        if login_priority_requested() || pty_login::live_login_session() {
+            return Err(YIELDED_TO_LOGIN.into());
+        }
+        if let Ok(guard) = lock.try_lock() {
+            return Ok(IpatoolLease { _mark: mark_ipatool_holder(label, true), _guard: guard });
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+}
+
+#[tauri::command]
 async fn resolve_app_store_versions_labels(
     app: AppHandle,
     input: AppStoreVersionsIosInput,
     on_update: tauri::ipc::Channel<HashMap<String, String>>,
     requests: State<'_, CatalogRequests>, request_id: String,
 ) -> Result<HashMap<String, String>, String> {
-    requests.run(request_id, resolve_app_store_versions_labels_inner(app, input, on_update)).await
+    requests.run(request_id, version_requests::run(input.adam_id.clone(), version_requests::batch(
+        resolve_app_store_versions_labels_inner(app, input, on_update),
+    ))).await
 }
 
 async fn resolve_app_store_versions_labels_inner(
@@ -7368,7 +7627,7 @@ async fn resolve_app_store_versions_labels_inner(
         .external_version_ids
         .into_iter()
         .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty())
+        .filter(|id| normalized_app_store_id(Some(id)).is_some())
         .take(MIN_IOS_PAGE)
         .collect();
     let usable = |id: &str, label: &str| {
@@ -7403,7 +7662,8 @@ async fn resolve_app_store_versions_labels_inner(
     // cookie-банку, параллельные записи портят сессию.
     for id in ids.into_iter().filter(|id| !labels.contains_key(id)).collect::<Vec<_>>() {
         let state = app.state::<AppState>();
-        let _guard = lock_ipatool_background(&state.ipatool_lock, "подписей версий").await?;
+        if version_requests::timed_out() || version_requests::Query::Metadata.cooling_down() { break; }
+        let _guard = lock_version_background(&state.ipatool_lock, "подписей версий").await?;
         // Параллельный проход минимальной iOS (resolve_build_min_ios) читает
         // тот же get-version-metadata и попутно кладёт подпись в кэш. Пока ждали
         // замок, подпись могла появиться — второй раз движок не спрашиваем.
@@ -7438,7 +7698,9 @@ async fn resolve_app_store_versions_ios(
     on_update: tauri::ipc::Channel<HashMap<String, String>>,
     requests: State<'_, CatalogRequests>, request_id: String,
 ) -> Result<HashMap<String, String>, String> {
-    requests.run(request_id, resolve_app_store_versions_ios_inner(app, input, on_update)).await
+    requests.run(request_id, version_requests::run(input.adam_id.clone(), version_requests::batch(
+        resolve_app_store_versions_ios_inner(app, input, on_update),
+    ))).await
 }
 
 async fn resolve_app_store_versions_ios_inner(
@@ -7470,7 +7732,10 @@ async fn resolve_app_store_versions_ios_inner(
     if !pending.is_empty() {
         {
             let state = app.state::<AppState>();
-            let _guard = lock_ipatool(&state.ipatool_lock, "загрузки сессии Apple ID").await;
+            let _guard = lock_version_background(&state.ipatool_lock, "загрузки сессии Apple ID").await?;
+            if active_account_email(&app).as_deref() != Some(expected.as_str()) {
+                return Err("Apple ID изменился. Откройте приложение заново.".into());
+            }
             if !apple_store::load_session(&expected).is_some_and(|session| session.is_ready()) {
                 if let Ok(IpatoolKeychain::Passphrase(passphrase)) = resolve_ipatool_keychain(&app) {
                     apple_store::load_ipatool_session(&expected, &passphrase);
@@ -7496,14 +7761,18 @@ async fn resolve_app_store_versions_ios_inner(
     for ext in ids {
         if known.contains_key(&ext) { continue; }
         let state = app.state::<AppState>();
-        let _guard = lock_ipatool_background(&state.ipatool_lock, "проверки минимальной iOS").await?;
+        if version_requests::timed_out() || version_requests::Query::Metadata.cooling_down() { break; }
+        let _guard = lock_version_background(&state.ipatool_lock, "проверки минимальной iOS").await?;
         if active_account_email(&app).as_deref() != Some(expected.as_str()) {
             return Err("Apple ID изменился. Откройте приложение заново.".into());
         }
         // The fallback has its own native session; an unavailable CLI session
         // must not prevent Signum from trying that reserve.
-        let _ = ensure_active_ipatool_session(&app).await;
-        if let Some(value) = resolve_build_min_ios(&app, &adam_id, &ext).await {
+        if ensure_active_ipatool_session(&app).await? != expected {
+            return Err("Apple ID изменился. Откройте приложение заново.".into());
+        }
+        let budget = version_requests::Query::Metadata.budget();
+        if let Some(value) = resolve_build_min_ios_with_budget(&app, &adam_id, &ext, budget).await {
             let _ = on_update.send(HashMap::from([(ext.clone(), value.clone())]));
             known.insert(ext, value);
         }
@@ -7528,6 +7797,14 @@ async fn find_app_store_version_for_device(
     state: State<'_, AppState>,
     input: FitVersionInput,
 ) -> Result<Option<AppStoreVersion>, String> {
+    version_requests::run(input.adam_id.clone(), find_version_for_device_inner(app, state, input)).await
+}
+
+async fn find_version_for_device_inner(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: FitVersionInput,
+) -> Result<Option<AppStoreVersion>, String> {
     require_auth(&app)?;
     let adam_id = input.adam_id.trim().to_string();
     let device_ios = input.device_ios.trim().to_string();
@@ -7543,7 +7820,10 @@ async fn find_app_store_version_for_device(
     };
 
     let _guard = lock_ipatool_background(&state.ipatool_lock, "подбора версии под iPhone").await?;
-    let _ = ensure_active_ipatool_session(&app).await;
+    if ensure_active_ipatool_session(&app).await? != email {
+        return Err("Apple ID изменился. Откройте приложение заново.".into());
+    }
+    let scope = version_cache_scope(&app, &email);
 
     let list = {
         let cached = state
@@ -7551,7 +7831,7 @@ async fn find_app_store_version_for_device(
             .lock()
             .unwrap()
             .get(&adam_id)
-            .cloned();
+            .cloned().filter(|_| version_list_fresh(&app, &adam_id, false));
         match cached {
             Some(list) => list,
             None => {
@@ -7566,6 +7846,7 @@ async fn find_app_store_version_for_device(
         }
     };
     persist_account_catalog_cache(&app);
+    drop(_guard);
     if list.ids.is_empty() {
         return Ok(None);
     }
@@ -7576,7 +7857,12 @@ async fn find_app_store_version_for_device(
     while low < high {
         let mid = (low + high) / 2;
         let ext = list.ids[mid].clone();
-        let min_ios = require_known_min_ios(resolve_build_min_ios(&app, &adam_id, &ext).await)?;
+        let _guard = lock_ipatool_background(&state.ipatool_lock, "подбора версии под iPhone").await?;
+        if ensure_active_ipatool_session(&app).await? != email || version_cache_scope(&app, &email) != scope {
+            return Err("Apple ID или регион изменился. Откройте приложение заново.".into());
+        }
+        let budget = version_requests::Query::Metadata.budget();
+        let min_ios = require_known_min_ios(resolve_build_min_ios_with_budget(&app, &adam_id, &ext, budget).await)?;
         if device_supports_min_ios(Some(&device_ios), Some(&min_ios)) == Some(true) {
             found = Some((ext, min_ios));
             high = mid;
@@ -7613,7 +7899,7 @@ async fn fetch_app_store_versions(
     input: FetchAppStoreVersionsInput,
     requests: State<'_, CatalogRequests>, request_id: String,
 ) -> Result<AppStoreVersionsPage, String> {
-    requests.run(request_id, fetch_app_store_versions_inner(app, state, input)).await
+    requests.run(request_id, version_requests::run(input.adam_id.clone(), fetch_app_store_versions_inner(app, state, input))).await
 }
 
 async fn fetch_app_store_versions_inner(
@@ -7634,20 +7920,18 @@ async fn fetch_app_store_versions_inner(
     };
     let page_key = format!("{adam_id}:{offset}:{limit}");
     // Готовая страница из кэша активного Apple ID отдаётся без ipatool_lock:
-    // иначе список версий стоял бы в очереди за фоновой покупкой лицензии
-    // (prefetch_app_license) или чужой загрузкой, хотя ipatool ему не нужен.
-    if !input.refresh && !DEMO_MODE {
-        let owner_matches = stored_auth_email(&app)
-            .map(|email| normalize_account_email(&email))
-            .is_some_and(|email| state.account_cache_owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() == Some(email.as_str()));
-        if owner_matches {
-            if let Some(page) = state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&page_key).cloned() {
-                return Ok(page);
-            }
+    // иначе готовый список версий стоял бы в очереди за чужой загрузкой.
+    let expected = active_version_scope(&app);
+    if !DEMO_MODE && version_cache_bound(&app) && version_list_fresh(&app, adam_id, input.refresh) {
+        if let Some(page) = state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&page_key).cloned() {
+            return Ok(page);
         }
     }
     let _guard = lock_ipatool_background(&state.ipatool_lock, "загрузки списка версий").await?;
     ensure_active_ipatool_session(&app).await?;
+    if !DEMO_MODE && expected != active_version_scope(&app) {
+        return Err("Apple ID или регион изменился. Откройте приложение заново.".into());
+    }
     if DEMO_MODE {
         if adam_id == HAPP_APP_STORE_ID {
             return Ok(AppStoreVersionsPage {
@@ -7671,7 +7955,7 @@ async fn fetch_app_store_versions_inner(
 
     // «Обновить» right after an answer (or a second request queued behind the
     // first on ipatool_lock) re-uses it instead of another 5–15 s spawn.
-    let refresh = input.refresh && recent_version_list_check(&app, adam_id).is_none();
+    let refresh = !version_list_fresh(&app, adam_id, input.refresh);
     if refresh {
         state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !key.starts_with(&format!("{adam_id}:")));
     } else if let Some(page) = state.version_page_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&page_key).cloned() {
@@ -7699,10 +7983,9 @@ async fn fetch_app_store_versions_inner(
             .insert(adam_id.to_string(), loaded.clone());
         loaded
     };
-    persist_account_catalog_cache(&app);
-
     let total = list.ids.len();
     if total == 0 {
+        persist_account_catalog_cache(&app);
         return Ok(AppStoreVersionsPage {
             versions: Vec::new(),
             has_more: false,
@@ -7906,7 +8189,7 @@ async fn probe_version_on_account_for_catalog_version(
     let cache_key = version_probe_cache_key(bundle_id, app_store_id);
 
     // Reuse list-versions external IDs; re-evaluate per catalog row (external_version_id).
-    {
+    if version_cache_bound(app) && version_list_fresh(app, &cache_key, false) {
         let state = app.state::<AppState>();
         let cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(ids) = cache.get(&cache_key) {
@@ -7919,6 +8202,7 @@ async fn probe_version_on_account_for_catalog_version(
     if recent_version_list_check(app, &cache_key) == Some(true) {
         return Some(version_available_on_account(version, &[]));
     }
+    if version_requests::timed_out() { return None; }
 
     let tools = match resolve_tool_paths(app) {
         Ok(value) => value,
@@ -7943,6 +8227,8 @@ async fn probe_version_on_account_for_catalog_version(
                     Ok(native) if !native.external_ids.is_empty() => {
                         let ids = native.external_ids;
                         let result = version_available_on_account(version, &ids);
+                        invalidate_version_views(&app.state::<AppState>(), &cache_key);
+                        note_version_list_check(app, &cache_key, false);
                         {
                             let state = app.state::<AppState>();
                             let mut cache = state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -7968,14 +8254,15 @@ async fn probe_version_on_account_for_catalog_version(
         return None;
     }
     let ipatool = tools.ipatool.clone();
-    let timeout = Duration::from_secs(ACCOUNT_VERSION_PROBE_TIMEOUT_SECS);
-    let output = match run_process_raw_error(&ipatool, &args, timeout, None).await {
+    let timeout = version_requests::Query::List.budget();
+    let started = Instant::now();
+    let output = match run_version_list(&ipatool, &args, timeout).await {
         Ok(output) => output,
-        Err(error) if is_cookie_lock_error(&error) => {
+        Err(error) if is_cookie_lock_error(&error) && started.elapsed() + Duration::from_secs(3) < timeout => {
             cleanup_stale_cookie_lock(true);
             // Brief backoff so parallel workers do not all re-hit the lock together.
             tokio::time::sleep(Duration::from_millis(40 + (fastrand_u64() % 120))).await;
-            match run_process_raw_error(&ipatool, &args, timeout, None).await {
+            match run_version_list(&ipatool, &args, timeout.saturating_sub(started.elapsed())).await {
                 Ok(output) => output,
                 Err(error) => error, // raw message still parseable (empty songList, etc.)
             }
@@ -7986,6 +8273,7 @@ async fn probe_version_on_account_for_catalog_version(
     // None = ipatool could not answer (broken session, 2FA, keychain). That is
     // NOT proof the Apple ID lacks the app, so it must not be cached as a
     // negative — otherwise one hiccup hides an owned app until restart.
+    if is_process_timeout_error(&output) { return None; }
     let Some(ids) = parse_ipatool_list_versions(&output) else {
         // Отдельная ветка: «срок входа истёк» — не загадка, а названная Apple
         // причина. Молча вернуть «не выяснили» значит оставить человека с
@@ -8023,6 +8311,7 @@ async fn probe_version_on_account_for_catalog_version(
         };
     }
     let result = version_available_on_account(version, &ids);
+    invalidate_version_views(&app.state::<AppState>(), &cache_key);
     note_version_list_check(
         app,
         &cache_key,
@@ -8053,6 +8342,15 @@ fn fastrand_u64() -> u64 {
 /// entry can carry seventy covers. Probing all of them cost a spawn each and is
 /// what made the offer sheet sit there thinking.
 async fn available_catalog_versions_on_account(
+    app: &AppHandle,
+    versions: &[JsonValue],
+    exclude_primary: bool,
+    stop_after: Option<usize>,
+) -> (Vec<JsonValue>, usize) {
+    version_requests::batch(collect_catalog_versions(app, versions, exclude_primary, stop_after)).await
+}
+
+async fn collect_catalog_versions(
     app: &AppHandle,
     versions: &[JsonValue],
     exclude_primary: bool,
@@ -8180,14 +8478,19 @@ async fn probe_owned_catalog_versions_cached(
     force: bool,
     full: bool,
 ) -> (Vec<JsonValue>, usize) {
+    let scope = active_version_scope(app).filter(|_| version_cache_bound(app));
     if force {
-        // Clearing account_version_cache alone is not enough: the probe below
         state.account_version_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(app_id);
-        // answers from version_probe_cache first, so «Обновить список» would
-        // replay the old verdict and an app bought after the first probe would
-        // stay invisible until the whole catalog is reloaded.
-        forget_version_probe_cache(state, versions);
-    } else if let Some(cached) = get_cached_account_versions(state, app_id) {
+        // Do not discard a just-completed probe when duplicate refreshes queue together.
+        let stale: Vec<_> = versions.iter().filter(|row| {
+            !scope.as_ref().is_some_and(|scope| scoped_version_fresh(scope, &catalog_version_probe_cache_key(row), true))
+        }).cloned().collect();
+        forget_version_probe_cache(state, &stale);
+    } else if let Some(cached) = get_cached_account_versions(state, app_id).filter(|_| {
+        scope.as_ref().is_some_and(|scope| versions.iter().all(|row| {
+            scoped_version_fresh(scope, &catalog_version_probe_cache_key(row), false)
+        }))
+    }) {
         // Keep ownership result, but always merge latest icons/titles from API.
         return (refresh_owned_catalog_metadata(&cached, versions), 0);
     }
@@ -8523,11 +8826,38 @@ async fn fetch_catalog_versions_batch(
     Ok(out)
 }
 
+// Reuse only fresh, public info.php data. Ownership, device and storefront
+// checks still run when the user actually opens the card.
+fn recent_detail(app: &AppHandle, id: &str) -> Option<JsonValue> {
+    let path = catalog_response_path(app, "info.php", &[("id", id)]).ok()?;
+    if path.metadata().ok()?.len() > 2 * 1024 * 1024 { return None; }
+    let value = read_catalog_response(&path, "info.php")?;
+    let age = now().checked_sub(value.get("_signum_cached_at")?.as_u64()?)?;
+    (age < 45 && value.get("data").unwrap_or(&value).get("versions")?.as_array()?.len() > 0).then_some(value)
+}
+
+#[tauri::command]
+async fn prefetch_catalog_detail(
+    app: AppHandle, app_id: String, request_id: String, requests: State<'_, CatalogRequests>,
+) -> Result<(), String> {
+    requests.run(request_id, async {
+        let id = app_id.trim();
+        if id.is_empty() || id.len() > 255 || DEMO_MODE || recent_detail(&app, id).is_some() { return Ok(()); }
+        require_auth(&app)?;
+        // A hover never starts an Apple process or triggers a store action.
+        let _ = tokio::time::timeout(Duration::from_secs(5), api_get(&app, "info.php", &[("id", id)])).await;
+        Ok(())
+    }).await
+}
+
 async fn fetch_catalog_versions(
     app: &AppHandle,
     app_id: &str,
 ) -> Result<(JsonValue, Vec<JsonValue>), String> {
-    let value = api_get(app, "info.php", &[("id", app_id)]).await?;
+    let value = match recent_detail(app, app_id) {
+        Some(value) => value,
+        None => api_get(app, "info.php", &[("id", app_id)]).await?,
+    };
     let mut info = value.get("data").cloned().unwrap_or(value);
     let bust = icon_cache_bust();
     // Bust CDN/WebView image cache for app + every version icon.
@@ -8547,9 +8877,9 @@ async fn fetch_catalog_versions(
 fn device_supports_min_ios(device_ios: Option<&str>, min_ios: Option<&str>) -> Option<bool> {
     match (device_ios, min_ios) {
         (Some(device), Some(required))
-            if !device.trim().is_empty() && !required.trim().is_empty() =>
+            if valid_min_ios(device.trim()) && valid_min_ios(required.trim()) =>
         {
-            Some(compare_versions(device, required) >= 0)
+            Some(compare_versions(device.trim(), required.trim()) >= 0)
         }
         _ => None,
     }
@@ -8690,6 +9020,8 @@ struct AppCache {
     #[serde(default)]
     pending_jobs: Vec<PendingJobRecord>,
     #[serde(default)]
+    queue_paused: bool,
+    #[serde(default)]
     action_history: Vec<ActionHistoryEntry>,
     /// Engine ("v2"/"v3") that actually wrote the session on this PC.
     /// Runtime fact, NOT a user choice: settings.ipatool_engine stays whatever
@@ -8801,34 +9133,32 @@ async fn probe_account_restore_versions(
     versions: &[JsonValue],
     app_title: &str,
     device_ios: Option<&str>,
-    exclude_primary: bool,
-    include_store: bool,
-) -> Vec<AccountRestoreVersion> {
+    scope: &str,
+) -> Result<Vec<AccountRestoreVersion>, String> {
     let mut items = Vec::new();
-    // Ownership via list-versions -i (same as IPA_Downloader version picker source).
-    let (mut available, _unchecked) =
-        available_catalog_versions_on_account(app, versions, exclude_primary, None).await;
-    if include_store {
-        for version in sorted_catalog_versions(versions) {
-            if !version_is_store_offer(version) {
-                continue;
-            }
-            if exclude_primary && version_is_primary_catalog_offer(version, versions) {
-                continue;
-            }
-            let bundle_id = version
-                .get("bundle_id")
-                .and_then(|value| value.as_str())
-                .unwrap_or("")
-                .trim();
-            let app_store_id = version.get("app_store_id").and_then(|value| value.as_str());
-            if probe_version_on_account_for_catalog_version(app, bundle_id, app_store_id, version)
-                .await
-                .unwrap_or(false)
-            {
-                available.push(version.clone());
+    let state = app.state::<AppState>();
+    let mut available = Vec::new();
+    for version in sorted_catalog_versions(versions) {
+        let _guard = lock_version_background(&state.ipatool_lock, "проверки восстановления").await?;
+        if !DEMO_MODE {
+            let changed = "Apple ID или регион изменился. Повторите проверку.";
+            if active_version_scope(app).as_deref() != Some(scope) { return Err(changed.into()); }
+            // A foreground download can invalidate the in-memory cache between
+            // two probes without changing the user or storefront.
+            if !version_cache_bound(app) {
+                let email = ensure_active_ipatool_session(app).await?;
+                if version_cache_scope(app, &email) != scope || !version_cache_bound(app) {
+                    return Err(changed.into());
+                }
             }
         }
+        let bundle = version.get("bundle_id").and_then(JsonValue::as_str).unwrap_or("").trim();
+        let adam = version.get("app_store_id").and_then(JsonValue::as_str);
+        if bundle.is_empty() && adam.is_none() { continue; }
+        if probe_version_on_account_for_catalog_version(app, bundle, adam, version).await == Some(true) {
+            available.push(version.clone());
+        }
+        if version_requests::timed_out() { return Err(format!("{PROCESS_TIMEOUT_PREFIX}. Повторите проверку позже.")); }
     }
 
     let installed = if available.is_empty() {
@@ -8855,7 +9185,7 @@ async fn probe_account_restore_versions(
             .cmp(&0)
             .then(left.title.cmp(&right.title))
     });
-    items
+    Ok(items)
 }
 
 fn ipatool_session_store_ready() -> bool {
@@ -8864,9 +9194,15 @@ fn ipatool_session_store_ready() -> bool {
 
 async fn probe_account_restore_catalog_inner(
     app: &AppHandle,
+    state: &AppState,
 ) -> Result<AccountRestoreScan, String> {
     require_auth(app)?;
-    ensure_active_ipatool_session(app).await?;
+    let scope = {
+        let _guard = lock_version_background(&state.ipatool_lock, "проверки восстановления").await?;
+        let email = ensure_active_ipatool_session(app).await?;
+        cleanup_stale_cookie_lock(true);
+        version_cache_scope(app, &email)
+    };
     let device_ios = get_device_info_inner(app)
         .await
         .ok()
@@ -8907,10 +9243,9 @@ async fn probe_account_restore_catalog_inner(
                 &versions,
                 &app_title,
                 device_ios.as_deref(),
-                false,
-                false,
+                &scope,
             )
-            .await,
+            .await?,
         );
     }
 
@@ -8935,8 +9270,7 @@ async fn probe_account_restore_catalog(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AccountRestoreScan, String> {
-    let _guard = lock_ipatool_background(&state.ipatool_lock, "проверки восстановления").await?;
-    probe_account_restore_catalog_inner(&app).await
+    version_requests::batch(probe_account_restore_catalog_inner(&app, &state)).await
 }
 
 /// One app from full Apple ID purchase history (reportaproblem / bot `/history`).
@@ -15956,7 +16290,7 @@ async fn push_sign_job(
             created_at: job.created_at,
             resume_attempts: 0,
         },
-    );
+    ).await?;
     state
         .queue
         .send(QueuedInstall::SignAndInstall {
@@ -16533,7 +16867,9 @@ async fn update_job(
     let error_hint = error.as_deref().and_then(apple_errors::action_hint);
     let mut jobs = state.jobs.lock().await;
     let mut changed = false;
+    let mut version_unconfirmed = false;
     if let Some(job) = jobs.get_mut(id) {
+        version_unconfirmed = job.target.version_unconfirmed;
         if matches!(job.status, JobStatus::Cancelled) && !matches!(status, JobStatus::Cancelled) {
             return;
         }
@@ -16556,6 +16892,7 @@ async fn update_job(
         "install-progress",
         ProgressEvent {
             job_id: id.into(),
+            version_unconfirmed,
             download: (phase == "download").then(|| download_flow::stats(id)).flatten(),
             phase: phase.into(),
             percent: percent.clamp(0.0, 100.0),
@@ -17968,7 +18305,7 @@ async fn install_verified_on_device(
                     }
                     target.manual_retry = false;
                     target.redirected = true;
-                    install_ready::persist_handoff(app, job_id, &target)?;
+                    if job.retry_payload.is_some() { install_ready::persist_handoff(app, job_id, &target)?; }
                     job.target = target;
                     if let Some(RetryPayload::Local(_, delivery)) = &mut job.retry_payload {
                         *delivery = Some(IpaDelivery::Usb);
@@ -18016,7 +18353,20 @@ async fn install_verified_on_device(
         update_job(app, job_id, "install", progress_from, &InstallerProgress::new(network).message(), JobStatus::Running, None).await;
         install_diag::mark(job_id, if network { "send_wifi" } else { "send_usb" });
         let result = install_attempt(app, job_id, path, progress_from, progress_to, &tools, udid, network, before.as_ref(), &verified).await;
-        let Err(error) = install_diag::observe(job_id, "installer", result) else { return Ok(()); };
+        let Err(error) = install_diag::observe(job_id, "installer", result) else {
+            if route.preserve_data {
+                let state = app.state::<AppState>();
+                let mut jobs = state.jobs.lock().await;
+                let job = jobs.get_mut(job_id).ok_or("Установка отменена")?;
+                job.target.restore_only = Some((verified.ipa.bundle.clone(), verified.ipa.version.clone()));
+                install_ready::persist(app, job_id, &job.target)?;
+                install_diag::mark(job_id, "restore_checkpoint");
+                if job.target.version_unconfirmed {
+                    return Err("Версия на iPhone не подтверждена. Возврат данных остановлен. Подключите iPhone и нажмите «Повторить» для проверки без переустановки.".into());
+                }
+            }
+            return Ok(());
+        };
         ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
         if !install_ready::reconnect(&error, retried) {
             return Err(device_install_advice(error, verified.ipa.is_store_ipa()));
@@ -18031,7 +18381,7 @@ async fn install_attempt(
     tools: &ToolPaths, udid: &str, network: bool, installed_before: Option<&HashMap<String, InstalledApp>>,
     verified: &install_ready::Verified,
 ) -> Result<(), String> {
-    let progress = ProcessProgress::installer(app, job_id, progress_from, progress_to, network);
+    let progress = ProcessProgress::installer(app, job_id, progress_from, progress_to, network).with_ipa_path(path);
     let base = vec!["install".into(), path.to_string_lossy().into_owned()];
     let device_args = |base: Vec<String>| installer_args(udid, network, base);
     let args = device_args(base);
@@ -18043,7 +18393,7 @@ async fn install_attempt(
     )
     .await
     {
-        Ok(_) => return Ok(()),
+        Ok(_) => return install_ready::confirm_version(app, job_id, &verified.ipa, progress_to, udid, network).await,
         Err(error) => error,
     };
     let cancelled = is_job_cancelled(&app.state::<AppState>(), job_id);
@@ -18071,7 +18421,7 @@ async fn install_attempt(
         return Err(install_error);
     }
     if !install_failure_allows_upgrade_retry(&install_error, cancelled)
-        || !installed_before.is_some_and(|apps| apps.contains_key(&verified.ipa.bundle))
+        || !installed_before.and_then(|apps| apps.get(&verified.ipa.bundle)).is_some_and(|app| !app.is_placeholder)
     {
         return Err(install_error);
     }
@@ -18088,11 +18438,11 @@ async fn install_attempt(
         &tools.ideviceinstaller,
         &upgrade,
         Duration::from_secs(360),
-        Some(ProcessProgress::installer(app, job_id, progress_from, progress_to, network)),
+        Some(ProcessProgress::installer(app, job_id, progress_from, progress_to, network).with_ipa_path(path)),
     )
     .await
     {
-        Ok(_) => Ok(()),
+        Ok(_) => install_ready::confirm_version(app, job_id, &verified.ipa, progress_to, udid, network).await,
         Err(upgrade_error) => {
             if is_job_cancelled(&app.state::<AppState>(), job_id) {
                 return Err(upgrade_error);
@@ -18129,12 +18479,7 @@ async fn installed_snapshot_before_install(
     network: bool,
 ) -> Option<HashMap<String, InstalledApp>> {
     match tokio::time::timeout(Duration::from_secs(8), list_apps_on_link(app, Some(udid), network)).await {
-        Ok(Ok(apps)) => Some(
-            apps.into_iter()
-                .filter(|item| !item.is_placeholder)
-                .map(|item| (item.bundle_id.clone(), item))
-                .collect(),
-        ),
+        Ok(Ok(apps)) => install_ready::snapshot(apps),
         _ => None,
     }
 }
@@ -18155,7 +18500,9 @@ async fn ipa_landed_on_device_after_timeout(
     network: bool,
 ) -> bool {
     // Без снимка «до» ответ телефона ничего не доказывает — не тратим время.
-    if installed_before.is_none_or(|apps| apps.is_empty()) || ipa.version.is_none() {
+    if installed_before.is_none_or(|apps| apps.is_empty()
+        || (apps.contains_key(&ipa.bundle) && ipa.installed_version(apps).is_none())) || ipa.version.is_none() {
+        install_diag::mark(job_id, "timeout_no_baseline");
         return false;
     }
     update_job(
@@ -18181,16 +18528,19 @@ async fn ipa_landed_on_device_after_timeout(
         else {
             continue;
         };
-        if timed_out_install_landed(installed_before, &installed, &ipa.bundle, ipa.version.as_deref()) {
+        if ipa.installed_version(&installed).is_some_and(|v| Some(v) == ipa.version.as_deref().map(str::trim))
+            && timed_out_install_landed(installed_before, &installed, &ipa.bundle, ipa.version.as_deref()) {
+            install_diag::mark(job_id, "timeout_version_confirmed");
             diag_log::note("install", "timeout: target version appeared on the same device");
             return true;
         }
     }
+    install_diag::mark(job_id, "timeout_unconfirmed");
     diag_log::note("install", "timeout: installation unconfirmed, no automatic retry");
     false
 }
 
-/// Лицензии, уже полученные заранее (при открытии окна приложения), по паре
+/// Лицензии, полученные по явному подтверждению покупки, по паре
 /// «Apple ID + adamId». Задача установки/скачивания смотрит сюда и не делает
 /// второй `purchase`, а значит не ждёт лишние 5–20 с.
 fn prefetched_licenses() -> &'static StdMutex<HashSet<String>> {
@@ -18215,9 +18565,9 @@ fn remember_prefetched_license(email: &str, adam_id: &str) {
     }
 }
 
-/// Цена и bundle id приложения в витрине страны Apple ID (публичный lookup).
+/// Цена приложения в витрине страны Apple ID (публичный lookup).
 /// `None` — приложение в этой стране не продаётся или ответ не прочитан.
-async fn storefront_price_and_bundle(adam_id: &str, iso2: &str) -> Option<(f64, String)> {
+async fn storefront_price(adam_id: &str, iso2: &str) -> Option<f64> {
     let client = itunes_lookup_client().ok()?;
     let body = client
         .get("https://itunes.apple.com/lookup")
@@ -18229,36 +18579,27 @@ async fn storefront_price_and_bundle(adam_id: &str, iso2: &str) -> Option<(f64, 
         .await
         .ok()?;
     let item = body.get("results")?.as_array()?.first()?;
-    let price = item.get("price")?.as_f64()?;
-    let bundle = item
-        .get("bundleId")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    Some((price, bundle))
+    item.get("price")?.as_f64()
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LicensePrefetchResult {
-    /// acquired | cached | paid | region | unknown | soft
+    /// cached | paid | free | unknown
     status: String,
 }
 
-/// Получить лицензию бесплатного приложения сразу при открытии его окна —
-/// фоном, пока грузится список версий. Тогда установка/скачивание не ждут шаг
-/// «Привязка к Apple ID», а история версий становится доступна сразу.
-///
-/// Деньги не списываются никогда: покупаем только то, что в витрине страны
-/// Apple ID стоит ровно 0. Если там приложения нет (нужна смена страны) или
-/// цену прочитать не вышло — ничего не делаем, решение остаётся за задачей
-/// установки и подтверждением человека.
+/// Просмотр карточки не меняет покупки, регион и активный Apple ID.
 #[tauri::command]
 async fn prefetch_app_license(
     app: AppHandle,
-    state: State<'_, AppState>,
+    requests: State<'_, CatalogRequests>, request_id: String,
     app_store_id: String,
 ) -> Result<LicensePrefetchResult, String> {
+    requests.run(request_id, inspect_store_license(&app, &app_store_id)).await
+}
+
+async fn inspect_store_license(app: &AppHandle, app_store_id: &str) -> Result<LicensePrefetchResult, String> {
     require_auth(&app)?;
     let adam_id = app_store_id.trim().to_string();
     let done = |status: &str| -> Result<LicensePrefetchResult, String> {
@@ -18271,59 +18612,15 @@ async fn prefetch_app_license(
     if license_prefetched(&email, &adam_id) {
         return done("cached");
     }
-    let Some(iso2) = account_storefront(&app, &email)
-        .await
-        .and_then(|region| storefront_iso2(&region).map(str::to_string))
+    let Some(iso2) = cached_store_region_for_email(app, &email)
+        .and_then(|region| storefront_iso2(&region.country_code))
     else {
         return done("unknown");
     };
-    let Some((price, bundle)) = storefront_price_and_bundle(&adam_id, &iso2).await else {
-        // Не продаётся в стране аккаунта: нужна смена страны, а её без
-        // согласия человека не делаем.
-        return done("region");
-    };
-    if price != 0.0 {
-        return done("paid");
-    }
-    let input = CatalogInstallInput {
-        export_account: None,
-        direct_identifier: false,
-        title: String::new(),
-        bundle_id: bundle,
-        app_store_id: Some(adam_id.clone()),
-        in_store: true,
-        min_ios: None,
-        version: None,
-        external_version_id: None,
-        already_owned: false,
-        temporary_us_region: false,
-        temporary_region: None,
-    };
-    let _guard = lock_ipatool_background(&state.ipatool_lock, "получения лицензии").await?;
-    if active_account_email(&app).as_deref() != Some(email.as_str()) {
-        return Err("Apple ID изменился. Откройте приложение заново.".into());
-    }
-    if license_prefetched(&email, &adam_id) {
-        return done("cached");
-    }
-    let tools = resolve_tool_paths(&app)?;
-    let keychain = resolve_ipatool_keychain(&app)?;
-    diag_log::note("store", &format!("лицензия заранее: {adam_id}"));
-    match purchase_store_app(&app, &tools, &keychain, &input).await? {
-        None => {
-            remember_prefetched_license(&email, &adam_id);
-            forget_version_list_checks(Some(&adam_id));
-            state.version_probe_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&adam_id);
-            state.version_picker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&adam_id);
-            state
-                .version_page_cache
-                .lock()
-                .unwrap()
-                .retain(|key, _| !key.starts_with(&format!("{adam_id}:")));
-            persist_account_catalog_cache(&app);
-            done("acquired")
-        }
-        Some(_) => done("soft"),
+    match storefront_price(&adam_id, iso2).await {
+        Some(0.0) => done("free"),
+        Some(price) if price > 0.0 => done("paid"),
+        _ => done("unknown"),
     }
 }
 
@@ -18866,8 +19163,7 @@ fn remove_file_retrying(path: &Path) {
     }
 }
 
-/// Сколько хранить недокачанный IPA упавшей или отменённой задачи, которую
-/// ещё можно повторить.
+/// Минимальный возраст невозобновляемых рабочих файлов без задачи.
 const STALE_DOWNLOAD_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Как задача из списка использует свою папку загрузки.
@@ -18875,7 +19171,7 @@ const STALE_DOWNLOAD_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 enum DownloadDirUse {
     /// В очереди или идёт — папку не трогаем.
     Active,
-    /// Упала или отменена, но «Повторить» докачает — храним до срока.
+    /// Упала или отменена, но «Повторить» докачает — не трогаем.
     Retryable,
 }
 
@@ -18887,24 +19183,7 @@ fn download_dir_job_id(name: &str) -> Option<&str> {
     (id.len() == 36 && Uuid::parse_str(id).is_ok()).then_some(id)
 }
 
-/// Время последней записи в папку загрузки (сама папка и файлы в ней).
-fn download_dir_last_write(dir: &Path) -> Option<SystemTime> {
-    let mut newest = fs::symlink_metadata(dir).and_then(|meta| meta.modified()).ok();
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if let Ok(time) = entry.metadata().and_then(|meta| meta.modified()) {
-                newest = Some(newest.map_or(time, |current| current.max(time)));
-            }
-        }
-    }
-    newest
-}
-
-/// Убрать папки загрузки `signum-<задача>` в `roots`, которые больше не нужны:
-/// задачи нет в списке (удалена, завершена, Signum перезапускали) — сразу;
-/// задачу можно повторить — когда папка не менялась дольше `max_age`.
-/// Только каталоги с нашим именем прямо внутри `roots`; ссылки не трогаются.
-/// Возвращает число удалённых папок.
+/// Удаляем только устаревшие рабочие файлы движка, без рекурсивного обхода.
 fn sweep_stale_download_dirs(
     roots: &[PathBuf],
     jobs: &HashMap<String, DownloadDirUse>,
@@ -18912,33 +19191,23 @@ fn sweep_stale_download_dirs(
     now: SystemTime,
 ) -> usize {
     let mut removed = 0;
+    let mut stats = download_cleanup::CleanupStats::default();
     for root in roots {
+        if !download_cleanup::plain_directory(root) { continue; }
         let Ok(entries) = fs::read_dir(root) else { continue; };
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(job_id) = name.to_str().and_then(download_dir_job_id) else { continue; };
-            let path = entry.path();
-            // symlink_metadata: ссылка с нашим именем — не наша папка.
-            let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
-            if meta.file_type().is_symlink() || !meta.is_dir() {
+            if jobs.contains_key(&job_id.to_ascii_lowercase()) || jobs.contains_key(job_id)
+                || resumable_download_jobs().lock().map_or(true, |ids| ids.contains(job_id)) {
                 continue;
             }
-            let keep = match jobs.get(job_id) {
-                Some(DownloadDirUse::Active) => true,
-                Some(DownloadDirUse::Retryable) => download_dir_last_write(&path)
-                    .and_then(|time| now.duration_since(time).ok())
-                    .is_none_or(|age| age < max_age),
-                None => false,
-            };
-            if keep {
-                continue;
-            }
-            remove_path_no_follow(&path);
-            if !path.exists() {
+            if download_cleanup::clean(&entry.path(), max_age, now, &mut stats) {
                 removed += 1;
             }
         }
     }
+    download_cleanup::publish(stats);
     removed
 }
 
@@ -18981,8 +19250,13 @@ async fn stale_download_dirs_janitor(app: AppHandle) {
             }
         }
         let roots = catalog_download_roots();
+        let updates = app.path().app_cache_dir().ok().map(|dir| dir.join("updates"));
         let removed = tokio::task::spawn_blocking(move || {
-            sweep_stale_download_dirs(&roots, &jobs, STALE_DOWNLOAD_MAX_AGE, SystemTime::now())
+            let now = SystemTime::now();
+            if let Some(dir) = updates {
+                download_cleanup::clean_updates(&dir, STALE_DOWNLOAD_MAX_AGE, now);
+            }
+            sweep_stale_download_dirs(&roots, &jobs, STALE_DOWNLOAD_MAX_AGE, now)
         })
         .await
         .unwrap_or(0);
@@ -19853,7 +20127,10 @@ async fn begin_temporary_region(
         original: None,
         operation_input: input.clone(),
     };
-    if input.direct_identifier { return Ok(guard); }
+    // History and explicitly selected owned builds must never trigger a
+    // storefront change or turn into an acquisition when an Apple probe fails.
+    if input.direct_identifier || (input.already_owned && !input.in_store
+        && input.temporary_region.is_none() && !input.temporary_us_region) { return Ok(guard); }
     let requested: Option<String> = input
         .temporary_region
         .as_deref()
@@ -19993,6 +20270,9 @@ async fn process_catalog(
     ensure_not_cancelled(&state, job_id)?;
     let target = install_ready::target(app, job_id).await?;
     let rollback = app_data_backup::rollback_plan(app, job_id);
+    if target.restore_only.is_some() && (!target.preserve_data || rollback.as_ref().and_then(|plan| plan.backup_id.as_ref()).is_none()) {
+        return Err(app_data_backup::plan::backup_failed_message("Не найдена исходная копия данных для восстановления."));
+    }
     if target.preserve_data && rollback.is_none() {
         return Err(app_data_backup::plan::backup_failed_message("Не удалось прочитать параметры отката."));
     }
@@ -20019,6 +20299,12 @@ async fn process_catalog(
                 if !manifest.source_udid.as_deref().is_some_and(|source| source.eq_ignore_ascii_case(&udid)) {
                     return Err(app_data_backup::plan::backup_failed_message("Копия создана для другого iPhone."));
                 }
+            }
+            if target.restore_only.is_some() {
+                install_diag::mark(job_id, "resume_restore_only");
+                restore_rollback_data(app, job_id, &udid, dev.connection == "wifi", &input.bundle_id).await?;
+                if let Some(path) = &target.download { cleanup_catalog_download(job_id, path); }
+                return Ok(());
             }
             update_job(app, job_id, "backup_data", 1.0, "Сохраняем данные приложения", JobStatus::Running, None)
                 .await;
@@ -20051,7 +20337,9 @@ async fn process_catalog(
         (85.0, 85.0, 96.0)
     };
     let download_from = if rollback_udid.is_some() { 31.0 } else { 3.0 };
-    let ipa = match target.download.filter(|path| path.is_file()) {
+    let cached = target.download.filter(|path| path.is_file());
+    let revalidate = cached.is_some() && target.verified_digest.is_some();
+    let ipa = match cached {
         Some(path) => {
             install_diag::mark(job_id, "reuse_ipa");
             path
@@ -20059,8 +20347,8 @@ async fn process_catalog(
         None => prepare_catalog_file(app, job_id, input, download_from, download_to).await?,
     };
     // Only the queue's own Store download may be normalized. Never rewrite a user-selected file.
-    if ipa.parent() == Some(catalog_download_temp_dir(job_id)?.as_path())
-        || catalog_download_fallback_dir(job_id).is_some_and(|dir| ipa.parent() == Some(dir.as_path()))
+    if !revalidate && (ipa.parent() == Some(catalog_download_temp_dir(job_id)?.as_path())
+        || catalog_download_fallback_dir(job_id).is_some_and(|dir| ipa.parent() == Some(dir.as_path())))
     {
         let staged = ipa.clone();
         let cancel = job_cancel_flag(&state, job_id);
@@ -20078,8 +20366,9 @@ async fn process_catalog(
             None => e,
         })?;
     if let Some(udid) = rollback_udid {
-        install_ready::device(app, job_id, 87.0, target.method == "wifi").await?;
-        restore_rollback_data(app, job_id, &udid).await?;
+        let dev = install_ready::device(app, job_id, 87.0, target.method == "wifi").await?;
+        if !dev.udid.eq_ignore_ascii_case(&udid) { return Err("Подключите исходный iPhone. Данные не изменены.".into()); }
+        restore_rollback_data(app, job_id, &udid, dev.connection == "wifi", &input.bundle_id).await?;
     }
     cleanup_catalog_download(job_id, &ipa);
     Ok(())
@@ -20092,7 +20381,10 @@ async fn prepare_catalog_file(
     require_auth(app)?;
     let prepared = state.jobs.lock().await.get(job_id).map_or(0.0, |job| job.percent);
     let _guard = lock_for_catalog_job(app, &state, job_id, "загрузки приложения", prepared).await?;
-    ensure_active_ipatool_session(app).await?;
+    let active = ensure_active_ipatool_session(app).await?;
+    if install_ready::target(app, job_id).await?.account.as_deref().is_some_and(|expected| !expected.eq_ignore_ascii_case(&active)) {
+        return Err("В очереди выбран другой Apple ID. Вернитесь в исходный аккаунт и нажмите «Повторить».".into());
+    }
     ensure_not_cancelled(&state, job_id)?;
     update_job(app, job_id, "preparing", prepared, "Проверяем доступность приложения в App Store…", JobStatus::Running, None).await;
     let guard = begin_temporary_region(app, job_id, input, prepared.max(1.0)).await?;
@@ -20122,9 +20414,15 @@ async fn prepare_catalog_file(
     operation
 }
 
-async fn restore_rollback_data(app: &AppHandle, job_id: &str, udid: &str) -> Result<(), String> {
+async fn restore_rollback_data(app: &AppHandle, job_id: &str, udid: &str, network: bool, bundle: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
-    // Старая версия стоит — возвращаем данные из копии.
+    // Waiting for a reconnect yields the queue slot. Another installation may
+    // have changed the app since the original version confirmation.
+    let target = install_ready::target(app, job_id).await?;
+    let apps = installed_snapshot_before_install(app, udid, network).await
+        .ok_or("Не удалось проверить приложение на iPhone. Данные не изменены.")?;
+    target.check_restore(udid, bundle, &apps)?;
+    ensure_not_cancelled(&state, job_id)?;
     update_job(app, job_id, "restore_data", 87.0, "Возвращаем данные приложения", JobStatus::Running, None).await;
     let (progress, progress_task) = rollback_job_progress(app, job_id, 87.0, 99.0);
     let step = app_data_backup::rollback_restore_step(
@@ -20923,6 +21221,7 @@ fn start_install_job(job: &mut InstallJob) -> Option<ProgressEvent> {
     }.into();
     Some(ProgressEvent {
         job_id: job.id.clone(), phase: job.phase.clone(), message: job.message.clone(),
+        version_unconfirmed: false,
         percent: job.percent, status: job.status.clone(), download: None, error: None, error_hint: None,
     })
 }
@@ -21054,7 +21353,9 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
         let done_message = match job_snapshot.as_ref().map(|job| job.kind.as_str()) {
             _ if shared => "IPA передан по Wi-Fi. Установка не запускалась.",
             Some("open_exports") => "Папка Signum открыта",
-            Some("export") => "IPA сохранён в папку экспорта",
+        Some("export") => "IPA сохранён в папку экспорта",
+        _ if job_snapshot.as_ref().is_some_and(|job| job.target.version_unconfirmed) =>
+            "Установщик завершил работу. Версия на iPhone не подтверждена — проверьте её в разделе «Устройства».",
             _ => "Установка завершена",
         };
         match result {
@@ -21109,8 +21410,7 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
                 // Retain a completed download and the pinned device for the
                 // user's Retry button, never for background reinstallation.
                 let keep = job_snapshot.as_ref().is_some_and(|job| job.retryable && (
-                    job.target.download.is_some() || (job.target.manual_retry
-                        && matches!(&job.retry_payload, Some(RetryPayload::SignAndInstall(input)) if input.renewal_of.is_some()))
+                    job.target.download.is_some() || job.target.manual_retry || job.target.verified_digest.is_some()
                 ));
                 if keep {
                     if let Err(e) = install_ready::require_manual_retry(&app, &id).await {
@@ -21493,10 +21793,15 @@ async fn enqueue_catalog_install_inner(
     state: &AppState,
     input: CatalogInstallInput,
     rollback: Option<app_data_backup::RollbackRequest>,
-    target: install_ready::Target,
+    mut target: install_ready::Target,
 ) -> Result<String, String> {
     let mut input = normalize_catalog_install_input(input)?;
     require_confirmed_catalog_ownership(&input)?;
+    // An export may temporarily use another saved session. Bind the queued
+    // installation to the account shown in the UI, before any network lookup.
+    if !DEMO_MODE && target.account.is_none() {
+        target.account = Some(displayed_account(&app).ok_or("Сначала войдите в Apple ID.")?);
+    }
     if target.uses_catalog_id(&input) {
         // Legacy rows may only have a lookup key. Pin the Store ID before enqueueing.
         if normalized_app_store_id(input.app_store_id.as_deref()).is_none() {
@@ -21562,7 +21867,7 @@ async fn enqueue_catalog_install_inner(
             created_at: job.created_at,
             resume_attempts: 0,
         },
-    );
+    ).await?;
     state
         .queue
         .send(QueuedInstall::Catalog {
@@ -21664,7 +21969,7 @@ async fn enqueue_catalog_export(
             created_at: job.created_at,
             resume_attempts: 0,
         },
-    );
+    ).await?;
     state
         .queue
         .send(QueuedInstall::Export {
@@ -21716,7 +22021,7 @@ async fn enqueue_open_exports_folder(
             created_at: job.created_at,
             resume_attempts: 0,
         },
-    );
+    ).await?;
     state
         .queue
         .send(QueuedInstall::OpenExportsFolder { job_id: id.clone() })
@@ -21803,6 +22108,7 @@ async fn cancel_install_job(
         "install-progress",
         ProgressEvent {
             job_id,
+            version_unconfirmed: false,
             download: None,
             phase: "cancelled".into(),
             percent: 0.0,
@@ -21858,7 +22164,10 @@ async fn retry_install_job(
         kind: original.kind.clone(),
         retryable: original.retryable,
         retry_payload: Some(payload.clone()),
-        target: install_ready::Target { paused: false, manual_retry: false, ..original.target.clone() },
+        target: install_ready::Target {
+            paused: false, manual_retry: original.target.restore_only.is_some(), version_unconfirmed: false,
+            resume_stop: None, ..original.target.clone()
+        },
     };
     let delivery = match &payload {
         RetryPayload::Local(_, method) => *method,
@@ -21921,13 +22230,8 @@ async fn retry_install_job(
         if !jobs.get(&job_id).is_some_and(|job| matches!(job.status, JobStatus::Failed | JobStatus::Cancelled)) {
             return Err("Задача уже поставлена в очередь.".into());
         }
-        jobs.insert(job_id.clone(), job.clone());
-    }
-    register_cancel_flag(&state, &job_id);
-    remove_action_history(&app, &job_id);
-    persist_pending_job(
-        &app,
-        PendingJobRecord {
+        job_route::check_duplicate(jobs.values(), &job)?;
+        store_pending_job(&app, PendingJobRecord {
             target: job.target.clone(),
             id: job_id.clone(),
             kind: if sign_input.is_some() {
@@ -21935,16 +22239,19 @@ async fn retry_install_job(
             } else {
                 job.kind.clone()
             },
-            title: job.title,
-            subtitle: job.subtitle,
+            title: job.title.clone(),
+            subtitle: job.subtitle.clone(),
             catalog_input,
             local_path,
             delivery,
             sign_input,
             created_at: job.created_at,
             resume_attempts: 0,
-        },
-    );
+        })?;
+        remove_action_history(&app, &job_id);
+        register_cancel_flag(&state, &job_id);
+        jobs.insert(job_id.clone(), job);
+    }
     state
         .queue
         .send(queued)
@@ -22018,7 +22325,7 @@ async fn enqueue_local_with_delivery(
             created_at: job.created_at,
             resume_attempts: 0,
         },
-    );
+    ).await?;
     state
         .queue
         .send(QueuedInstall::Local {
@@ -22083,6 +22390,7 @@ async fn set_download_paused(app: AppHandle, job_id: String, paused: bool) -> Re
 #[derive(Serialize)]
 struct ListedJob {
     can_redirect: bool,
+    version_unconfirmed: bool,
     #[serde(flatten)]
     job: InstallJob,
     #[serde(flatten)]
@@ -22100,6 +22408,7 @@ async fn list_install_jobs(state: State<'_, AppState>) -> Result<Vec<ListedJob>,
     ));
     Ok(jobs.into_iter().map(|job| ListedJob {
         can_redirect: job_route::can_redirect(&job),
+        version_unconfirmed: job.target.version_unconfirmed,
         download: download_flow::stats(&job.id), job,
     }).collect())
 }
@@ -22114,16 +22423,24 @@ async fn get_install_queue_status(state: State<'_, AppState>) -> Result<QueueSta
 }
 
 #[tauri::command]
-async fn set_install_queue_paused(state: State<'_, AppState>, paused: bool) -> Result<(), String> {
+async fn set_install_queue_paused(app: AppHandle, state: State<'_, AppState>, paused: bool) -> Result<(), String> {
     let _guard = state.queue.pending.lock().await;
+    let guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = load_cache(&app);
+    cache.queue_paused = paused;
+    save_locked_cache(&app, cache, &guard)?;
     state.queue.paused.store(paused, Ordering::Relaxed);
     state.queue.changed.notify_one();
     Ok(())
 }
 
 fn move_queue_item(pending: &mut VecDeque<QueuedInstall>, job_id: &str, direction: i32) -> Result<(), String> {
-    if !matches!(direction, -1 | 1) { return Err("Недопустимое направление".into()); }
+    if !matches!(direction, -2 | -1 | 1) { return Err("Недопустимое направление".into()); }
     let index = pending.iter().position(|item| item.id() == job_id).ok_or("Задача уже выполняется или не найдена")?;
+    if direction == -2 {
+        if let Some(item) = pending.remove(index) { pending.push_front(item); }
+        return Ok(());
+    }
     let next = if direction < 0 { index.saturating_sub(1) } else { (index + 1).min(pending.len() - 1) };
     pending.swap(index, next);
     Ok(())
@@ -22132,11 +22449,19 @@ fn move_queue_item(pending: &mut VecDeque<QueuedInstall>, job_id: &str, directio
 #[tauri::command]
 async fn move_install_job(app: AppHandle, state: State<'_, AppState>, job_id: String, direction: i32) -> Result<(), String> {
     let mut pending = state.queue.pending.lock().await;
+    let original = pending.iter().position(|item| item.id() == job_id);
     move_queue_item(&mut pending, &job_id, direction)?;
     let _guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cache = load_cache(&app);
-    cache.pending_jobs.sort_by_key(|record| pending.iter().position(|item| item.id() == record.id).unwrap_or(0));
-    save_cache(&app, &cache)
+    cache.pending_jobs.sort_by_key(|record| pending.iter().position(|item| item.id() == record.id).map_or(0, |index| index + 1));
+    if let Err(error) = save_locked_cache(&app, cache, &_guard) {
+        if let (Some(from), Some(to)) = (original, pending.iter().position(|item| item.id() == job_id)) {
+            if let Some(item) = pending.remove(to) { pending.insert(from, item); }
+        }
+        return Err(error);
+    }
+    state.queue.changed.notify_one();
+    Ok(())
 }
 
 #[tauri::command]
@@ -22183,6 +22508,30 @@ async fn clear_finished_install_jobs(app: AppHandle, state: State<'_, AppState>)
     Ok(before - jobs.len())
 }
 
+fn prepare_startup_jobs(app: &AppHandle, startup_ids: &HashSet<String>, live: &HashSet<String>) -> (Vec<PendingJobRecord>, bool) {
+    let cache_guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = load_cache(app);
+    let (records, new_jobs): (Vec<_>, Vec<_>) = std::mem::take(&mut cache.pending_jobs)
+        .into_iter().partition(|job| startup_ids.contains(&job.id) && !live.contains(&job.id));
+    let records = job_route::recovery_records(records);
+    // Данные приложений: временные файлы прошлого запуска и планы отката
+    // задач, которых больше нет в очереди.
+    app_data_backup::cleanup_on_startup(app);
+    if let Ok(root) = app_data_backup::root_dir(app) {
+        let alive: HashSet<String> = records.iter().chain(&new_jobs).map(|r| r.id.clone()).collect();
+        app_data_backup::plan::retain(&root, |id| alive.contains(id));
+    }
+    // Исчерпанные задачи остаются доступными только для ручного повтора.
+    cache.pending_jobs = records
+        .iter()
+        .cloned()
+        .map(|record| job_route::count_resume(record, cache.queue_paused))
+        .chain(new_jobs)
+        .collect();
+    let saved = save_locked_cache(app, cache, &cache_guard).is_ok();
+    (records, saved)
+}
+
 async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>) {
     // Пока старые загрузки переносятся, пользователь уже может добавить
     // новые задания. Их не нужно восстанавливать или ставить в очередь дважды.
@@ -22194,35 +22543,12 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             ipatool_debug_log(&format!("downloads migration: {error}"));
         }
     }
-    let cache_guard = JOB_CACHE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut cache = load_cache(&app);
-    let (records, new_jobs): (Vec<_>, Vec<_>) = std::mem::take(&mut cache.pending_jobs)
-        .into_iter().partition(|job| startup_ids.contains(&job.id));
-    // Данные приложений: временные файлы прошлого запуска и планы отката
-    // задач, которых больше нет в очереди.
-    app_data_backup::cleanup_on_startup(&app);
-    if let Ok(root) = app_data_backup::root_dir(&app) {
-        let alive: HashSet<String> = records.iter().chain(&new_jobs).map(|r| r.id.clone()).collect();
-        app_data_backup::plan::retain(&root, |id| alive.contains(id));
-    }
-    // Сначала записываем счётчик возобновлений и убираем то, что сами не
-    // запустим: если Signum упадёт на этой задаче, при следующем запуске она
-    // не пойдёт по кругу.
-    cache.pending_jobs = records
-        .iter()
-        .filter(|record| record.target.manual_retry || record.target.paused || record.resume_attempts < MAX_PENDING_JOB_RESUMES)
-        .cloned()
-        .map(|mut record| {
-            if !record.target.manual_retry && !record.target.paused { record.resume_attempts += 1; }
-            record
-        })
-        .chain(new_jobs)
-        .collect();
-    let _ = save_cache(&app, &cache);
-    drop(cache_guard);
     let state = app.state::<AppState>();
+    let live: HashSet<_> = state.jobs.lock().await.keys().cloned().collect();
+    let (records, saved) = prepare_startup_jobs(&app, &startup_ids, &live);
     for record in records {
-        let exhausted = !record.target.paused && record.resume_attempts >= MAX_PENDING_JOB_RESUMES;
+        let mut jobs = state.jobs.lock().await;
+        if jobs.contains_key(&record.id) { continue; }
         let mut job = InstallJob {
             id: record.id.clone(),
             title: record.title.clone(),
@@ -22250,28 +22576,27 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             },
             target: record.target.clone(),
         };
-        if record.target.manual_retry {
-            job.status = JobStatus::Failed;
-            job.phase = "failed".into();
-            job.message = "Установка не подтверждена".into();
-            job.retryable = job.retry_payload.is_some();
-            job.error = Some(INSTALL_UNCONFIRMED.into());
-            install_diag::transition(&record.id, "resume", &job.status, job.error.as_deref());
-            state.jobs.lock().await.insert(record.id.clone(), job);
-            continue;
+        if saved && !job.target.manual_retry && job_route::check_duplicate(jobs.values(), &job).is_err() {
+            job.target.manual_retry = true;
+            job.target.resume_stop = Some(install_ready::ResumeStop::Duplicate);
+            install_diag::mark(&record.id, "resume_duplicate");
+            if install_ready::persist(&app, &record.id, &job.target).is_err() {
+                install_diag::mark(&record.id, "resume_save_failed");
+            }
         }
-        if exhausted {
+        if job.target.manual_retry || !saved {
             job.status = JobStatus::Failed;
+            job.target.manual_retry = true;
             job.phase = "failed".into();
-            job.message = "Установка не выполнена".into();
+            job.message = "Автоматический повтор остановлен".into();
             job.retryable = job.retry_payload.is_some();
-            job.error = Some(
-                "Задача прерывалась перезапуском Signum несколько раз подряд, поэтому сама больше не запускается.\n\n\
-                 Что сделать: нажмите «Повторить», когда iPhone подключён и вход в Apple ID выполнен."
-                    .into(),
-            );
+            job.error = Some(if !saved { "Не удалось сохранить очередь восстановления. Автозапуск остановлен." }
+                else if job.target.restore_only.is_some() { "Приложение установлено. Нажмите «Повторить», чтобы вернуть данные из копии." }
+                else if let Some(reason) = job.target.resume_stop { reason.message() }
+                else if job.target.method == "server" { "Передача IPA прервана. Проверьте файл перед повтором." }
+                else { INSTALL_UNCONFIRMED }.into());
             install_diag::transition(&record.id, "resume", &job.status, job.error.as_deref());
-            state.jobs.lock().await.insert(record.id.clone(), job);
+            jobs.insert(record.id.clone(), job);
             continue;
         }
         if job.target.paused && matches!(job.retry_payload, Some(RetryPayload::Catalog(_) | RetryPayload::Export(_))) {
@@ -22280,8 +22605,9 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             set_parked_job(&mut job, true);
         }
         let failed_copy = job.clone();
-        state.jobs.lock().await.insert(record.id.clone(), job);
+        jobs.insert(record.id.clone(), job);
         register_cancel_flag(&state, &record.id);
+        drop(jobs);
         let queued = match record.kind.as_str() {
             "export" => record.catalog_input.map(|input| QueuedInstall::Export {
                 job_id: record.id.clone(),
@@ -25379,19 +25705,18 @@ async fn download_update(
     url: String,
     expected_sha256: Option<String>,
 ) -> Result<String, String> {
-    let target = std::env::temp_dir().join(if cfg!(windows) {
-        "SignumSetup.exe"
-    } else if cfg!(target_os = "linux") {
-        if url.split('?').next().unwrap_or(&url).ends_with(".deb") { "SignumUpdate.deb" } else { "SignumUpdate.AppImage" }
-    } else {
-        "SignumUpdate.dmg"
-    });
+    let ota = check_for_update(app.clone()).await?;
+    let package = release_trust::Package::authorize(ota, &url, expected_sha256.as_deref()).await?;
     let mut last_error = "Не удалось скачать обновление".to_string();
     for source in api_download_urls(&url) {
-        match download_update_once(&app, &source, expected_sha256.as_deref(), &target).await {
-            Ok(path) => return Ok(path),
+        let target = package.location(&app)?;
+        match download_update_once(&app, &source, Some(&package.hash), &target).await {
+            Ok(path) => {
+                package.remember(target)?;
+                return Ok(path);
+            }
             Err(error) => {
-                let _ = tokio::fs::remove_file(&target).await;
+                release_trust::discard(&target);
                 last_error = error;
             }
         }
@@ -25415,6 +25740,7 @@ fn update_http_client(read_timeout: Duration) -> Result<reqwest::Client, String>
     // A large installer may take many minutes. Limit connection/read inactivity,
     // not the total duration of a download that is still making progress.
     reqwest::Client::builder()
+        .https_only(!cfg!(test))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(read_timeout)
         .build()
@@ -25428,6 +25754,8 @@ async fn download_update_file(
     target: &Path,
     mut progress: impl FnMut(f64),
 ) -> Result<String, String> {
+    let expected = expected_sha256.map(str::trim).filter(|hash| valid_sha256_hex(hash))
+        .ok_or("Обновление не прошло проверку целостности")?;
     let response = client
         .get(url)
         .send()
@@ -25440,16 +25768,9 @@ async fn download_update_file(
         ));
     }
     let total = response.content_length().unwrap_or(0);
-    let expected_sha256 = expected_sha256
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase);
-    if let Some(expected) = expected_sha256.as_deref() {
-        if !expected.chars().all(|value| value.is_ascii_hexdigit()) || expected.len() != 64 {
-            return Err("Обновление не прошло проверку целостности".into());
-        }
-    }
-    let mut file = tokio::fs::File::create(&target)
+    const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+    if total > LIMIT { return Err("Размер обновления превышает 2 ГБ.".into()); }
+    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(target)
         .await
         .map_err(|e| e.to_string())?;
     let mut downloaded = 0u64;
@@ -25459,6 +25780,7 @@ async fn download_update_file(
     while let Some(chunk) = stream.next().await {
         let chunk = chunk
             .map_err(|error| http_transport_message(&error, "Загрузка обновления прервана"))?;
+        if chunk.len() as u64 > LIMIT - downloaded { return Err("Размер обновления превышает 2 ГБ.".into()); }
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
         hasher.update(&chunk);
         downloaded += chunk.len() as u64;
@@ -25475,113 +25797,44 @@ async fn download_update_file(
         let _ = tokio::fs::remove_file(&target).await;
         return Err("Загрузка обновления прервана".into());
     }
-    if let Some(expected) = expected_sha256 {
-        let actual = hasher
-            .finalize()
-            .iter()
-            .map(|value| format!("{value:02x}"))
-            .collect::<String>();
-        if actual != expected {
-            let _ = tokio::fs::remove_file(&target).await;
-            return Err("Обновление не прошло проверку целостности".into());
-        }
+    if !hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected) {
+        let _ = tokio::fs::remove_file(&target).await;
+        return Err("Обновление не прошло проверку целостности".into());
     }
     Ok(target.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
 async fn install_downloaded_update(path: String) -> Result<(), String> {
-    let downloaded = PathBuf::from(path);
-    if !downloaded.exists() {
-        return Err("Файл обновления не найден".into());
-    }
+    let (downloaded, package) = release_trust::take(path).await?;
     #[cfg(target_os = "windows")]
     {
         // Signum self-update: run the Signum setup silently (no wizard UI).
         // iCloud/iTunes installers are separate and stay interactive on purpose.
-        let name = downloaded
-            .file_name()
-            .and_then(|v| v.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let looks_like_setup =
-            name.contains("setup") || name.ends_with(".exe") || name.contains("signum");
-
-        if looks_like_setup {
-            let installer = downloaded.to_string_lossy().replace('\'', "''");
-            // Relaunch the app once the installer is done. Without this the
-            // update looked like a crash: the download reached 100%, Signum
-            // exited to free its files, and nothing ever started it again.
-            let app_exe = std::env::current_exe()
-                .map(|path| path.to_string_lossy().replace('\'', "''"))
-                .unwrap_or_default();
-            // The Signum setup takes /S (and --silent as an alias). Both are
-            // tried because an older downloaded build may only know one.
-            let script = format!(
-                "$ErrorActionPreference = 'Continue'; \
-                 $exe = '{installer}'; \
-                 $app = '{app_exe}'; \
-                 $ok = $false; \
-                 foreach ($a in @('/S', '--silent')) {{ \
-                   $p = Start-Process -FilePath $exe -ArgumentList @($a) -PassThru -Wait -WindowStyle Hidden; \
-                   if ($null -ne $p -and $p.ExitCode -eq 0) {{ $ok = $true; break }} \
-                 }} \
-                 Start-Sleep -Seconds 1; \
-                 if ($app -ne '' -and (Test-Path -LiteralPath $app)) {{ Start-Process -FilePath $app }} \
-                 Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue; \
-                 if ($ok) {{ exit 0 }} else {{ exit 1 }}"
-            );
-            let script_path = std::env::temp_dir().join("signum_silent_ota.ps1");
-            fs::write(&script_path, &script).map_err(|e| e.to_string())?;
-            Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-File",
-                    &script_path.to_string_lossy(),
-                ])
-                .creation_flags(0x0800_0000)
-                .spawn()
-                .map_err(|e| format!("Не удалось запустить обновление: {e}"))?;
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            std::process::exit(0);
-        }
-
-        // Fallback: replace running binary (portable / non-setup payload).
-        let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let script_path = std::env::temp_dir().join("signum_ota_update.ps1");
-        let script = r#"param(
-    [string]$CurrentExe,
-    [string]$DownloadedExe
-)
-Start-Sleep -Seconds 2
-for ($i = 0; $i -lt 60; $i++) {
-    try {
-        Copy-Item -LiteralPath $DownloadedExe -Destination $CurrentExe -Force
-        Start-Process -FilePath $CurrentExe
-        Remove-Item -LiteralPath $DownloadedExe -Force -ErrorAction SilentlyContinue
-        break
-    } catch {
-        Start-Sleep -Seconds 1
-    }
-}
-"#;
-        fs::write(&script_path, script).map_err(|e| e.to_string())?;
-        Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-WindowStyle",
-                "Hidden",
-                "-File",
-                &script_path.to_string_lossy(),
-                &current_exe.to_string_lossy(),
-                &downloaded.to_string_lossy(),
-            ])
+        // Keep a read-only handle through launch so the signed installer
+        // cannot be replaced between checking and Start-Process.
+        let script = r#"
+            $ErrorActionPreference = 'Stop'
+            $exe = $env:SIGNUM_UPDATE_FILE
+            try {
+                $handle = [IO.File]::OpenRead($exe)
+                try {
+                    if ((Get-FileHash -InputStream $handle -Algorithm SHA256).Hash -ne $env:SIGNUM_UPDATE_HASH) { exit 1 }
+                    $p = Start-Process -FilePath $exe -ArgumentList '/S' -PassThru -WindowStyle Hidden
+                } finally { $handle.Dispose() }
+                $p.WaitForExit()
+            } finally {
+                Start-Sleep -Seconds 1
+                if (Test-Path -LiteralPath $env:SIGNUM_UPDATE_APP) { Start-Process -FilePath $env:SIGNUM_UPDATE_APP }
+                Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+                [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe))
+            }"#;
+        let system = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Не найдена папка Windows.")?);
+        Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+            .env("SIGNUM_UPDATE_FILE", &downloaded)
+            .env("SIGNUM_UPDATE_HASH", &package.hash)
+            .env("SIGNUM_UPDATE_APP", std::env::current_exe().map_err(|e| e.to_string())?)
             .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| format!("Не удалось запустить обновление: {e}"))?;
@@ -25590,7 +25843,8 @@ for ($i = 0; $i -lt 60; $i++) {
     }
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
+        drop(package);
+        Command::new("/usr/bin/open")
             .arg(&downloaded)
             .spawn()
             .map_err(|e| e.to_string())?;
@@ -25606,15 +25860,40 @@ for ($i = 0; $i -lt 60; $i++) {
         }
         let current = std::env::var_os("APPIMAGE").map(PathBuf::from)
             .ok_or("Для этой установки скачайте пакет .deb с сайта Signum и откройте его.")?;
-        let staging = current.with_extension("AppImage.next");
+        let staging = current.with_extension(format!("AppImage.{}.next", Uuid::new_v4()));
         let backup = current.with_extension("AppImage.previous");
-        fs::copy(&downloaded, &staging).map_err(|_| "Не удалось сохранить обновление рядом с Signum. Проверьте права на папку.".to_string())?;
-        fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())?;
-        fs::copy(&current, &backup).map_err(|error| error.to_string())?;
-        fs::rename(&staging, &current).map_err(|error| error.to_string())?;
+        let previous = current.with_extension(format!("AppImage.{}.previous", Uuid::new_v4()));
+        let mut out = fs::File::create_new(&staging).map_err(|_| "Не удалось сохранить обновление рядом с Signum. Проверьте права на папку.".to_string())?;
+        let copied = fs::File::open(&downloaded).and_then(|mut source| std::io::copy(&mut source, &mut out))
+            .and_then(|_| out.sync_all());
+        drop(out);
+        if let Err(error) = copied.map_err(|e| e.to_string()).and_then(|_| package.check(&staging)) {
+            let _ = fs::remove_file(&staging);
+            return Err(error);
+        }
+        release_trust::discard(&downloaded);
+        // Create the backup separately: never truncate or follow an existing
+        // .previous file before the replacement is safely on disk.
+        let replace = || -> std::io::Result<()> {
+            fs::set_permissions(&staging, fs::Permissions::from_mode(0o755))?;
+            let mut source = fs::File::open(&current)?;
+            let mut saved = fs::File::create_new(&previous)?;
+            std::io::copy(&mut source, &mut saved)?;
+            saved.set_permissions(source.metadata()?.permissions())?;
+            saved.sync_all()?;
+            fs::rename(&previous, &backup)?;
+            fs::rename(&staging, &current)
+        };
+        if let Err(error) = replace() {
+            let _ = fs::remove_file(&previous);
+            let _ = fs::remove_file(&staging);
+            return Err(format!("Не удалось заменить AppImage: {error}"));
+        }
         if Command::new(&current).env_remove("APPIMAGE").env_remove("APPDIR")
             .env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD").spawn().is_err() {
-            let _ = fs::rename(&backup, &current);
+            fs::rename(&backup, &current).map_err(|error| format!(
+                "Запуск и автоматическое восстановление не удались. Резервная копия: {}. {error}", backup.display()
+            ))?;
             return Err("Не удалось запустить обновление. Предыдущая версия восстановлена.".into());
         }
         std::process::exit(0);
@@ -25917,6 +26196,7 @@ mod tests {
         let target = std::env::temp_dir().join(format!("signum-ota-test-{}-{}.exe", std::process::id(), unix_now()));
         let expected = format!("{:x}", Sha256::digest(b"xxxxxxxxxx"));
         let client = update_http_client(Duration::from_millis(700)).unwrap();
+        assert!(download_update_file(&client, "invalid", None, &target, |_| {}).await.unwrap_err().contains("целостности"));
         let (url, worker) = server(false);
         let mut percentages = Vec::new();
         let started = std::time::Instant::now();
@@ -25925,12 +26205,14 @@ mod tests {
         assert!(started.elapsed() > Duration::from_millis(700));
         assert_eq!(std::fs::read(&target).unwrap(), b"xxxxxxxxxx");
         assert_eq!(percentages.last(), Some(&100.0));
+        std::fs::remove_file(&target).unwrap();
 
         // Reproduce the old total-deadline failure on the same active stream.
         let old_client = reqwest::Client::builder().timeout(Duration::from_millis(700)).build().unwrap();
         let (url, worker) = server(false);
         assert!(download_update_file(&old_client, &url, Some(&expected), &target, |_| {}).await.is_err());
         worker.join().unwrap();
+        let _ = std::fs::remove_file(&target);
 
         let (url, worker) = server(false);
         assert!(download_update_file(&client, &url, Some(&"0".repeat(64)), &target, |_| {}).await.is_err());
@@ -26089,6 +26371,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moving_a_job_to_front_preserves_other_jobs_and_pause() {
+        let queue = InstallQueue::default();
+        queue.paused.store(true, Ordering::Relaxed);
+        for id in ["first", "second", "urgent"] {
+            queue.send(QueuedInstall::OpenExportsFolder { job_id: id.into() }).await.unwrap();
+        }
+        let mut pending = queue.pending.lock().await;
+        move_queue_item(&mut pending, "urgent", -2).unwrap();
+        assert_eq!(pending.iter().map(QueuedInstall::id).collect::<Vec<_>>(), ["urgent", "first", "second"]);
+        assert!(queue.paused.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
     async fn queue_pause_reorder_and_cancel_do_not_start_waiting_jobs() {
         let queue = InstallQueue::default();
         for id in ["a", "b", "c"] {
@@ -26243,6 +26538,15 @@ mod tests {
         assert_eq!(ipatool_metadata_min_ios(&output.replace("iPhoneOS", "macOS"), "890000001"), None);
         assert_eq!(ipatool_metadata_min_ios(&output.replace("true", "false"), "890000001"), None);
         assert_eq!(ipatool_metadata_min_ios(r#"{"success":true,"externalVersionID":890000001,"minimumOSVersion":"15.2.1"}"#, "890000001"), Some("15.2.1".into()));
+    }
+
+    #[test]
+    fn malformed_ios_is_not_evidence_of_compatibility() {
+        for invalid in ["", "0", "..", "17.", "17beta", "17.2.3.4"] {
+            assert_eq!(device_supports_min_ios(Some("17"), Some(invalid)), None);
+            assert_eq!(device_supports_min_ios(Some(invalid), Some("17")), None);
+        }
+        assert_eq!(device_supports_min_ios(Some("16.10"), Some("16.9.9")), Some(true));
     }
 
     #[test]
@@ -26408,7 +26712,7 @@ mod tests {
         let make = |id: &str| {
             let dir = root.join(format!("signum-{id}"));
             std::fs::create_dir(&dir).unwrap();
-            std::fs::write(dir.join("download.ipa.tmp"), b"partial").unwrap();
+            std::fs::write(dir.join("download.ipa.pack"), b"scratch").unwrap();
             dir
         };
         let orphan = uuid::Uuid::new_v4().to_string();
@@ -26433,16 +26737,16 @@ mod tests {
         let roots = vec![root.clone()];
 
         let removed = super::sweep_stale_download_dirs(&roots, &jobs, week, std::time::SystemTime::now());
-        assert_eq!(removed, 1);
-        assert!(!orphan_dir.exists());
+        assert_eq!(removed, 0);
+        assert!(orphan_dir.exists());
         assert!(active_dir.exists() && retry_dir.exists());
         assert!(other_dir.exists() && short_dir.exists() && file_named.exists());
 
-        // Через 8 дней повторяемая задача теряет кусок, идущая — нет.
+        // Через 8 дней удаляются только рабочие файлы без задачи.
         let later = std::time::SystemTime::now() + Duration::from_secs(8 * 24 * 60 * 60);
         assert_eq!(super::sweep_stale_download_dirs(&roots, &jobs, week, later), 1);
-        assert!(!retry_dir.exists());
-        assert!(active_dir.exists());
+        assert!(!orphan_dir.exists());
+        assert!(active_dir.exists() && retry_dir.exists());
 
         // Ссылка с нашим именем не удаляется и не ведёт уборку в чужую папку.
         #[cfg(unix)]
@@ -26452,9 +26756,11 @@ mod tests {
             std::fs::write(target.join("keep.txt"), b"x").unwrap();
             let link = root.join(format!("signum-{}", uuid::Uuid::new_v4()));
             std::os::unix::fs::symlink(&target, &link).unwrap();
-            assert_eq!(super::sweep_stale_download_dirs(&roots, &HashMap::new(), week, later), 1);
+            jobs.remove(&active);
+            assert_eq!(super::sweep_stale_download_dirs(&roots, &jobs, week, later), 1);
             assert!(link.exists() && target.join("keep.txt").exists());
             assert!(!active_dir.exists());
+            assert!(retry_dir.exists());
         }
         assert_eq!(super::download_dir_job_id(&format!("signum-{active}")), Some(active.as_str()));
         assert_eq!(super::download_dir_job_id("signum-ota-test-1-2.exe"), None);
@@ -27205,6 +27511,11 @@ Download error: storefront blocked";
     fn local_install_progress_is_not_an_internet_download() {
         let mut usb = InstallerProgress::new(false);
         assert!(usb.parse("Uploading App.ipa --> PublicStaging/App.ipa").unwrap().contains("USB"));
+        usb.upload_start = Some(std::time::Instant::now() - Duration::from_secs(2));
+        let message = usb.parse("25%").unwrap();
+        let summary = usb.with_transfer_summary(&message, Some(40 * 1_048_576));
+        assert!(summary.contains("МБ/с") && summary.contains("осталось"));
+        assert_eq!(usb.percent, 0.0);
         assert!(usb.parse("100%").is_none());
         assert_eq!(usb.percent, 0.0);
         assert!(usb.waiting_message().contains("кабель"));
@@ -28156,7 +28467,12 @@ fn main() {
             // ~/.ipatool и однократный переезд из него.
             engine_home::init(&app.handle());
             engine_home::migrate_from_shared(&app.handle());
+            startup_queue.paused.store(load_cache(app.handle()).queue_paused, Ordering::Relaxed);
             diag_log::on_startup(&app.handle());
+            let integrity_app = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = tool_integrity::check(&integrity_app);
+            });
             refresh_v6_identity(&app.handle(), None);
             if diag_log::is_active() {
                 diag_log::note(
@@ -28243,6 +28559,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             startup_frame_ready,
+            tool_integrity::bundled_integrity,
             get_settings,
             get_ipatool_engine_status,
             get_app_version_info,
@@ -28257,6 +28574,8 @@ fn main() {
             prefetch_app_license,
             purchase_apps_on_accounts,
             install_ready::start_verified_install_server,
+            ipa_library::ipa_library_list,
+            ipa_library::ipa_library_install_path,
             install_server::install_shared_ipa,
             install_server::stop_install_server,
             install_server::get_install_server_state,
@@ -28274,12 +28593,14 @@ fn main() {
             fetch_tb_activation,
             fetch_app_info,
             fetch_app_store_versions,
+            cancel_version_requests,
             store_search::search_store_apps,
             store_search::search_store_developers,
             store_search::developer_apps,
             begin_catalog_request,
             cancel_catalog_request,
             resolve_catalog_detail,
+            prefetch_catalog_detail,
             probe_account_restore_catalog,
             probe_account_restore_for_app,
             resolve_app_store_versions_ios,
@@ -28298,6 +28619,8 @@ fn main() {
             auto_resign::get_device_wifi_status,
             auto_resign::enable_device_wifi,
             list_app_updates,
+            bulk_updates::preview_bulk_updates,
+            bulk_updates::enqueue_bulk_updates,
             enqueue_catalog_installs,
             find_app_store_version_for_device,
             fetch_purchase_history,
@@ -28330,6 +28653,7 @@ fn main() {
             bank_alt_stop_page,
             list_connected_devices,
             device_recovery::device_links,
+            device_recovery::diagnose_device,
             device_battery,
             device_insights::device_storage,
             device_insights::catalog_device,
@@ -28394,7 +28718,10 @@ fn main() {
             diag_log::log_ui_action,
         diag_log::start_diag_recording,
         diag_log::stop_diag_recording,
-        diag_log::send_diag_log,
+            diag_log::send_diag_log,
+            diag_log::local_diag_events,
+            diag_log::preview_diag_log,
+            download_cleanup::download_cleanup_stats,
             diag_log::export_diag_log,
             diag_log::report_auto_error,
             personal_catalog::personal_ids,

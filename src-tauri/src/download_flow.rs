@@ -53,12 +53,14 @@ struct Transfer {
 impl Transfer {
     fn record(&mut self, now: Instant, bytes: u64, total: Option<u64>) {
         let s = &mut self.stats;
-        if s.downloaded_bytes != Some(bytes) {
-            self.last_change = Some(now);
-        }
-        if s.downloaded_bytes.is_some_and(|prev| bytes < prev) {
+        if s.downloaded_bytes.is_some_and(|prev| bytes < prev)
+            || self.last_change.is_some_and(|t| now.duration_since(t) > Duration::from_secs(3))
+        {
             self.sample = None;
             s.speed_bps = None;
+        }
+        if s.downloaded_bytes != Some(bytes) {
+            self.last_change = Some(now);
         }
         s.downloaded_bytes = Some(bytes);
         s.total_bytes = total.filter(|&n| n > 0 && n >= bytes);
@@ -66,7 +68,15 @@ impl Transfer {
         let (start, base) = *self.sample.get_or_insert((now, bytes));
         let elapsed = now.duration_since(start);
         if elapsed >= Duration::from_millis(500) {
-            s.speed_bps = Some(((bytes - base) as f64 / elapsed.as_secs_f64()).round() as u64);
+            // Сглаживаем рывки записи на диск с учётом интервала между замерами.
+            let seconds = elapsed.as_secs_f64();
+            let rate = (bytes - base) as f64 / seconds;
+            let weight = 1.0 - (-seconds / 2.0).exp();
+            s.speed_bps = match s.speed_bps {
+                Some(prev) => Some((prev as f64 + weight * (rate - prev as f64)).round() as u64),
+                None if bytes > base => Some(rate.round() as u64),
+                None => None,
+            };
             self.sample = Some((now, bytes));
         }
     }
@@ -144,7 +154,12 @@ pub fn set_paused(id: &str, value: bool) -> Result<bool, String> {
         .get_mut(id)
         .filter(|t| t.stats.can_pause || t.stats.paused)
         .ok_or("Загрузка уже завершена или не поддерживает паузу.")?;
-    t.stats.paused = value;
+    if t.stats.paused != value {
+        t.sample = None;
+        t.last_change = None;
+        t.stats.speed_bps = None;
+        t.stats.paused = value;
+    }
     Ok(t.parked)
 }
 
@@ -297,6 +312,44 @@ mod tests {
         assert_eq!(parse_bytes("IPA_BYTES:4294967297:0"), Some((4294967297, 0)));
         assert_eq!(parse_bytes("IPA_BYTES:7:2"), None);
         assert_eq!(parse_bytes("IPA_BYTES:-1:20"), None);
+    }
+
+    #[test]
+    fn iphone_summary_requires_upload_and_device_markers_not_percent() {
+        let mut p = crate::InstallerProgress::new(false);
+        let mb = Some(1_048_576);
+        p.parse("Uploading App.ipa --> PublicStaging/App.ipa").unwrap();
+        assert!(p.parse("100%").is_none());
+        assert_eq!(p.with_transfer_summary("USB", mb), "USB");
+        p.parse("Installing 'com.example.test'").unwrap();
+        assert!(p.upload_elapsed.is_some());
+        p.upload_elapsed = Some(Duration::from_millis(5));
+        assert!(!p.with_transfer_summary("USB", mb).contains("МБ/с"));
+        p.upload_elapsed = Some(Duration::from_secs(2));
+        p.parse("Install: ExtractingPackage (20%)").unwrap();
+        assert!(p.with_transfer_summary("USB", mb).contains("1,00 МБ · средняя скорость ≈ 0,50 МБ/с"));
+        assert!(!p.with_transfer_summary("USB", None).contains("МБ"));
+        let mut wifi = crate::InstallerProgress::new(true);
+        wifi.parse("Upgrade: Installing (90%)").unwrap();
+        assert_eq!(wifi.with_transfer_summary("Wi-Fi", mb), "Wi-Fi");
+    }
+
+    #[test]
+    fn burst_is_smoothed_but_a_stall_discards_the_old_rate() {
+        let mut t = Transfer::default();
+        let at = Instant::now();
+        t.record(at, 0, None);
+        t.record(at + Duration::from_secs(1), 1000, None);
+        assert_eq!(t.snapshot(at + Duration::from_secs(1)).eta_seconds, None);
+        t.record(at + Duration::from_secs(2), 4000, Some(10000));
+        let rate = t.snapshot(at + Duration::from_secs(2)).speed_bps.unwrap();
+        assert!((1001..3000).contains(&rate));
+        let resumed = at + Duration::from_secs(8);
+        assert_eq!(t.snapshot(resumed).speed_bps, Some(0));
+        t.record(resumed, 5000, Some(10000));
+        assert_eq!(t.snapshot(resumed).eta_seconds, None);
+        t.record(resumed + Duration::from_secs(1), 5500, Some(10000));
+        assert_eq!(t.snapshot(resumed + Duration::from_secs(1)).eta_seconds, Some(9));
     }
 
     #[tokio::test]

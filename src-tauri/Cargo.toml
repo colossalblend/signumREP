@@ -7,6 +7,7 @@ edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }
+sha2 = "0.10"
 
 [dependencies]
 tauri = { version = "2.13.1", features = ["tray-icon"] }
@@ -20,6 +21,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "ring"] }
 sha1 = "0.10"
 sha2 = "0.10"
+ring = "0.17.14"
 hmac = "0.12"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 hex = "0.4"

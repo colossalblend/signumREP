@@ -1,0 +1,37 @@
+.diag-center {
+  --diag-line: color-mix(in srgb, currentColor 32%, transparent);
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--diag-line);
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.diag-center h3 { margin-top: 16px; font-size: 14px; font-weight: 600; }
+.diag-center p:not(:empty) { max-width: 72ch; margin-top: 4px; }
+.diag-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.diag-center select, .diag-center pre, .diag-center ol {
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--diag-line);
+  border-radius: 8px;
+  padding: 8px;
+}
+.diag-center option { color: CanvasText; background: Canvas; }
+.diag-center pre, .diag-center ol {
+  margin-top: 12px;
+  max-height: 40vh;
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+.diag-center pre { white-space: pre-wrap; word-break: break-word; }
+.diag-center li { padding: 8px; }
+.diag-center li + li { border-top: 1px solid var(--diag-line); }
+.diag-center :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.diag-center select:hover, .diag-center select:active { border-color: currentColor; }
+@media (prefers-reduced-motion: reduce) {
+  .diag-center button { transition: none; transform: none; }
+}

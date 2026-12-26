@@ -288,8 +288,6 @@ export default function StoreSearch({
     versionsController.current?.abort();
   }, []);
   const versionsOffsetRef = useRef(0);
-  /** Сколько версий пришло в последнем списке; -1 — список ещё грузится. */
-  const versionsCountRef = useRef(-1);
 
   useEffect(() => {
     setDirectError("");
@@ -363,22 +361,14 @@ export default function StoreSearch({
     [appStoreVersions, versionsSearch],
   );
 
-  // Лицензию бесплатного приложения берём сразу, пока грузится список версий:
-  // установка потом не ждёт шаг «Привязка к Apple ID», а история версий
-  // появляется даже у ещё не купленного приложения. Ошибка здесь ничего не
-  // ломает — задача установки сама попробует ещё раз.
-  function prefetchLicense(selected: CatalogInstallOffer, request: number) {
+  function prefetchLicense(selected: CatalogInstallOffer, request: number, signal: AbortSignal) {
     const adamId = selected.app_store_id?.trim();
     if (!adamId || selected.source !== "app_store" || !selected.in_store) return;
     setLicenseStatus(null);
-    void prefetchAppLicense(adamId)
+    void prefetchAppLicense(adamId, signal)
       .then(status => {
         if (request !== versionsRequestRef.current) return;
         setLicenseStatus(status);
-        if (status !== "acquired") return;
-        // Список был пуст, потому что приложения не было в покупках, —
-        // теперь оно есть, перечитываем.
-        if (versionsCountRef.current === 0) void loadVersions(selected, true);
       })
       .catch(() => {});
   }
@@ -388,7 +378,6 @@ export default function StoreSearch({
     versionsController.current?.abort();
     const { signal } = versionsController.current = new AbortController();
     if (!selected.app_store_id?.trim()) return;
-    versionsCountRef.current = -1;
     setVersionsLoading(true);
     setVersionsLoadingMore(false);
     setIosLoadingIds(new Set());
@@ -401,10 +390,8 @@ export default function StoreSearch({
     setVersionsTotal(0);
     setVersionsVisibleCount(VERSIONS_PAGE);
     setVersionsSearch("");
-    // Сначала запрос списка версий, потом prefetch: оба ходят через ipatool,
-    // и список не должен стоять в очереди за покупкой лицензии.
     const pageRequest = fetchAppStoreVersions(selected.app_store_id, {
-      refresh, signal, onStarted: refresh ? undefined : () => prefetchLicense(selected, request),
+      refresh, signal, onStarted: () => prefetchLicense(selected, request, signal),
     });
     try {
       const page = await pageRequest;
@@ -414,7 +401,6 @@ export default function StoreSearch({
       if (request !== versionsRequestRef.current) return;
       versionsOffsetRef.current = page.offset + (page.versions || []).length;
       setAppStoreVersions(versions);
-      versionsCountRef.current = versions.length;
       setVersionsHasMore(!!page.hasMore);
       setVersionsTotal(page.total || versions.length);
       setChosenVersion(versions.find(item => item.isLatest) ?? versions[0] ?? null);

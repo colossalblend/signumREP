@@ -9,6 +9,7 @@ use std::path::Path;
 /// A compile-time check is the cheapest way to make that impossible ever again.
 fn main() {
     tauri_build::build();
+    pin_bundled_tools();
 
     let src = std::fs::read_to_string("src/main.rs").expect("read src/main.rs");
     let app_version = const_str(&src, "APP_VERSION").expect("APP_VERSION in src/main.rs");
@@ -37,6 +38,70 @@ fn main() {
     println!("cargo:rerun-if-changed=src/main.rs");
     println!("cargo:rustc-env=SIGNUM_APP_VERSION={app_version}");
     println!("cargo:rustc-env=SIGNUM_APP_BUILD={app_build}");
+}
+
+// Freeze the actual post-patch binaries and their libraries in the executable.
+// SOURCE.json is informational and is never the runtime root of trust.
+fn pin_bundled_tools() {
+    use std::{env, fs, path::PathBuf};
+    use sha2::{Digest, Sha256};
+
+    fn collect(dir: &Path, root: &Path, entries: &mut Vec<(String, String)>) {
+        for item in fs::read_dir(dir).expect("read bundled tools") {
+            let path = item.unwrap().path();
+            if path.is_dir() {
+                assert!(!path.is_symlink(), "linked tool directory: {}", path.display());
+                collect(&path, root, entries);
+                continue;
+            }
+            let name = path.file_name().unwrap().to_str().expect("UTF-8 tool name");
+            if name.starts_with('.') || name.ends_with(".md") || name.ends_with(".txt") || name == "SOURCE.json" { continue; }
+            assert!(path.canonicalize().unwrap().starts_with(root.canonicalize().unwrap()), "external tool link");
+            let mut file = fs::File::open(&path).unwrap();
+            let mut hash = Sha256::new();
+            std::io::copy(&mut file, &mut hash).expect("hash tool");
+            let relative = path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/");
+            entries.push((relative, format!("{:x}", hash.finalize())));
+        }
+    }
+
+    let arch = if env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "aarch64" { "arm64" } else { "x64" };
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let (source, dest) = match os.as_str() {
+        "linux" => (format!("../linux_{arch}"), format!("resources/linux-{arch}")),
+        // A universal bundle can fall back to the other architecture.
+        "macos" => ("../apple-tools".to_owned(), "resources/apple-tools".to_owned()),
+        os => (format!("../apple-tools/{os}-{arch}"), format!("resources/apple-tools/{os}-{arch}")),
+    };
+    let root = Path::new(&source);
+    println!("cargo:rerun-if-changed={source}");
+    let mut entries = Vec::new();
+    if os == "macos" {
+        for arch in ["macos-arm64", "macos-x64"] {
+            let dir = root.join(arch);
+            if dir.is_dir() { collect(&dir, root, &mut entries); }
+        }
+    } else if root.is_dir() {
+        collect(root, root, &mut entries);
+    }
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        let required: &[&str] = match (os.as_str(), arch) {
+            ("windows", "x64") => &["v5/ipatool.exe", "support/ideviceinstaller.exe", "support/ideviceinfo.exe"],
+            ("macos", _) => &[
+                "macos-arm64/v5/ipatool", "macos-arm64/support/ideviceinstaller", "macos-arm64/support/ideviceinfo",
+                "macos-x64/v5/ipatool", "macos-x64/support/ideviceinstaller", "macos-x64/support/ideviceinfo",
+            ],
+            ("linux", "x64") => &["ipatool-v5", "ideviceinstaller", "ideviceinfo"],
+            _ => &[],
+        };
+        assert!(!entries.is_empty(), "No bundled tools in {source}; prepare the release resources first");
+        for &tool in required {
+            assert!(entries.iter().any(|(name, _)| name == tool), "Missing release component: {source}/{tool}");
+        }
+    }
+    entries.sort_unstable();
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("bundled_tools.rs");
+    fs::write(out, format!("const ROOT: &str = {dest:?};\nconst PINS: &[(&str, &str)] = &{entries:?};\n")).unwrap();
 }
 
 fn const_str(src: &str, name: &str) -> Option<String> {

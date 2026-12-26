@@ -524,12 +524,11 @@ export function fetchAppStoreVersions(
   }, opts?.signal, opts?.onStarted);
 }
 
-export type LicensePrefetchStatus = "acquired" | "cached" | "paid" | "region" | "unknown" | "soft";
+export type LicensePrefetchStatus = "cached" | "paid" | "free" | "unknown";
 
-/** Фоном получить лицензию бесплатного приложения на активный Apple ID.
- *  Платные и требующие смены страны приложения бэкенд пропускает сам. */
-export async function prefetchAppLicense(adamId: string): Promise<LicensePrefetchStatus> {
-  const result = await command<{ status: LicensePrefetchStatus }>("prefetch_app_license", { appStoreId: adamId });
+/** Только локальный статус покупки и цена из публичной витрины. */
+export async function prefetchAppLicense(adamId: string, signal: AbortSignal): Promise<LicensePrefetchStatus> {
+  const result = await catalogCommand<{ status: LicensePrefetchStatus }>("prefetch_app_license", { appStoreId: adamId }, signal);
   return result.status;
 }
 

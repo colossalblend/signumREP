@@ -7,6 +7,7 @@ import type { AppleAccountInfo } from "../types";
 import { profileName, readAppleAuth } from "../lib/appleAccounts";
 import { AppleAvatar } from "./AppleProfile";
 import Checkbox from "./Checkbox";
+import { usePurchaseEvidence } from "../lib/usePurchaseEvidence";
 
 type Item = { appStoreId: string; title: string; bundleId?: string; removedFromStore?: boolean };
 type Progress = { email: string; completed: number; total: number };
@@ -56,7 +57,8 @@ function PurchaseDialog({ items, onClose, license, owned }: {
   const busy = phase === "busy";
   const submitting = useRef(false);
   const activeEmail = accounts.find(account => account.active)?.email;
-  const currentOwned = owned || license === "acquired" || license === "cached";
+  const currentOwned = owned || license === "cached";
+  const inHistory = usePurchaseEvidence(accounts, items.map(item => item.appStoreId));
   const eligible = accounts.filter(account => !(account.active && currentOwned));
   const chosen = emails.filter(email => eligible.some(account => account.email === email));
   const onlyActive = chosen.length === 1 && chosen[0] === activeEmail;
@@ -143,16 +145,17 @@ function PurchaseDialog({ items, onClose, license, owned }: {
               checked={chosen.includes(email)} disabled={(active && currentOwned) || (chosen.length >= 20 && !chosen.includes(email))}
               label={<span className="flex items-center gap-3"><AppleAvatar email={email} />
                 <span>{profileName(email) && <bdi className="block font-medium">{profileName(email)}</bdi>}{email}</span>
-                {active && <span className="ml-auto shrink-0 text-xs text-muted">{currentOwned ? "Уже куплено" : "Текущий"}</span>}</span>}
+                <span className="ml-auto text-xs text-muted">{active && "Текущий · "}{active && currentOwned ? "Уже куплено" : inHistory(email) ? "В истории покупок" : "Не подтверждено"}</span></span>}
               onChange={checked => setEmails(checked ? [...emails, email] : emails.filter(value => value !== email))} />)}
           </div>
         </>}
         {phase === "confirm" && <>
+          {!onlyActive && chosen.length > 0 && <p className="break-words text-sm">Signum переключится на выбранные Apple ID и попробует вернуть исходный{activeEmail ? ` (${activeEmail})` : ""}.</p>}
           <ul className="divide-y divide-[var(--app-border)] overflow-auto break-all text-sm">{chosen.map(email => <li className="flex items-center gap-3 py-2" key={email}><AppleAvatar email={email} />{email}</li>)}</ul>
           {!chosen.length ? <p role="status" className="text-sm text-muted">Приложение уже в покупках.</p> :
             <p className="rounded-xl bg-amber-400/10 p-3 text-xs leading-5">{license === "paid" && chosen.includes(activeEmail ?? "")
               ? "Приложение платное. Деньги спишутся с выбранных Apple ID."
-              : onlyActive && license === "soft" ? "Приложение будет добавлено в покупки без скачивания."
+              : onlyActive && license === "free" ? "Приложение будет добавлено в покупки без скачивания."
               : "Если приложение платное, App Store спишет деньги с каждого выбранного Apple ID."}</p>}
         </>}
         {result && <div role="status" className="space-y-3 overflow-auto break-words text-sm">
@@ -176,7 +179,7 @@ function PurchaseDialog({ items, onClose, license, owned }: {
           </button>
           {phase === "choose" && eligible.length > 0 && <button className="btn-primary" disabled={!chosen.length}
             onClick={() => setPhase("confirm")}>Далее</button>}
-          {phase === "confirm" && !!chosen.length && <button className="btn-primary" onClick={() => void purchase()}>Купить · {chosen.length} Apple ID</button>}
+          {phase === "confirm" && !!chosen.length && <button className="btn-primary" onClick={() => void purchase()}>{onlyActive ? "Купить" : "Переключить и купить"} · {chosen.length} Apple ID</button>}
         </footer>
       </div>
     </dialog>

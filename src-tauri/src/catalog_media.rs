@@ -54,13 +54,31 @@ fn public_image(raw: &str) -> Option<Url> {
 
 // main.php is anonymous. Never persist detail payloads, activation codes or signed URLs.
 fn public_card(item: &JsonValue) -> Option<JsonValue> {
-    let mut card = item.as_object()?.clone();
+    let fields = item.as_object()?;
     for key in ["id", "title"] {
-        if card.get(key)?.as_str()?.trim().is_empty() {
+        if fields.get(key)?.as_str()?.trim().is_empty() {
             return None;
         }
     }
-    card.retain(|key, value| match key.as_str() {
+    let mut card = serde_json::Map::new();
+    for (key, value) in fields {
+        if key == "testflight" {
+            if let Some(url) = value.get("url").and_then(JsonValue::as_str) {
+                if url.strip_prefix("https://testflight.apple.com/join/").is_some_and(|code| {
+                    !code.is_empty() && code.bytes().all(|b| b.is_ascii_alphanumeric())
+                }) {
+                    card.insert(key.clone(), serde_json::json!({"url": url}));
+                }
+            }
+        } else if public_field(key, value) {
+            card.insert(key.clone(), value.clone());
+        }
+    }
+    Some(JsonValue::Object(card))
+}
+
+fn public_field(key: &str, value: &JsonValue) -> bool {
+    match key {
         "id" | "title" | "badge" | "version" | "min_ios" | "color" | "category" => {
             value.is_string()
         }
@@ -69,19 +87,8 @@ fn public_card(item: &JsonValue) -> Option<JsonValue> {
             .as_array()
             .is_some_and(|a| a.iter().all(JsonValue::is_string)),
         "icon_url" => value.as_str().and_then(public_image).is_some(),
-        "testflight" => value
-            .get("url")
-            .and_then(JsonValue::as_str)
-            .and_then(|s| s.strip_prefix("https://testflight.apple.com/join/"))
-            .is_some_and(|code| {
-                !code.is_empty() && code.bytes().all(|b| b.is_ascii_alphanumeric())
-            }),
         _ => false,
-    });
-    if let Some(invite) = card.get_mut("testflight") {
-        *invite = serde_json::json!({"url": invite["url"]});
     }
-    Some(JsonValue::Object(card))
 }
 
 pub(super) fn snapshot(value: &JsonValue) -> Option<CatalogFeed> {
@@ -105,7 +112,8 @@ pub(super) fn save_snapshot(path: &Path, feed: &CatalogFeed) -> Result<(), Strin
         .map(public_card)
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| "Некорректная карточка каталога".to_string())?;
-    let value = serde_json::json!({"apps": apps, "groups": feed.groups, "banners": feed.banners});
+    let mut value = serde_json::json!({"groups": feed.groups, "banners": feed.banners});
+    value["apps"] = JsonValue::Array(apps);
     if serde_json::to_vec(&value).map_err(|e| e.to_string())?.len() as u64 + 64 > MAX_FEED {
         return Err("Превышен размер снимка каталога".into());
     }

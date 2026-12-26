@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  BadgeCheck, LayoutGrid, Maximize2, Minus, MonitorSmartphone, Settings,
+  BadgeCheck, LayoutGrid, Library, Maximize2, Minus, MonitorSmartphone, Settings,
   Smartphone, UserRound, X,
 } from "lucide-react";
 import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -26,11 +26,13 @@ import TourOverlay from "./tour/TourOverlay";
 import Signing2faGate from "./Signing2faGate";
 import AutoResignBanner from "./AutoResignBanner";
 import UpdateBanners from "./UpdateBanners";
+import NotificationCenter from "./NotificationCenter";
 import { useOpenedFiles } from "../lib/openedFiles";
 
 const nav = [
   ["/", "Каталог", LayoutGrid, "nav-catalog"],
   ["/ipa-signing", "IPA-файл", BadgeCheck, "nav-ipa"],
+  ["/library", "Медиатека IPA", Library, "nav-library"],
   ["/devices", "Устройства", Smartphone, "nav-devices"],
   ["/account", "Аккаунт", UserRound, "nav-account"],
   ["/installs", "Установки", MonitorSmartphone, "nav-installs"],
@@ -90,6 +92,15 @@ function useNavIndicator(asideRef: React.RefObject<HTMLElement | null>, pathname
 export default function Layout() {
   const appWindow = getCurrentWindow();
   const [appVersion, setAppVersion] = useState("");
+  const [integrityError, setIntegrityError] = useState("");
+  useEffect(() => {
+    let live = true;
+    void command<number>("bundled_integrity").catch((error: unknown) => {
+      if (live) setIntegrityError(typeof error === "string" && error.length < 240
+        ? error : "Не удалось проверить компоненты Signum. Переустановите приложение.");
+    });
+    return () => { live = false; };
+  }, []);
   const [launching, setLaunching] = useState(startupVisible);
   useEffect(() => {
     const show = () => setLaunching(false);
@@ -222,12 +233,16 @@ export default function Layout() {
           {                                                                                            }
           <DragRegion className="h-11 min-h-[44px] min-w-0 flex-1 cursor-grab active:cursor-grabbing" />
           <div className="flex shrink-0 items-center" data-no-drag>
+            <NotificationCenter />
             <WindowButton label="Свернуть" glyph={captionGlyph.minimize} onClick={() => void appWindow.minimize()}><Minus size={16} /></WindowButton>
             <WindowButton label="Развернуть" glyph={captionGlyph.maximize} onClick={() => void appWindow.toggleMaximize()}><Maximize2 size={15} strokeWidth={1.75} /></WindowButton>
             <WindowButton label="Закрыть" glyph={captionGlyph.close} danger onClick={() => void appWindow.close()}><X size={17} /></WindowButton>
           </div>
         </header>
         <UpdateBanners />
+        {integrityError && <div role="alert" className="mx-5 mt-2 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-theme">
+          {integrityError}
+        </div>}
         <AutoResignBanner />
         <IcloudSetupGate />
         <main ref={mainRef} className="app-content min-h-0 flex-1 overflow-y-auto">

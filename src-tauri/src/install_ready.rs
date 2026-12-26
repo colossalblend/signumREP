@@ -3,23 +3,63 @@ use wifi_sync::DeviceLinks;
 
 pub(super) const LINK_LOST: &str = "Связь прервалась: iPhone отключён.";
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(super) enum ResumeStop {
+    Duplicate,
+    Exhausted,
+    BeforeSend,
+}
+
+impl ResumeStop {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Duplicate => "Такая задача уже есть в очереди. Повторный запуск остановлен.",
+            Self::Exhausted => "Задача несколько раз прерывалась перезапуском Signum. Для продолжения нажмите «Повторить».",
+            Self::BeforeSend => "Задача остановлена до передачи IPA. Для продолжения нажмите «Повторить».",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Target {
     pub udid: Option<String>,
     pub method: String,
     pub download: Option<PathBuf>,
+    pub verified_digest: Option<[u8; 32]>,
+    #[serde(skip)]
+    pub version_unconfirmed: bool,
     pub account: Option<String>,
     /// Catalog cards identify the download by App Store ID.
     pub from_catalog: bool,
     pub preserve_data: bool,
+    pub restore_only: Option<(String, Option<String>)>,
     pub paused: bool,
     /// Once the IPA may have reached iOS, a restart must not submit it again.
     pub manual_retry: bool,
+    pub resume_stop: Option<ResumeStop>,
     pub redirected: bool,
 }
 
 impl Target {
+    pub(super) fn check_restore(&self, udid: &str, bundle: &str, apps: &HashMap<String, InstalledApp>) -> Result<(), String> {
+        let Some((expected, Some(version))) = &self.restore_only else { return Err(INSTALL_UNCONFIRMED.into()) };
+        if !self.preserve_data || expected != bundle || version.trim().is_empty()
+            || !self.udid.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(udid))
+            || !apps.get(bundle).is_some_and(|app| !app.is_placeholder
+                && app.marketing_version.as_deref().map(str::trim) == Some(version.trim())) {
+            return Err("Не удалось подтвердить версию приложения на исходном iPhone. Данные не изменены.".into());
+        }
+        Ok(())
+    }
+
+    fn check_digest(&self, digest: [u8; 32]) -> Result<(), String> {
+        if self.verified_digest.is_some_and(|expected| expected != digest) {
+            return Err("IPA изменился после проверки. Выберите файл заново или повторите загрузку.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn uses_catalog_id(&self, input: &CatalogInstallInput) -> bool {
         self.from_catalog && !self.preserve_data && !input.direct_identifier
     }
@@ -85,7 +125,9 @@ fn persist_target(app: &AppHandle, id: &str, target: &Target, handoff: bool) -> 
         if handoff && record.local_path.is_some() {
             record.delivery = Some(IpaDelivery::Usb);
         }
-        save_cache(app, &cache)?;
+        save_locked_cache(app, cache, &_guard)?;
+    } else {
+        return Err("Не удалось сохранить этап установки. Задача отсутствует в очереди восстановления.".into());
     }
     Ok(())
 }
@@ -100,6 +142,7 @@ pub(super) async fn save_download(
     let mut jobs = state.jobs.lock().await;
     let job = jobs.get_mut(id).ok_or("Установка отменена")?;
     job.target.download = Some(path.to_owned());
+    job.target.verified_digest = None;
     job.target.account = Some(email);
     ensure_not_cancelled(&state, id)?;
     persist(app, id, &job.target)
@@ -116,8 +159,13 @@ pub(super) async fn commit_route(app: &AppHandle, id: &str, expected: Option<&Ta
     ensure_not_cancelled(&state, id)?;
     let job = jobs.get_mut(id).ok_or("Установка отменена")?;
     if expected.is_some_and(|route| !job.target.same_route(route)) { return Ok(false); }
-    job.target.manual_retry = true;
-    persist(app, id, &job.target)?;
+    let mut target = job.target.clone();
+    if expected.is_none() && !target.manual_retry { target.resume_stop = Some(ResumeStop::BeforeSend); }
+    target.manual_retry = true;
+    if job.retry_payload.is_some() {
+        persist(app, id, &target)?;
+    }
+    job.target = target;
     Ok(true)
 }
 
@@ -135,7 +183,7 @@ pub(super) async fn select_waiting(app: &AppHandle, udid: &str) -> Result<(), St
             && job.target.udid.is_none()
         {
             job.target.udid = Some(udid.to_owned());
-            persist(app, &job.id, &job.target)?;
+            if job.retry_payload.is_some() { persist(app, &job.id, &job.target)?; }
         }
     }
     Ok(())
@@ -305,7 +353,7 @@ pub(super) async fn wait_device(
         }
         if job.target.udid.is_none() {
             job.target.udid = Some(info.udid.clone());
-            persist(app, id, &job.target)?;
+            if job.retry_payload.is_some() { persist(app, id, &job.target)?; }
         }
         if let Some(RetryPayload::Catalog(input)) = &job.retry_payload {
             if let (Some(required), Some(current)) = (&input.min_ios, &info.product_version) {
@@ -352,6 +400,12 @@ pub(super) struct IpaContents {
 }
 
 impl IpaContents {
+    pub(super) fn installed_version<'a>(&self, apps: &'a HashMap<String, InstalledApp>) -> Option<&'a str> {
+        let app = apps.get(&self.bundle)?;
+        if app.is_placeholder { return None; }
+        app.marketing_version.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    }
+
     pub(super) fn is_store_ipa(&self) -> bool {
         self.store_license && self.store_metadata.as_ref().is_some_and(|meta| !meta.is_empty())
     }
@@ -431,6 +485,68 @@ fn valid_ipa_entry(name: &str) -> bool {
         !matches!(segment, "" | "." | "..")
             && !(segment.as_bytes().get(1) == Some(&b':') && segment.as_bytes()[0].is_ascii_alphabetic())
     })
+}
+
+pub(super) fn snapshot(apps: Vec<InstalledApp>) -> Option<HashMap<String, InstalledApp>> {
+    let mut result = HashMap::new();
+    for app in apps {
+        if app.bundle_id.trim().is_empty() || result.insert(app.bundle_id.clone(), app).is_some() {
+            return None;
+        }
+    }
+    Some(result)
+}
+
+#[derive(Debug, PartialEq)]
+enum VersionCheck { Match, Mismatch, Unknown }
+
+fn compare_installed(want: &str, previous: Option<&str>, current: Option<&str>) -> VersionCheck {
+    match current {
+        Some(have) if have == want => VersionCheck::Match,
+        Some(have) if previous == Some(have) => VersionCheck::Mismatch,
+        _ => VersionCheck::Unknown,
+    }
+}
+
+async fn unconfirmed(app: &AppHandle, id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut jobs = state.jobs.lock().await;
+    let job = jobs.get_mut(id).ok_or("Установка отменена")?;
+    job.target.version_unconfirmed = true;
+    Ok(())
+}
+
+pub(super) async fn confirm_version(
+    app: &AppHandle, id: &str, ipa: &IpaContents, progress: f64, udid: &str, network: bool,
+) -> Result<(), String> {
+    let Some(want) = ipa.version.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
+        install_diag::mark(id, "version_unknown");
+        return unconfirmed(app, id).await;
+    };
+    install_diag::mark(id, "check_installed_version");
+    update_job(app, id, "install", progress, "Проверяем версию приложения на iPhone…", JobStatus::Running, None).await;
+    let mut previous = None;
+    for attempt in 0..2 {
+        if attempt != 0 { tokio::time::sleep(Duration::from_secs(2)).await; }
+        ensure_not_cancelled(&app.state::<AppState>(), id)?;
+        let apps = installed_snapshot_before_install(app, udid, network).await;
+        ensure_not_cancelled(&app.state::<AppState>(), id)?;
+        let current = apps.as_ref().and_then(|apps| ipa.installed_version(apps));
+        match compare_installed(want, previous.as_deref(), current) {
+            VersionCheck::Match => {
+                install_diag::mark(id, "version_confirmed");
+                return Ok(());
+            }
+            VersionCheck::Mismatch => {
+                install_diag::mark(id, "version_mismatch");
+                let have = current.unwrap_or_default();
+                return Err(format!("На iPhone установлена версия {have}, ожидалась {want}. Проверьте приложение перед повторной установкой."));
+            }
+            VersionCheck::Unknown => previous = current.map(str::to_owned),
+        }
+    }
+    install_diag::mark(id, "version_unconfirmed");
+    unconfirmed(app, id).await
 }
 
 fn inspect<R: Read + Seek>(
@@ -543,7 +659,7 @@ fn inspect<R: Read + Seek>(
     }
     Ok(IpaContents {
         bundle,
-        version: plist_string(dict, &["CFBundleShortVersionString", "CFBundleVersion"]),
+        version: plist_string(dict, &["CFBundleShortVersionString"]),
         digest: digest.finalize().into(),
         min_ios,
         payload_bytes,
@@ -556,6 +672,9 @@ fn inspect<R: Read + Seek>(
 }
 
 fn validate_catalog(ipa: &IpaContents, input: &CatalogInstallInput, target: &Target) -> Result<(), String> {
+    if target.preserve_data && ipa.version.as_deref().is_none_or(|v| v.trim().is_empty()) {
+        return Err("В IPA не указана версия приложения. Откат с сохранением данных остановлен до установки.".into());
+    }
     let catalog = target.uses_catalog_id(input);
     let by_store_id = catalog || is_placeholder_bundle_id(&input.bundle_id);
     if !by_store_id && !ipa.bundle.eq_ignore_ascii_case(&input.bundle_id) {
@@ -639,18 +758,38 @@ pub(super) async fn verify(
     ensure_not_cancelled(&state, id)?;
     let mut jobs = state.jobs.lock().await;
     let job = jobs.get_mut(id).ok_or("Установка отменена")?;
-    let Some(RetryPayload::Catalog(input)) = &job.retry_payload else { return result };
+    let catalog = match &job.retry_payload {
+        Some(RetryPayload::Catalog(input)) => Some(input),
+        Some(RetryPayload::Local(..)) => None,
+        _ => return result,
+    };
     let verified = match result.and_then(|verified| {
-        install_diag::observe(id, "catalog_metadata", validate_catalog(&verified.ipa, input, &job.target))?;
+        install_diag::observe(id, "check_digest", job.target.check_digest(verified.ipa.digest))?;
+        if let Some(input) = catalog {
+            install_diag::observe(id, "catalog_metadata", validate_catalog(&verified.ipa, input, &job.target))?;
+        }
         Ok(verified)
     }) {
         Ok(verified) => verified,
         Err(error) => {
-            job.target.download = None;
-            persist(app, id, &job.target)?;
+            if catalog.is_some() && !is_job_cancelled(&state, id) {
+                job.target.download = None;
+                job.target.verified_digest = None;
+                persist(app, id, &job.target)?;
+            }
             return Err(error);
         }
     };
+    if job.target.verified_digest.is_none() {
+        let mut checkpoint = job.target.clone();
+        checkpoint.verified_digest = Some(verified.ipa.digest);
+        persist(app, id, &checkpoint)?;
+        job.target = checkpoint;
+        install_diag::mark(id, "ipa_checkpoint");
+    } else {
+        install_diag::mark(id, "ipa_revalidated");
+    }
+    let Some(input) = catalog else { return Ok(verified) };
     let bundle = &verified.ipa.bundle;
     if !job.target.preserve_data && (job.target.from_catalog || is_placeholder_bundle_id(&input.bundle_id)) {
         job.subtitle = bundle.clone();
@@ -681,6 +820,55 @@ mod tests {
 
     const A: &str = "00008030-0000000000000001";
     const B: &str = "00008030-0000000000000002";
+
+    #[test]
+    fn verified_checkpoint_survives_restart_and_rejects_replaced_ipa() {
+        let mut target: Target = serde_json::from_str("{}").unwrap();
+        assert!(target.check_digest([1; 32]).is_ok());
+        target.verified_digest = Some([1; 32]);
+        target.manual_retry = true;
+        let restored: Target = serde_json::from_slice(&serde_json::to_vec(&target).unwrap()).unwrap();
+        assert!(restored.manual_retry);
+        assert!(restored.check_digest([1; 32]).is_ok());
+        assert!(restored.check_digest([2; 32]).is_err());
+    }
+
+    #[test]
+    fn restore_only_requires_same_phone_bundle_and_version() {
+        let target = Target { preserve_data: true, udid: Some(A.into()),
+            restore_only: Some(("app".into(), Some("1".into()))), ..Target::default() };
+        let mut apps = snapshot(vec![InstalledApp { bundle_id: "app".into(), name: None,
+            marketing_version: Some("1".into()), version: Some("1".into()), app_store_id: None, is_placeholder: false }]).unwrap();
+        assert!(target.check_restore(A, "app", &apps).is_ok());
+        assert!(target.check_restore(B, "app", &apps).is_err());
+        assert!(target.check_restore(A, "other", &apps).is_err());
+        apps.get_mut("app").unwrap().marketing_version = Some("2".into());
+        assert!(target.check_restore(A, "app", &apps).is_err());
+        apps.get_mut("app").unwrap().marketing_version = None;
+        assert!(target.check_restore(A, "app", &apps).is_err());
+    }
+
+    #[test]
+    fn stale_or_unavailable_version_is_not_a_confirmed_mismatch() {
+        assert_eq!(compare_installed("2", None, Some("1")), VersionCheck::Unknown);
+        assert_eq!(compare_installed("2", Some("1"), None), VersionCheck::Unknown);
+        assert_eq!(compare_installed("2", Some("1"), Some("3")), VersionCheck::Unknown);
+        assert_eq!(compare_installed("2", Some("1"), Some("2")), VersionCheck::Match);
+        assert_eq!(compare_installed("2", Some("1"), Some("1")), VersionCheck::Mismatch);
+    }
+
+    #[test]
+    fn installed_version_requires_one_real_app_and_marketing_version() {
+        let ipa = inspect(Cursor::new(archive("Payload/App.app", "Program", None)), &AtomicBool::new(false)).unwrap();
+        let mut app = InstalledApp { bundle_id: ipa.bundle.clone(), name: None, marketing_version: None,
+            version: Some("42".into()), app_store_id: None, is_placeholder: false };
+        assert_eq!(ipa.installed_version(&snapshot(vec![app.clone()]).unwrap()), None);
+        app.marketing_version = Some("1.2".into());
+        assert_eq!(ipa.installed_version(&snapshot(vec![app.clone()]).unwrap()), Some("1.2"));
+        assert!(snapshot(vec![app.clone(), app.clone()]).is_none());
+        app.is_placeholder = true;
+        assert_eq!(ipa.installed_version(&snapshot(vec![app]).unwrap()), None);
+    }
 
     #[test]
     fn no_implicit_first_device_or_substitution_on_reconnect() {
@@ -861,6 +1049,19 @@ mod tests {
         })).unwrap();
         let target = Target { from_catalog: true, account: Some("OWNER@example.invalid".into()), ..Target::default() };
         (ipa, input, target)
+    }
+
+    #[test]
+    fn data_restore_requires_a_verifiable_version_before_install() {
+        let (mut ipa, mut input, mut target) = catalog_app();
+        input.bundle_id = ipa.bundle.clone();
+        target.preserve_data = true;
+        ipa.version = Some("1.0".into());
+        assert!(validate_catalog(&ipa, &input, &target).is_ok());
+        for version in [None, Some("  ".to_string())] {
+            ipa.version = version;
+            assert!(validate_catalog(&ipa, &input, &target).is_err());
+        }
     }
 
     #[test]

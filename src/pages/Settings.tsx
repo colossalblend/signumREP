@@ -4,6 +4,7 @@ import { ArrowLeftRight, Palette, ChevronRight, ClipboardCopy, Cloud, Database, 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate, useSearchParams } from "react-router-dom";
 import BonjourNotice from "../components/BonjourNotice";
+import { DiagnosticCenter, CleanupSummary } from "../components/DiagnosticCenter";
 import PageHeader from "../components/PageHeader";
 import SettingsTransfer from "../components/SettingsTransfer";
 import ToggleSwitch from "../components/ToggleSwitch";
@@ -927,6 +928,7 @@ export default function Settings() {
             <button className="btn-secondary flex-1" onClick={() => void clear()}><Trash2 size={15} />Очистить</button>
             <button className="btn-secondary flex-1" onClick={() => void update()}><RefreshCw size={15} />Проверить</button>
           </div>
+          <CleanupSummary />
           {isWindowsClient() && (
             <div className="mt-3 rounded-xl border border-white/[0.06] bg-black/10 p-4">
               <div className="flex items-start gap-3">
@@ -989,7 +991,7 @@ export default function Settings() {
       </section>
 
       <section className="panel mt-5 p-6">
-          <SectionTitle icon={<FileText />} title="Запись для поддержки" />
+        <SectionTitle icon={<FileText />} title="Диагностика и поддержка" />
           <div className="mt-4 flex items-center justify-between gap-4">
             <span className="min-w-0">
               <span className="block text-xs font-medium">Автоматические отчёты</span>
@@ -1002,8 +1004,8 @@ export default function Settings() {
               aria-label="Автоматические отчёты" />
           </div>
         <p className="mt-3 text-xs leading-5 text-slate-500">
-          Если проблему нужно показать прямо сейчас — включите запись вручную, повторите её и отправьте отчёт.
-          Если отправка не выйдет — сохраните отчёт на компьютер.
+          {diagActive ? "Идёт ручная запись. Повторите проблему и остановите запись для просмотра отчёта."
+            : "Запустите ручную запись, повторите проблему и остановите запись. Перед отправкой проверьте содержимое отчёта."}
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <button
@@ -1011,7 +1013,7 @@ export default function Settings() {
             className="btn-secondary flex-1"
             disabled={busy || diagBusy || diagActive}
             onClick={() => {
-              if (!window.confirm("Signum перезапустится и начнёт запись. Продолжить?")) return;
+              if (!window.confirm(`${diagHasLog ? "Предыдущий ручной отчёт будет заменён. " : ""}Signum перезапустится и начнёт запись. Продолжить?`)) return;
               setDiagBusy(true);
               void command("start_diag_recording").catch(e => {
                 setDiagBusy(false);
@@ -1031,6 +1033,7 @@ export default function Settings() {
               try {
                 await command("stop_diag_recording");
                 setDiagActive(false);
+                setDiagHasLog(true);
                 setMessage("Запись остановлена. Отчёт на компьютере — его можно отправить или сохранить.");
               } catch (e) {
                 setMessage(errorMessage(e));
@@ -1041,27 +1044,6 @@ export default function Settings() {
           >
             <Square size={16} />
             Остановить
-          </button>
-          <button
-            type="button"
-            className="btn-primary flex-1"
-            disabled={busy || diagBusy || (!diagActive && !diagHasLog)}
-            onClick={async () => {
-              setDiagBusy(true);
-              try {
-                await command("send_diag_log");
-                setDiagActive(false);
-                setDiagHasLog(false);
-                setMessage("Отчёт отправлен. Запись выключена.");
-              } catch (e) {
-                setMessage(`${errorMessage(e)} Можно сохранить отчёт на компьютер.`);
-              } finally {
-                setDiagBusy(false);
-              }
-            }}
-          >
-            {diagBusy && diagActive ? <LoaderCircle size={16} className="animate-spin" /> : <Cloud size={16} />}
-            Отправить отчёт
           </button>
           <button
             type="button"
@@ -1085,9 +1067,11 @@ export default function Settings() {
             }}
           >
             <Save size={16} />
-            Скачать отчёт
+            Сохранить журнал на компьютер
           </button>
         </div>
+        <DiagnosticCenter active={diagActive} hasLog={diagHasLog} busy={busy || diagBusy}
+          setBusy={setDiagBusy} setHasLog={setDiagHasLog} automatic={settings.auto_diag_opt_in} />
       </section>
 
       <section className="panel mt-5 overflow-hidden p-0">

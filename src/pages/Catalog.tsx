@@ -19,6 +19,8 @@ import CachedImage from "../components/CachedImage";
 import { refreshFeed } from "../lib/catalogFeed";
 import AccountPurchase from "../components/AccountPurchase";
 import { useDownloadAccount } from "../components/DownloadAccount";
+import { readAppleAuth, useAppleProfiles } from "../lib/appleAccounts";
+import { iosSupport, newestCompatible } from "../lib/catalogVersions";
 import { useCatalogExport } from "../components/ExistingExport";
 import { matchesStoreTarget, parseStoreTarget } from "../lib/storeSearch";
 import { startupReady } from "../lib/startup";
@@ -53,6 +55,7 @@ import type {
   AccountRestoreVersion,
   AppActivation,
   AppStoreVersion,
+  AppStoreVersionsPage,
   BankKey,
   CatalogApp,
   CatalogBanner,
@@ -127,6 +130,7 @@ export default function Catalog() {
 
 function AccountCatalog() {
   const download = useDownloadAccount();
+  const { accounts } = useAppleProfiles();
   const ipaExport = useCatalogExport();
   const [apps, setApps] = useState<CatalogApp[]>([]);
   const [groups, setGroups] = useState<CatalogGroup[]>([]);
@@ -187,24 +191,39 @@ function AccountCatalog() {
   const VERSIONS_PAGE = 12;
                                                                       
   const offerRequestRef = useRef<AbortController | null>(null);
+  const previewRequest = useRef<AbortController | null>(null);
+  const previewCard = useCallback((app: CatalogApp | null) => {
+    previewRequest.current?.abort();
+    previewRequest.current = null;
+    if (!app || app.testflight?.url || app.id === TOUR_APP_ID || offerRequestRef.current
+      || document.documentElement.classList.contains("lite") || !navigator.onLine) return;
+    const request = new AbortController();
+    previewRequest.current = request;
+    const timer = window.setTimeout(() => {
+      void catalogCommand("prefetch_catalog_detail", { appId: app.id }, request.signal).catch(() => undefined);
+    }, 350);
+    request.signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+  }, []);
+  useEffect(() => () => previewCard(null), [previewCard]);
   const versionsRequestRef = useRef(0);
   const versionsController = useRef<AbortController | null>(null);
-  useEffect(() => {
-    if (!offer) {
-      ++versionsRequestRef.current;
-      versionsController.current?.abort();
-    }
-  }, [offer]);
-  useEffect(() => () => {
+  const activeAdam = useRef("");
+  const firstPages = useRef(new Map<string, AppStoreVersionsPage & { savedAt: number }>());
+  const manualVersion = useRef("");
+  const [checkingVersions, setCheckingVersions] = useState(false);
+  const [versionNotice, setVersionNotice] = useState("");
+  const cancelVersions = useCallback(() => {
     ++versionsRequestRef.current;
     versionsController.current?.abort();
+    versionsController.current = null;
+    const appId = activeAdam.current;
+    activeAdam.current = "";
+    if (appId) void command("cancel_version_requests", { appId }).catch(reason => console.warn("cancel_version_requests", reason));
   }, []);
-  // Число версий в последнем ответе (-1 — ещё грузится): по нему prefetch
-  // решает, надо ли перечитать список после получения лицензии.
-  const versionsCountRef = useRef(-1);
-  // App Store ID, для которого лицензию уже запросили в этом окне, — чтобы
-  // «Обновить» и повторные открытия не запускали второй purchase.
-  const prefetchedAdamRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!offer || offer.app_id === TOUR_APP_ID) cancelVersions();
+  }, [offer, cancelVersions]);
+  useEffect(() => cancelVersions, [cancelVersions]);
   const [licenseStatus, setLicenseStatus] = useState<LicensePrefetchStatus | null>(null);
   const versionsOffsetRef = useRef(0);
   const [activation, setActivation] = useState<{ appTitle: string; data: AppActivation } | null>(null);
@@ -220,6 +239,9 @@ function AccountCatalog() {
   }, [tourDemo]);
   // В обучении телефон не подключён, поэтому совместимость показываем на демо-iOS.
   const deviceIosUi = tourDemo ? TOUR_DEVICE_IOS : deviceIos;
+  const shownMinimum = chosenVersion ? chosenVersion.minIos : offer?.min_ios;
+  const shownDevice = deviceIosUi || offer?.device_ios;
+  const shownSupport = iosSupport(shownDevice, shownMinimum);
 
   // Обучение печатает запрос в общую строку и показывает демо-результаты App Store.
   const [tourTyped, setTourTyped] = useState("");
@@ -262,16 +284,21 @@ function AccountCatalog() {
   }, [stopRequest]);
 
   useEffect(() => {
-    if (tourDemo || (!detailLoading && !appRestoreOpen)) return;
+    if (tourDemo || rollbackOpen || (!detailLoading && !appRestoreOpen && !offer)) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open]")) return;
       event.preventDefault();
       event.stopPropagation();
+      if (!detailLoading && !appRestoreOpen) {
+        setOffer(null);
+        setResolveError("");
+        return;
+      }
       closeDetail();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [tourDemo, detailLoading, appRestoreOpen, closeDetail]);
+  }, [tourDemo, detailLoading, appRestoreOpen, closeDetail, offer, rollbackOpen]);
 
   // The walkthrough drives this page's real sheet instead of drawing a replica,
   // using local demo data so nothing is asked of Apple.
@@ -399,25 +426,31 @@ function AccountCatalog() {
   async function pickVersionForDevice(selected: CatalogInstallOffer) {
     const adamId = selected.app_store_id?.trim();
     if (!adamId || !deviceIos || fitBusy) return;
+    const request = versionsRequestRef.current;
+    const known = newestCompatible(appStoreVersions, deviceIos);
     setFitBusy(true);
+    setVersionNotice("");
     setVersionsError("");
     try {
-      const found = await command<AppStoreVersion | null>("find_app_store_version_for_device", {
+      const found = known ?? await command<AppStoreVersion | null>("find_app_store_version_for_device", {
         input: { adamId, deviceIos },
       });
-      if (!found) {
-        setVersionsError(`Ни одна версия из покупок не запустится на iOS ${deviceIos}.`);
+      if (request !== versionsRequestRef.current) return;
+      if (!found || iosSupport(deviceIos, found.minIos) !== true) {
+        setVersionNotice(`Для iOS ${deviceIos} нет версий с подтверждённой совместимостью.`);
         return;
       }
       setAppStoreVersions(prev => prev.some(item => item.externalVersionId === found.externalVersionId)
         ? prev.map(item => item.externalVersionId === found.externalVersionId ? { ...item, ...found } : item)
-        : [found, ...prev]);
+        : found.isLatest ? [found, ...prev] : [...prev, found]);
       setChosenVersion(found);
+      setVersionsVisibleCount(count => Math.max(count, appStoreVersions.length + 1));
+      setVersionNotice(`Выбрана последняя из подтверждённых для iOS ${deviceIos}: ${formatAppStoreVersionLabel(found.version, found.externalVersionId)}.`);
       setVersionsSearch("");
     } catch (e) {
-      setVersionsError(errorMessage(e));
+      if (request === versionsRequestRef.current) setVersionNotice(errorMessage(e));
     } finally {
-      setFitBusy(false);
+      if (request === versionsRequestRef.current) setFitBusy(false);
     }
   }
 
@@ -495,7 +528,9 @@ function AccountCatalog() {
   }
 
   async function openInstallOffer(app: CatalogApp, card?: HTMLElement) {
-    if (offerRequestRef.current) return;
+    previewCard(null);
+    if (offerRequestRef.current) closeDetail();
+    cancelVersions();
     capture(card);
     logUi("открыл приложение", `${app.title} · ${app.id}`);
     // Nothing to resolve, download or sign for a TestFlight title: the invite
@@ -511,7 +546,6 @@ function AccountCatalog() {
     }
     const request = new AbortController();
     offerRequestRef.current = request;
-    ++versionsRequestRef.current;
     setAppStoreVersions([]);
     setChosenVersion(null);
     setVersionsError("");
@@ -584,43 +618,19 @@ function AccountCatalog() {
     }
   }
 
-  // Лицензию бесплатного приложения берём сразу, вместе со списком версий
-  // (как в поиске App Store): установка и скачивание потом не ждут шаг
-  // «Привязка к Apple ID», а у ещё не купленного приложения появляются
-  // версии. Платные бэкенд сам не покупает. iPhone здесь не нужен.
-  function prefetchLicense(selected: CatalogInstallOffer) {
-    const adamId = selected.app_store_id?.trim();
-    if (!adamId || selected.app_id === TOUR_APP_ID || selected.source !== "app_store" || !selected.in_store) return;
-    if (prefetchedAdamRef.current === adamId) return;
-    prefetchedAdamRef.current = adamId;
-    setLicenseStatus(null);
-    const request = versionsRequestRef.current;
-    void prefetchAppLicense(adamId)
-      .then(status => {
-        if (prefetchedAdamRef.current !== adamId) return;
-        setLicenseStatus(status);
-        if (status !== "acquired" || request !== versionsRequestRef.current) return;
-        // Список был пуст, потому что приложения не было в покупках, —
-        // теперь оно есть, перечитываем.
-        if (versionsCountRef.current === 0) void loadAppStoreVersions(selected, true);
-      })
-      .catch(() => {
-        // Не вышло — не страшно: задача установки/скачивания попробует сама.
-        if (prefetchedAdamRef.current === adamId) prefetchedAdamRef.current = null;
-      });
-  }
-
   async function loadAppStoreVersions(selected: CatalogInstallOffer, refresh = false) {
     logUi("запросил версии", `${selected.title} · ${selected.app_store_id ?? "без id"}`);
-    const request = ++versionsRequestRef.current;
-    versionsController.current?.abort();
+    cancelVersions();
+    const request = versionsRequestRef.current;
     const { signal } = versionsController.current = new AbortController();
-    if (!selected.app_store_id?.trim()) return;
-    versionsCountRef.current = -1;
-    if (!refresh && prefetchedAdamRef.current !== selected.app_store_id.trim()) {
-      setLicenseStatus(null);
-    }
-    setVersionsLoading(true);
+    const adamId = selected.app_store_id?.trim();
+    setCheckingVersions(false);
+    setFitBusy(false);
+    setVersionNotice("");
+    activeAdam.current = adamId ?? "";
+    manualVersion.current = "";
+    setLicenseStatus(null);
+    setVersionsLoading(!!adamId);
     setVersionsLoadingMore(false);
     setIosLoadingIds(new Set());
     setVersionsError("");
@@ -631,31 +641,62 @@ function AccountCatalog() {
     setVersionsTotal(0);
     setVersionsVisibleCount(VERSIONS_PAGE);
     setVersionsSearch("");
-    // Сначала отправляем запрос списка версий, потом prefetch: оба ходят
-    // через ipatool, и список не должен ждать за покупкой лицензии.
-    const pageRequest = fetchAppStoreVersions(selected.app_store_id, {
-      refresh, signal, onStarted: refresh ? undefined : () => prefetchLicense(selected),
-    });
+    if (!adamId) return;
+    let cached: AppStoreVersionsPage | undefined;
+    if (selected.app_id !== TOUR_APP_ID && selected.source === "app_store" && selected.in_store) {
+      void prefetchAppLicense(adamId, signal).then(status => {
+        if (!signal.aborted && request === versionsRequestRef.current) setLicenseStatus(status);
+      }).catch(() => undefined);
+    }
     try {
-      const page = await pageRequest;
+      const auth = await readAppleAuth().catch(() => null);
+      if (signal.aborted) return;
+      const email = auth?.authenticated && (auth.accounts.find(account => account.active)?.email ?? auth.email);
+      const region = email && accounts.find(profile => profile.active && profile.email.toLowerCase() === email.toLowerCase())?.iso2;
+      const key = email ? `${email.trim().toLowerCase()}:${region || ""}:${adamId}` : "";
+      const pages = firstPages.current;
+      if (key && (refresh || performance.now() - (pages.get(key)?.savedAt ?? 0) > 900_000)) pages.delete(key);
+      cached = key && !refresh ? pages.get(key) : undefined;
+      if (cached) {
+        setAppStoreVersions(cached.versions);
+        setChosenVersion(cached.versions.find(version => version.isLatest) ?? cached.versions[0]);
+        setVersionsTotal(cached.total);
+        setCheckingVersions(true);
+        setVersionsLoading(false);
+      }
+      const page = await fetchAppStoreVersions(adamId, { refresh, signal });
       if (request !== versionsRequestRef.current) return;
-      const versions = await namedAppStoreVersions(selected.app_store_id, page.versions || [], signal);
+      const named = await namedAppStoreVersions(adamId, page.versions || [], signal);
       if (request !== versionsRequestRef.current) return;
+      const versions = named.map(version => {
+        const minimum = !version.minIos && cached?.versions.find(item => item.externalVersionId === version.externalVersionId)?.minIos;
+        return minimum ? { ...version, minIos: minimum } : version;
+      });
+      if (key) {
+        pages.delete(key);
+        if (versions.length) pages.set(key, { ...page, versions, savedAt: performance.now() });
+        if (pages.size > 32) pages.delete(pages.keys().next().value!);
+      }
       versionsOffsetRef.current = page.offset + (page.versions || []).length;
       setAppStoreVersions(versions);
-      versionsCountRef.current = versions.length;
       setVersionsHasMore(!!page.hasMore);
       setVersionsTotal(page.total || versions.length);
-      setChosenVersion(versions.find(version => version.isLatest) ?? versions[0] ?? null);
-      void loadVersionIos(selected.app_store_id, versions, request);
+      setChosenVersion(versions.find(version => version.externalVersionId === manualVersion.current)
+        ?? versions.find(version => version.isLatest) ?? versions[0] ?? null);
+      void loadVersionIos(adamId, versions, request, key);
     } catch (e) {
-      if (request === versionsRequestRef.current) setVersionsError(errorMessage(e));
+      if (request !== versionsRequestRef.current) return;
+      if (cached) setVersionNotice(`Показаны сохранённые версии. Не удалось обновить: ${errorMessage(e)}`);
+      else setVersionsError(errorMessage(e));
     } finally {
-      if (request === versionsRequestRef.current) setVersionsLoading(false);
+      if (request === versionsRequestRef.current) {
+        setVersionsLoading(false);
+        setCheckingVersions(false);
+      }
     }
   }
 
-  async function loadVersionIos(adamId: string, versions: AppStoreVersion[], request: number) {
+  async function loadVersionIos(adamId: string, versions: AppStoreVersion[], request: number, key?: string) {
     const ids = versions.filter(version => !version.minIos).map(version => version.externalVersionId);
     if (!ids.length) return;
     setIosLoadingIds(previous => new Set([...previous, ...ids]));
@@ -663,6 +704,8 @@ function AccountCatalog() {
       if (request !== versionsRequestRef.current) return;
       const update = (version: AppStoreVersion) => values[version.externalVersionId]
         ? { ...version, minIos: values[version.externalVersionId] } : version;
+      const page = key && firstPages.current.get(key);
+      if (page) page.versions = page.versions.map(update);
       setAppStoreVersions(previous => previous.map(update));
       setChosenVersion(previous => previous ? update(previous) : null);
       setIosLoadingIds(previous => new Set([...previous].filter(id => !values[id])));
@@ -739,7 +782,7 @@ function AccountCatalog() {
       bundle_id: selected.bundle_id,
       app_store_id: selected.app_store_id,
       in_store: selected.in_store,
-      min_ios: selected.min_ios,
+      min_ios: chosenVersion ? chosenVersion.minIos : selected.min_ios,
       version: chosenVersion?.version ?? selected.version,
       external_version_id: chosenVersion?.externalVersionId,
       already_owned: versionConfirmedOnAccount,
@@ -795,7 +838,8 @@ function AccountCatalog() {
     queueBusyRef.current = true;
     setQueueBusy(true);
     try {
-      const email = await download.choose();
+      const email = await download.choose({ id: selected.app_store_id ?? undefined,
+        owned: versionConfirmedOnAccount || licenseStatus === "cached" });
       if (!email) return;
       const queued = await ipaExport.enqueue({
         export_account: email,
@@ -803,10 +847,10 @@ function AccountCatalog() {
         bundle_id: selected.bundle_id,
         app_store_id: selected.app_store_id,
         in_store: selected.in_store,
-        min_ios: selected.min_ios,
+        min_ios: chosenVersion ? chosenVersion.minIos : selected.min_ios,
         version: chosenVersion?.version ?? selected.version,
         external_version_id: chosenVersion?.externalVersionId,
-        already_owned: versionConfirmedOnAccount,
+        already_owned: download.isOriginal(email) && versionConfirmedOnAccount,
         temporary_us_region: temporaryUsRegion,
       }, selected.icon_url);
       if (!queued) return;
@@ -857,8 +901,7 @@ function AccountCatalog() {
   const filteredByCompatibility = useMemo(() => {
     if (compatibilityFilter === "all" || !deviceIos) return filteredByGroup;
     return filteredByGroup.filter(app => {
-      const compatible = !app.min_ios || compareIos(deviceIos, app.min_ios);
-      return compatibilityFilter === "compatible" ? compatible : !compatible;
+      return iosSupport(deviceIos, app.min_ios) === (compatibilityFilter === "compatible");
     });
   }, [compatibilityFilter, deviceIos, filteredByGroup]);
 
@@ -1236,12 +1279,14 @@ function AccountCatalog() {
                   {favoriteApps.map(app => (
                     <AppCard
                       key={`fav-${app.id}`}
+                      onPreview={previewCard}
                       app={app}
                       favorite
                       onToggleFavorite={onCardFavorite}
                       selectable={selectMode}
                       selected={selectedIds.has(app.id)}
                       onClick={onCardClick}
+                      onOpen={onStoreCatalogCardClick}
                     />
                   ))}
                 </div>
@@ -1260,12 +1305,14 @@ function AccountCatalog() {
                       <AppCard
                         key={app.id}
                         app={app}
+                        onPreview={previewCard}
                         dataTour={app.id === TOUR_APP_ID ? "catalog-demo-card" : undefined}
                         favorite={favorites.includes(app.id)}
                         onToggleFavorite={onCardFavorite}
                         selectable={selectMode}
                         selected={selectedIds.has(app.id)}
                         onClick={onCardClick}
+                        onOpen={onStoreCatalogCardClick}
                       />
                     ))}
                   </div>
@@ -1276,14 +1323,16 @@ function AccountCatalog() {
             <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-4">
               {visibleApps.map(app => (
                 <AppCard
-                  key={app.id}
-                  app={app}
-                  dataTour={app.id === TOUR_APP_ID ? "catalog-demo-card" : undefined}
+                    key={app.id}
+                    app={app}
+                    onPreview={previewCard}
+                    dataTour={app.id === TOUR_APP_ID ? "catalog-demo-card" : undefined}
                   favorite={favorites.includes(app.id)}
                   onToggleFavorite={onCardFavorite}
                   selectable={selectMode}
                   selected={selectedIds.has(app.id)}
                   onClick={onCardClick}
+                  onOpen={onStoreCatalogCardClick}
                 />
               ))}
             </div>
@@ -1470,7 +1519,7 @@ function AccountCatalog() {
                             {item.in_store && <span className="rounded-lg bg-emerald-400/10 px-2 py-1 text-[10px] font-bold uppercase text-emerald-300">App Store</span>}
                             {!item.in_store && <span className="rounded-lg bg-slate-400/10 px-2 py-1 text-[10px] font-bold uppercase text-slate-400">Не в Store</span>}
                             {item.installed_on_device && <span className="rounded-lg bg-sky-400/10 px-2 py-1 text-[10px] font-bold uppercase text-sky-300">Установлено</span>}
-                            {item.device_compatible === true && <span className="rounded-lg bg-emerald-400/10 px-2 py-1 text-[10px] font-bold uppercase text-emerald-300">Подходит</span>}
+                            {item.device_compatible === true && iosSupport(appRestoreScan.device_ios || deviceIos, item.min_ios) === true && <span className="rounded-lg bg-emerald-400/10 px-2 py-1 text-[10px] font-bold uppercase text-emerald-300">Подходит</span>}
                             {item.device_compatible === false && <span className="rounded-lg bg-amber-400/10 px-2 py-1 text-[10px] font-bold uppercase text-amber-300">Не запустится</span>}
                             {item.device_compatible == null && appRestoreScan.device_ios && <span className="text-[10px] text-slate-600">—</span>}
                           </div>
@@ -1526,16 +1575,16 @@ function AccountCatalog() {
                 )}
                 <div>
                   <h2 className="text-xl font-bold">{offer.app_title}</h2>
-                  <p className="mt-1 text-xs text-muted">{offer.title !== offer.app_title && `${offer.title} · `}{formatVersionWithIos(availableRelease(offer.version, chosenVersion) ?? undefined, offer.min_ios)}</p>
-                  {(offer.device_ios || deviceIos) && offer.min_ios && (
+                  <p className="mt-1 text-xs text-muted">{offer.title !== offer.app_title && `${offer.title} · `}{formatVersionWithIos(availableRelease(offer.version, chosenVersion) ?? undefined, shownMinimum)}</p>
+                  {shownDevice && (
                     <p className={`mt-1 flex items-center gap-1 text-[11px] ${
-                      offer.device_compatible === false || !compareIos(offer.device_ios || deviceIos || "", offer.min_ios)
+                      shownSupport === false
                         ? "text-amber-300"
                         : "text-slate-600"
                     }`}>
                       <Smartphone size={12} />
-                      iPhone iOS {offer.device_ios || deviceIos}
-                      {offer.device_compatible === false || !compareIos(offer.device_ios || deviceIos || "", offer.min_ios)
+                      iPhone iOS {shownDevice}
+                      {shownSupport === null ? " · совместимость неизвестна" : !shownSupport
                         ? " · не поддерживает эту версию"
                         : " · совместимо"}
                     </p>
@@ -1568,14 +1617,13 @@ function AccountCatalog() {
               </div>
             )}
 
-            {(offer.device_compatible === false || (deviceIos && offer.min_ios && !compareIos(deviceIos, offer.min_ios))) && (
+            {shownSupport === false && (
               <div className="mt-4 flex items-start gap-3 rounded-xl border border-amber-400/25 bg-amber-400/10 p-4">
                 <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-300" />
                 <div>
                   <div className="text-sm font-semibold text-amber-100">iPhone не поддерживает это приложение</div>
                   <p className="mt-1 text-xs leading-5 text-amber-100/80">
-                    Нужна iOS {offer.min_ios}
-                    {(offer.device_ios || deviceIos) ? `, у вас ${offer.device_ios || deviceIos}` : ""}.
+                    Нужна iOS {shownMinimum}, у вас {shownDevice}.
                     Установить можно, но приложение на этом телефоне не запустится.
                   </p>
                 </div>
@@ -1602,24 +1650,25 @@ function AccountCatalog() {
                   )}
                 </span>
                 <span className="flex items-center gap-3">
-                  {deviceIos && offer.app_store_id && (
+                  {!tourDemo && deviceIos && offer.app_store_id && (
                     <button
                       className="text-[11px] text-brand-300 hover:text-white disabled:opacity-50"
-                      disabled={fitBusy || versionsLoading}
+                      disabled={fitBusy || versionsLoading || checkingVersions || versionsLoadingMore}
                       onClick={() => void pickVersionForDevice(offer)}
                     >
-                      {fitBusy ? "Подбираем…" : "Подобрать под мой iPhone"}
+                      {fitBusy ? "Подбираем…" : "Последняя для моего iPhone"}
                     </button>
                   )}
                   <button
                     className="text-[11px] text-brand-300 hover:text-white disabled:opacity-50"
-                    disabled={versionsLoading || !offer.app_store_id}
+                    disabled={tourDemo || versionsLoading || checkingVersions || !offer.app_store_id}
                     onClick={() => void loadAppStoreVersions(offer, true)}
                   >
                     Обновить
                   </button>
                 </span>
               </div>
+              {(checkingVersions || versionNotice) && <p role="status" className="mt-2 text-xs text-muted">{checkingVersions ? "Показаны сохранённые версии. Проверяем обновления…" : versionNotice}</p>}
               {versionsLoading ? (
                 <div className="mt-3 flex items-center gap-2 text-xs text-slate-500">
                   <LoaderCircle size={14} className="animate-spin text-brand-300" />
@@ -1702,7 +1751,8 @@ function AccountCatalog() {
                                 type="radio"
                                 name="app-store-version"
                                 checked={chosenVersion?.externalVersionId === version.externalVersionId}
-                                onChange={() => setChosenVersion(version)}
+                                disabled={fitBusy}
+                                onChange={() => { manualVersion.current = version.externalVersionId; setChosenVersion(version); setVersionNotice(""); }}
                               />
                               <span className="min-w-0 truncate">
                                 {formatAppStoreVersionLabel(version.version, version.externalVersionId)}
@@ -1716,10 +1766,11 @@ function AccountCatalog() {
                             </span>
                             <span className="flex shrink-0 items-center gap-2">
                               {version.minIos && (
-                                deviceIosUi && !compareIos(deviceIosUi, version.minIos)
+                                iosSupport(deviceIosUi, version.minIos) === false
                                   ? <span className="text-rose-300">Не запустится · {formatMinIos(version.minIos)}</span>
                                   : <span className="text-slate-500">{formatMinIos(version.minIos)}</span>
                               )}
+                              {!version.minIos && !iosLoadingIds.has(version.externalVersionId) && <span className="text-muted">Мин. iOS неизвестна</span>}
                               {!version.minIos && iosLoadingIds.has(version.externalVersionId) && (
                                 <span className="inline-flex items-center gap-1 text-slate-500" role="status">
                                   <LoaderCircle size={12} className="animate-spin" />iOS…
@@ -1765,7 +1816,7 @@ function AccountCatalog() {
               <button
                 data-tour="sheet-install"
                 className="btn-primary w-full"
-                disabled={catalogActionDisabled || versionsLoading || queueBusy}
+                disabled={catalogActionDisabled || versionsLoading || checkingVersions || fitBusy || queueBusy}
                 onClick={() => void queueInstall(offer)}
               >
                 <Smartphone size={15} />
@@ -1781,7 +1832,7 @@ function AccountCatalog() {
                 <button
                   type="button"
                   className="btn-secondary w-full"
-                  disabled={queueBusy}
+                  disabled={queueBusy || checkingVersions || fitBusy}
                   onClick={() => setRollbackOpen(true)}
                 >
                   <History size={15} />Откат версии
@@ -1793,7 +1844,7 @@ function AccountCatalog() {
                 /* Пока версии не загружены, скачивать нечего: подтверждённой
                    версии ещё нет, и задача повисала бы в очереди до конца
                    опроса — со стороны это выглядело зависанием. */
-                disabled={(catalogActionDisabled && !offer.in_store) || versionsLoading || queueBusy}
+                disabled={(catalogActionDisabled && !offer.in_store) || versionsLoading || checkingVersions || fitBusy || queueBusy}
                 onClick={() => void queueExport(offer)}
               >
                 <Download size={15} />
@@ -1864,7 +1915,7 @@ function AccountCatalog() {
             bundle_id: offer.bundle_id,
             app_store_id: offer.app_store_id,
             in_store: offer.in_store,
-            min_ios: version.minIos ?? offer.min_ios,
+            min_ios: version.minIos,
             version: version.version,
             external_version_id: version.externalVersionId,
             already_owned: offer.source === "restore" || version.alreadyOwned === true,
@@ -1892,17 +1943,6 @@ function AccountCatalog() {
   );
 }
 
-function compareIos(deviceIos: string, minIos: string): boolean {
-  const parts = (value: string) => value.split(/\D+/).filter(Boolean).map(v => Number.parseInt(v, 10) || 0);
-  const a = parts(deviceIos);
-  const b = parts(minIos);
-  const len = Math.max(a.length, b.length);
-  for (let i = 0; i < len; i += 1) {
-    if ((a[i] ?? 0) < (b[i] ?? 0)) return false;
-    if ((a[i] ?? 0) > (b[i] ?? 0)) return true;
-  }
-  return true;
-}
 
                                                                         
 function formatAppStoreVersionLabel(version: string, externalVersionId: string): string {

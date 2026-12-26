@@ -388,6 +388,7 @@ interface DownloadProgress {
 
 export interface InstallJob extends Partial<DownloadProgress> {
   can_redirect?: boolean;
+  version_unconfirmed?: boolean;
   id: string;
   title: string;
   subtitle: string;
@@ -405,6 +406,7 @@ export interface InstallJob extends Partial<DownloadProgress> {
 
 export interface ProgressEvent extends Partial<DownloadProgress> {
   job_id: string;
+  version_unconfirmed?: boolean;
   phase: string;
   percent: number;
   message: string;

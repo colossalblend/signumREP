@@ -14,8 +14,6 @@ export default function UpdateBanners() {
   const [otaBusy, setOtaBusy] = useState(false);
   const [otaPercent, setOtaPercent] = useState(0);
   const [otaError, setOtaError] = useState<string | null>(null);
-  const [appUpdateBusy, setAppUpdateBusy] = useState(false);
-  const [appUpdateError, setAppUpdateError] = useState<string | null>(null);
   const otaInFlight = useRef(false);
   const [legacyLogout, setLegacyLogout] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -47,33 +45,6 @@ export default function UpdateBanners() {
     void command<boolean>("take_session_expired_notice").then(setSessionExpired).catch(() => {});
     void command<string | null>("macos_install_location_hint").then(setLocationHint).catch(() => {});
   }, []);
-
-  async function installAppUpdate() {
-    if (!appUpdate || appUpdateBusy) return;
-    setAppUpdateBusy(true);
-    setAppUpdateError(null);
-    try {
-      const queued = await command<string>("enqueue_catalog_install", {
-        fromCatalog: true,
-        input: {
-          title: appUpdate.title,
-          bundle_id: appUpdate.bundle_id,
-          app_store_id: appUpdate.app_store_id,
-          in_store: appUpdate.in_store,
-          min_ios: appUpdate.min_ios,
-        },
-      });
-      if (!queued) return;
-      setAppUpdate(null);
-      navigate("/installs");
-    } catch (e) {
-      // Раньше ошибка очереди терялась в необработанном reject, а баннер
-      // просто не реагировал на нажатие.
-      setAppUpdateError(errorMessage(e));
-    } finally {
-      setAppUpdateBusy(false);
-    }
-  }
 
   async function runOtaInstall(update: OtaUpdateInfo) {
     if (!update.download_url || otaInFlight.current) return;
@@ -133,11 +104,13 @@ export default function UpdateBanners() {
         <Banner
           icon={<Sparkles size={16} />}
           title={`Доступно обновление ${appUpdate.title}`}
-          text={appUpdateError ?? `${appUpdate.installed_version} → ${appUpdate.remote_version}`}
-          actionLabel={appUpdateBusy ? "Ставим в очередь…" : appUpdateError ? "Повторить" : "Обновить"}
-          actionDisabled={appUpdateBusy}
-          onAction={() => void installAppUpdate()}
-          onDismiss={() => { setAppUpdate(null); setAppUpdateError(null); }}
+          text={`${appUpdate.installed_version} → ${appUpdate.remote_version}`}
+          actionLabel="Выбрать версию"
+          onAction={() => {
+            navigate("/installs", { state: { updateAppId: appUpdate.app_id } });
+            setAppUpdate(null);
+          }}
+          onDismiss={() => setAppUpdate(null)}
         />
       )}
       {otaUpdate && (

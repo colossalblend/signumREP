@@ -5,6 +5,7 @@ import { deviceModel, deviceDisplayName, deviceSubtitle } from "../lib/deviceNam
 import AppDataBackups, { type BackupActions } from "../components/AppDataBackups";
 import DevicePreview from '../components/DevicePreview';
 import DeviceStorage from "../components/DeviceStorage";
+import DeviceDiagnostics from "../components/DeviceDiagnostics";
 import AppTransfer from "../components/AppTransfer";
 import DeviceWifiPanel, { connectionLabel } from "../components/DeviceWifiPanel";
 import PageHeader from "../components/PageHeader";
@@ -44,6 +45,7 @@ export default function Devices() {
   const [expanded, setExpanded] = useState(false);
   const locked = loading || changing || backupBusy || !!restoreBusy;
   const udid = device && !device.udid.startsWith("demo") ? device.udid : null;
+  const connection = (devices.find(item => item.udid === device?.udid)?.connection ?? device?.connection ?? "usb").toLowerCase();
 
   const updateConnection = useCallback((id: string, connection: string) => {
     setDevices(list => list.map(item => item.udid === id ? { ...item, connection } : item));
@@ -259,9 +261,9 @@ export default function Devices() {
                   <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
                     <Metric icon={<Smartphone />} label="Модель" value={deviceModel(device)} />
                     <Metric icon={<HardDrive />} label="Система" value={device.product_version ? `iOS ${device.product_version}` : "—"} />
-                    <DeviceBattery key={device.udid} device={device} />
+                    <DeviceBattery key={device.udid} device={device} connection={connection} locked={locked || appsLoading} />
                   </div>
-                  {udid && <DeviceStorage key={udid} udid={udid} connection={device.connection ?? "usb"} />}
+                  {udid && <DeviceStorage key={udid} udid={udid} connection={connection} locked={locked || appsLoading} />}
                   <DeviceWifiPanel key={device.udid} device={device} locked={locked} onTrust={trust} onConnection={updateConnection} />
                 </div>
               </div>
@@ -271,6 +273,9 @@ export default function Devices() {
           {message && <p className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-xs text-slate-400">{message}</p>}
 
         </>
+      )}
+      {!loading && !devices.some(item => item.udid.startsWith("demo")) && (
+        <DeviceDiagnostics key={`${udid}:${connection}:${devices.length}`} udid={udid} locked={locked || appsLoading} onRefresh={() => void refreshDevices()} />
       )}
       <AppDataBackups
         ref={backups}
@@ -366,19 +371,39 @@ export default function Devices() {
   );
 }
 
-function DeviceBattery({ device }: { device: DeviceInfo }) {
+function DeviceBattery({ device, connection, locked }: { device: DeviceInfo; connection: string; locked: boolean }) {
+  const [revision, setRevision] = useState(0);
   const [percent, setPercent] = useState<number | null | undefined>(device.battery_current_capacity ?? undefined);
   useEffect(() => {
-    setPercent(device.battery_current_capacity ?? undefined);
-    if (device.battery_current_capacity != null) return;
+    if (connection === "offline") {
+      setPercent(null);
+      return;
+    }
+    if (!revision && device.battery_current_capacity != null && connection === (device.connection ?? "usb").toLowerCase()) {
+      setPercent(device.battery_current_capacity);
+      return;
+    }
+    setPercent(undefined);
     let active = true;
-    command<number | null>("device_battery", { udid: device.udid, connection: device.connection ?? "usb" })
+    command<number | null>("device_battery", { udid: device.udid, connection })
       .then(value => { if (active) setPercent(value); })
       .catch(() => { if (active) setPercent(null); });
     return () => { active = false; };
-  }, [device]);
+  }, [device, connection, revision]);
   const value = percent === undefined ? "…" : percent === null ? "Нет данных" : `${percent}%`;
-  return <Metric icon={<Battery />} label="Заряд" value={value} />;
+  return (
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <Metric icon={<Battery />} label="Заряд" value={value} />
+        {!device.udid.startsWith("demo") && <button type="button" title="Обновить заряд" aria-label="Обновить заряд"
+          className="btn-secondary p-2" disabled={locked || percent === undefined || connection === "offline"}
+          onClick={() => setRevision(n => n + 1)}><RefreshCw size={14} /></button>}
+      </div>
+      {percent != null && <div aria-hidden className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-500/30">
+        <div className="h-full rounded-full bg-brand-400" style={{ width: `${percent}%` }} />
+      </div>}
+    </div>
+  );
 }
 
 function Metric({ icon, label, value }: { icon: React.ReactElement; label: string; value: string }) {

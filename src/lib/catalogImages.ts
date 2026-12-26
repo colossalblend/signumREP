@@ -31,14 +31,16 @@ let opening: Promise<IDBDatabase> | undefined;
 function database() {
   return opening ??= new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open("signum-public-artwork", 1);
+    let blocked = false;
     request.onupgradeneeded = () => {
       request.result.createObjectStore("images", { keyPath: "key" });
       request.result.createObjectStore("metadata", { keyPath: "key" }).createIndex("age", "saved");
     };
     request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error("IndexedDB blocked"));
+    request.onblocked = () => { blocked = true; reject(new Error("IndexedDB blocked")); };
     request.onsuccess = () => {
       const db = request.result;
+      if (blocked) { db.close(); return; }
       db.onversionchange = db.onclose = () => { db.close(); opening = undefined; };
       resolve(db);
     };
@@ -87,7 +89,9 @@ export function forgetImage(key: string) {
 
 type Job = { controller: AbortController; users: number; result: Promise<string | null> };
 const pending = new Map<string, Job>();
+let generation = 0;
 export async function clearArtwork() {
+  generation++;
   for (const job of pending.values()) job.controller.abort();
   pending.clear();
   const db = await database();
@@ -103,13 +107,14 @@ export async function clearArtwork() {
 export async function resolveImage(key: string, signal: AbortSignal, show: (data: string) => void,
   download: (signal: AbortSignal) => Promise<string | null>) {
   if (signal.aborted || imageKey(key) !== key) return;
+  const current = generation;
   const cached = await read(key).catch(() => undefined);
-  if (signal.aborted) return;
+  if (signal.aborted || current !== generation) return;
   const age = cached ? Date.now() - cached.saved : Infinity;
   const usable = cached && age >= 0 && age <= 30 * DAY && valid(cached.data);
   if (usable) {
     show(cached.data);
-    if (age < DAY) return;
+    if (age < DAY || signal.aborted || current !== generation) return;
   }
   let job = pending.get(key);
   if (!job) {
@@ -135,5 +140,5 @@ export async function resolveImage(key: string, signal: AbortSignal, show: (data
   signal.addEventListener("abort", release, { once: true });
   const fresh = await active.result;
   signal.removeEventListener("abort", release);
-  if (!signal.aborted && (fresh || !usable)) show(fresh ?? key);
+  if (!signal.aborted && current === generation && (fresh || !usable)) show(fresh ?? key);
 }

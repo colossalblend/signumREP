@@ -1,8 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { JobDelivery } from "../components/JobDelivery";
-import { ArrowDown, ArrowUp, ArrowUpCircle, ArrowUpRight, CheckCircle2, CircleDashed, Copy, Download, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2, X, XCircle } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, CircleDashed, Copy, Download, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, Trash2, X, XCircle } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+import { takeNoticeJob } from "../components/NotificationCenter";
 import { useTabTransition } from "../lib/cardMotion";
 import { catalogCommand } from "../lib/catalogRequest";
 import ActivationModal from "../components/ActivationModal";
@@ -12,7 +13,7 @@ import { hydrateActivation, takePendingPostInstallActivation } from "../lib/acti
 import { formatBytes } from "../lib/appData";
 import { command, errorMessage } from "../lib/tauri";
 import { tourInstallJob, useTourDemo, useTourSignal } from "../lib/tourStore";
-import { formatMinIos } from "../lib/format";
+import BulkUpdates from "../components/BulkUpdates";
 import type { ActionHistoryEntry, AppActivation, AppUpdateFoundEvent, InstallJob, ProgressEvent } from "../types";
 
 /** Phases the walkthrough plays back so the progress bar is not a still image. */
@@ -24,18 +25,20 @@ const TOUR_FRAMES: Array<[number, InstallJob["phase"]]> = [
 ];
 
 function statusLabel(job: InstallJob): string {
+  if (job.kind === "open_exports" && job.status === "done") return "Папка открыта";
   if (job.phase === "shared" && job.status === "done") return "IPA передан";
-  if (job.phase === "shared" && job.status === "running") return "Передача по Wi-Fi";
+  if (job.status === "done" && job.version_unconfirmed) return "Версия не подтверждена";
+  if (job.phase === "shared" && job.status === "running") return "Передача по QR";
   const exportJob = job.kind === "export";
   if (job.status === "running") {
-    if (job.phase === "preparing" || job.phase === "purchase") return "Подготовка";
+    if (job.phase === "preparing" || job.phase === "purchase" || job.phase === "resolve") return "Подготовка";
     if (job.phase === "region") return "Регион Apple ID";
     if (job.phase === "export") return "Экспорт";
     if (job.phase === "waiting_device") return "Ожидание подключения iPhone";
     if (job.phase === "verifying") return "Проверка IPA";
     if (job.phase === "download") return job.paused ? "На паузе" : "Загрузка";
     if (job.phase === "auth" || job.phase === "cert" || job.phase === "sign") return "Подпись";
-    if (job.phase === "install") return "Установка";
+    if (job.phase === "install") return sendingIpa(job) ? "Передача на iPhone" : "Установка";
     if (job.phase === "device") return "Устройство";
     if (job.phase === "backup_data") return "Копия данных";
     if (job.phase === "restore_data") return "Возврат данных";
@@ -63,16 +66,54 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function applyProgress(job: InstallJob, { job_id, ...progress }: ProgressEvent): InstallJob {
-  return { ...job, ...progress, error: progress.error, error_hint: progress.error_hint };
+function sendingIpa(job: InstallJob) {
+  return job.phase === "install" && /^(USB|Wi-Fi) · Передаём IPA/.test(job.message);
+}
+
+type QueueJob = InstallJob & { stages?: string[]; transferSummary?: string };
+
+function withStages(job: InstallJob, previous?: QueueJob): QueueJob {
+  if (job.status === "queued" || job.kind === "open_exports") return job;
+  const reset = job.status === "running" && previous?.status !== "running";
+  const stages = reset ? [] : previous?.stages ?? [];
+  const stage = job.status === "failed" && previous?.phase === job.phase && stages.length ? stages[stages.length - 1]
+    : job.status === "failed" ? statusLabel({ ...job, status: "running", paused: false })
+    : job.status === "running" && job.paused ? "Загрузка" : statusLabel(job);
+  const next = stages[stages.length - 1] === stage ? stages : [...stages.slice(-4), stage];
+  const summary = job.phase === "install" && job.status === "running"
+    ? job.message.match(/ · (Передано [\d,]+ МБ(?: · средняя скорость ≈ [\d,]+ МБ\/с)?)$/)?.[1] : undefined;
+  const transferSummary = summary ?? (reset || sendingIpa(job) || job.phase === "waiting_device" ? undefined : previous?.transferSummary);
+  return { ...job, stages: next, transferSummary };
+}
+
+function applyProgress(job: QueueJob, { job_id, ...progress }: ProgressEvent): QueueJob {
+  return withStages({ ...job, ...progress, error: progress.error, error_hint: progress.error_hint }, job);
+}
+
+function JobStages({ job }: { job: QueueJob }) {
+  if (!job.stages?.length || job.status === "cancelled" || job.status === "done") return null;
+  const steps = job.stages;
+  const failed = job.status === "failed";
+  return <ol aria-label="Этапы задания" className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+    {steps.map((step, index) => {
+      const current = index === steps.length - 1;
+      return <li key={index} aria-current={current ? "step" : undefined} className={`flex items-center gap-2 ${!current ? "text-muted" : failed ? "font-semibold text-rose-700 dark:text-rose-400" : "font-semibold text-theme"}`}>
+        {index > 0 && <span aria-hidden>→</span>}
+        {current && failed ? `Ошибка: ${step}` : step}
+      </li>;
+    })}
+    {!failed && job.kind === "export" && job.phase !== "export" && job.phase !== "shared" && <li className="text-muted">→ Экспорт</li>}
+  </ol>;
 }
 
 export default function Installs() {
   const navigate = useNavigate();
-  const [jobs, setJobs] = useState<InstallJob[]>([]);
+  const [jobs, setJobs] = useState<QueueJob[]>([]);
+  const { key: locationKey } = useLocation();
+  const [noticeJob, setNoticeJob] = useState<string>();
   // До первого ответа очереди показываем заглушку, а не «Очередь пуста».
   const [jobsLoaded, setJobsLoaded] = useState(false);
-  const jobsRef = useRef<InstallJob[]>([]);
+  const jobsRef = useRef<QueueJob[]>([]);
   const pendingSnapshot = useRef<Map<string, ProgressEvent> | null>(null);
   jobsRef.current = jobs;
   const [history, setHistory] = useState<ActionHistoryEntry[]>([]);
@@ -100,14 +141,16 @@ export default function Installs() {
     return command<InstallJob[]>("list_install_jobs").then(next => {
       // Поздний ответ опроса не должен возвращать уже запущенную задачу в очередь.
       if (pendingSnapshot.current !== updates) return;
+      const previous = new Map(jobsRef.current.map(job => [job.id, job]));
       next = next.map(job => {
         const progress = updates.get(job.id);
-        return progress ? applyProgress(job, progress) : job;
+        const snapshot = withStages(job, previous.get(job.id));
+        return progress ? applyProgress(snapshot, progress) : snapshot;
       });
       // Опрос идёт каждые 3 с: не перерисовываем список, если ничего не поменялось.
       setJobs(current => sameJson(current, next) ? current : next);
       for (const job of next) {
-        if (job.status === "done") tryShowPostInstallActivation(job.id, job);
+        if (job.status === "done" && !job.version_unconfirmed) tryShowPostInstallActivation(job.id, job);
       }
     }).catch(() => undefined).finally(() => {
       if (pendingSnapshot.current === updates) {
@@ -134,13 +177,13 @@ export default function Installs() {
       if (disposed || document.hidden) return; // onVisible fetches the latest snapshot once.
       // Новая задача — перечитываем список. Вызов вынесен из функции-апдейтера:
       // в StrictMode React вызывает её дважды, и запрос уходил бы два раза.
-      if (!jobsRef.current.some(j => j.id === payload.job_id)) {
+      if (!payload?.job_id || !jobsRef.current.some(j => j.id === payload.job_id)) {
         void loadJobs();
         return;
       }
       pendingSnapshot.current?.set(payload.job_id, payload);
       setJobs(current => current.map(job => job.id === payload.job_id ? applyProgress(job, payload) : job));
-      if (payload.status === "done" && payload.phase !== "shared") {
+      if (payload.status === "done" && payload.phase !== "shared" && !payload.version_unconfirmed) {
         tryShowPostInstallActivation(payload.job_id);
       }
     });
@@ -191,7 +234,28 @@ export default function Installs() {
   const [updatesBusy, setUpdatesBusy] = useState(false);
   const [updatesError, setUpdatesError] = useState("");
   const [jobFilter, setJobFilter] = useState<"all" | "active" | "failed" | "done">("all");
+  const [compact, setCompact] = useState(() => {
+    try { return localStorage.getItem("signum.queue.compact") === "1"; } catch { return false; }
+  });
   const resultsRef = useTabTransition(jobFilter);
+  useEffect(() => {
+    const target = takeNoticeJob();
+    if (!target) return;
+    setJobFilter("all");
+    setNoticeJob(target);
+  }, [locationKey]);
+
+  useEffect(() => {
+    if (!noticeJob || !jobsLoaded || jobFilter !== "all") return;
+    const row = document.getElementById(`install-job-${noticeJob}`);
+    if (row) {
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: "center" });
+    } else {
+      setQueueError("Задания больше нет в очереди. Проверьте историю ниже.");
+    }
+    setNoticeJob(undefined);
+  }, [noticeJob, jobsLoaded, jobFilter]);
   const updatesRequest = useRef<AbortController | null>(null);
 
   const loadUpdates = useCallback(async () => {
@@ -215,28 +279,6 @@ export default function Installs() {
     void loadUpdates();
     return () => updatesRequest.current?.abort();
   }, [loadUpdates]);
-
-  async function installUpdates(items: AppUpdateFoundEvent[]) {
-    if (items.length === 0 || updatesBusy) return;
-    setUpdatesBusy(true);
-    setUpdatesError("");
-    try {
-      const result = await command<{ jobIds: string[]; skipped: { appId: string; reason: string }[] }>(
-        "enqueue_catalog_installs",
-        { input: { appIds: items.map(item => item.app_id) } },
-      );
-      if (result.jobIds.length === 0) {
-        setUpdatesError(result.skipped[0]?.reason || "Не удалось поставить обновления в очередь.");
-        return;
-      }
-      setUpdates(prev => prev.filter(item => !items.some(queued => queued.app_id === item.app_id)));
-      await load();
-    } catch (e) {
-      setUpdatesError(errorMessage(e));
-    } finally {
-      setUpdatesBusy(false);
-    }
-  }
 
   // Стабильный колбэк для memo-строк заданий: прогресс одного задания не должен
   // перерисовывать весь список.
@@ -274,12 +316,6 @@ export default function Installs() {
           : "Очередь загрузок и установок"}
       actions={
         <div className="flex flex-wrap gap-2">
-          {updates.length > 0 && (
-            <button className="btn-primary" disabled={updatesBusy} onClick={() => void installUpdates(updates)}>
-              {updatesBusy ? <LoaderCircle size={15} className="animate-spin" /> : <ArrowUpRight size={15} />}
-              Обновить всё
-            </button>
-          )}
           <button className="btn-secondary" disabled={queueBusy} onClick={() => void manageQueue("set_install_queue_paused", { paused: !queuePaused })}>
             {queuePaused ? <Play size={15} /> : <Pause size={15} />}{queuePaused ? "Продолжить очередь" : "Пауза после текущей"}
           </button>
@@ -293,40 +329,14 @@ export default function Installs() {
     />
 
     {queuePaused && <p role="status" className="panel mt-5 p-4 text-sm text-amber-200">Очередь на паузе. Текущая операция завершится, остальные будут ждать нажатия «Продолжить очередь».</p>}
-    {queueError && <p role="alert" className="mt-4 whitespace-pre-wrap text-sm text-rose-300">{queueError}</p>}
+    {queueError && <p role="alert" className="mt-4 whitespace-pre-wrap text-sm text-rose-700 dark:text-rose-300">{queueError}</p>}
 
     {updatesError && <p className="mt-6 text-xs leading-5 text-rose-300">{updatesError}</p>}
 
-    {updates.length > 0 && (
-      <section className="mt-8">
-        <h2 className="mb-4 flex items-center gap-2 font-bold">
-          <ArrowUpCircle size={17} className="text-brand-300" />
-          Доступны обновления
-          <span className="text-[11px] font-normal text-slate-600">{updates.length}</span>
-        </h2>
-        <div className="space-y-2">
-          {updates.map(item => (
-            <div key={item.app_id} className="panel flex items-center justify-between gap-4 p-4">
-              <div className="min-w-0">
-                <div className="truncate text-sm font-semibold text-slate-100">{item.title}</div>
-                <div className="mt-0.5 text-xs text-slate-500">
-                  v{item.installed_version} <span className="text-slate-600">→</span>{" "}
-                  <span className="text-brand-300">v{item.remote_version}</span>
-                  {formatMinIos(item.min_ios) && <span className="ml-2 text-slate-600">{formatMinIos(item.min_ios)}</span>}
-                </div>
-              </div>
-              <button
-                className="btn-secondary shrink-0"
-                disabled={updatesBusy}
-                onClick={() => void installUpdates([item])}
-              >
-                Обновить
-              </button>
-            </div>
-          ))}
-        </div>
-      </section>
-    )}
+    <BulkUpdates updates={updates} busy={updatesBusy} onQueued={ids => {
+      setUpdates(prev => prev.filter(item => !ids.includes(item.app_id)));
+      void load();
+    }} />
 
     <div className="mt-8">
       {shownJobs.length > 0 && (
@@ -338,6 +348,12 @@ export default function Installs() {
               </button>
             ))}
           </div>
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted">
+            <input type="checkbox" checked={compact} className="accent-brand-500" onChange={event => {
+              setCompact(event.target.checked);
+              try { localStorage.setItem("signum.queue.compact", event.target.checked ? "1" : "0"); } catch { /* Выбор остаётся в памяти. */ }
+            }} />Компактная очередь
+          </label>
           {jobs.some(job => job.status === "done" || job.status === "failed" || job.status === "cancelled") && (
             <button type="button" className="btn-secondary px-2.5 py-1.5 text-[11px]" onClick={() => void command<void>("clear_finished_install_jobs").then(load).catch(e => setQueueError(errorMessage(e)))}>
               <Trash2 size={13} />Очистить завершённые
@@ -374,7 +390,7 @@ export default function Installs() {
             )}
           </div>
         </div>
-      ) : filteredJobs.map(job => <div className="cv-row mb-3" key={job.id}><JobRow job={job} demo={job.id === tourInstallJob.id} canMove={queuedCount > 1} onChanged={reloadJobs} /></div>)}
+      ) : filteredJobs.map(job => <div id={`install-job-${job.id}`} tabIndex={-1} className="cv-row mb-2 rounded-xl focus:ring-2 focus:ring-brand-500" key={job.id}><JobRow job={job} compact={compact} demo={job.id === tourInstallJob.id} canMove={queuedCount > 1} onChanged={reloadJobs} /></div>)}
       </div>
     </div>
     {history.length > 0 && (
@@ -420,12 +436,14 @@ function DownloadStats({ job }: { job: InstallJob }) {
     <span className="font-medium">
       {received != null ? <>Скачано {size(received)}{total != null && <> из {size(total)}</>}</> : total != null && <>Размер {size(total)}</>}
     </span>
-    {!job.paused && speed != null && <span>{formatBytes(speed)}/с</span>}
-    {!job.paused && eta != null && eta > 0 && <span className="text-muted">Осталось {formatEta(Math.ceil(eta))}</span>}
+    {!job.paused && received !== total && <span>{speed == null ? "Измеряем скорость…" : speed === 0 ? "Нет новых данных" : `${formatBytes(speed)}/с`}</span>}
+    {!job.paused && speed != null && speed > 0 && eta != null && eta > 0 && <span className="text-muted">Осталось ≈ {formatEta(Math.ceil(eta))}</span>}
   </div>;
 }
 
-function JobRowImpl({ job, onChanged, canMove, demo = false }: { job: InstallJob; onChanged: () => Promise<void>; canMove: boolean; demo?: boolean }) {
+function JobRowImpl({ job, onChanged, canMove, compact, demo = false }: { job: QueueJob; onChanged: () => Promise<void>; canMove: boolean; compact: boolean; demo?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const collapsed = compact && !demo && !expanded && !job.error;
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const running = job.status === "running";
@@ -448,8 +466,8 @@ function JobRowImpl({ job, onChanged, canMove, demo = false }: { job: InstallJob
   const percent = hasStats && job.downloaded_bytes != null && job.total_bytes != null && job.total_bytes > 0
     ? Math.min(100, 100 * job.downloaded_bytes / job.total_bytes)
     : hasStats ? null : job.percent;
-  const indeterminate = running && (percent == null || (!hasStats && percent < 1));
-  const showBar = !waiting && !verifying && !(paused && indeterminate) && job.status !== "queued";
+  const indeterminate = running && (sendingIpa(job) || percent == null || (!hasStats && percent < 1));
+  const showBar = running && !waiting && !verifying && !(paused && indeterminate);
 
   async function togglePause() {
     setBusy(true);
@@ -514,20 +532,23 @@ function JobRowImpl({ job, onChanged, canMove, demo = false }: { job: InstallJob
     }
   }
 
-  return <div className="panel p-5" data-tour={demo ? "install-job" : undefined}>
-    {!demo && job.can_redirect && canCancel && job.phase !== "shared" && job.phase !== "install" && <div className="mb-3"><JobDelivery jobId={job.id} onChanged={onChanged} /></div>}
-    {canMove && job.status === "queued" && !demo && <div className="mb-3 flex justify-end gap-2">
-      <button className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={busy} onClick={() => void move(-1)} aria-label={`Поднять ${job.title} в очереди`}><ArrowUp size={13} />Выше</button>
-      <button className="btn-secondary px-2.5 py-1.5 text-[11px]" disabled={busy} onClick={() => void move(1)} aria-label={`Опустить ${job.title} в очереди`}><ArrowDown size={13} />Ниже</button>
-    </div>}
-    <div className="flex items-start gap-4"><div className={`mt-0.5 rounded-xl bg-white/5 p-3 ${tone}`}><Icon size={20} className={Icon === LoaderCircle ? "motion-safe:animate-spin" : ""} /></div>
+  return <div className={`panel ${collapsed ? "px-3 py-2" : running || job.error ? "p-4" : "px-4 py-3"}`} data-tour={demo ? "install-job" : undefined}>
+    <div className="flex items-start gap-3"><div className={`mt-1 ${tone}`}><Icon size={18} className={Icon === LoaderCircle ? "motion-safe:animate-spin" : ""} /></div>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-auto break-words"><h3 className="font-semibold">{job.title}</h3><p className="mt-0.5 text-xs text-muted">{job.subtitle}</p></div>
+          <div className="min-w-0 flex-auto break-words"><h3 className="font-semibold">{job.title}</h3>{!collapsed && <p className="mt-0.5 text-xs text-muted">{job.subtitle}</p>}</div>
           <div className="flex flex-wrap items-center gap-2">
             <div className={`text-xs font-semibold tabular-nums ${tone}`}>
               {statusLabel(job)}{showBar && !indeterminate && percent != null && ` · ${Math.floor(percent)}%`}
             </div>
+            {compact && !demo && !job.error && <button type="button" className="btn-secondary px-2 py-1 text-xs" aria-expanded={expanded}
+              onClick={() => setExpanded(value => !value)}>{expanded ? "Свернуть" : "Подробнее"}</button>}
+            {canMove && job.status === "queued" && !demo && <>
+              <button type="button" className="btn-secondary px-2 py-1.5 text-xs" title="В начало очереди, без прерывания текущей задачи"
+                disabled={busy} onClick={() => void move(-2)} aria-label={`В начало очереди: ${job.title}`}>В начало</button>
+              <button className="btn-secondary p-2" title="Выше" disabled={busy} onClick={() => void move(-1)} aria-label={`Поднять ${job.title} в очереди`}><ArrowUp size={14} /></button>
+              <button className="btn-secondary p-2" title="Ниже" disabled={busy} onClick={() => void move(1)} aria-label={`Опустить ${job.title} в очереди`}><ArrowDown size={14} /></button>
+            </>}
             {downloading && !demo && (job.can_pause || paused) && (
               <button type="button" disabled={busy} onClick={() => void togglePause()} className="btn-secondary px-3 py-1.5 text-xs"
                 aria-label={`${paused ? "Продолжить" : "Приостановить"} загрузку ${job.title}`}>
@@ -539,19 +560,20 @@ function JobRowImpl({ job, onChanged, canMove, demo = false }: { job: InstallJob
             {job.kind === "export" && job.status === "done" && <button type="button" onClick={() => void command<void>("open_exports_folder")} className="btn-secondary px-2.5 py-1.5 text-[11px]">Папка</button>}
           </div>
         </div>
-        {showBar && <div role="progressbar" aria-label={job.title} aria-valuenow={indeterminate ? undefined : percent ?? undefined} className="mt-4 h-1.5 overflow-hidden rounded-full bg-slate-500/15">
+        {!collapsed && <JobStages job={job} />}
+        {showBar && <div role="progressbar" aria-label={job.title} aria-valuenow={indeterminate ? undefined : percent ?? undefined} className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-500/15">
           {indeterminate ? (
-            <div className="signum-progress-indeterminate h-full w-2/5 rounded-full bg-brand-gradient" />
+            <div className="signum-progress-indeterminate h-full w-2/5 rounded-full bg-brand-500 motion-reduce:!animate-none" />
           ) : (
-            <div className={`h-full rounded-full motion-safe:transition-[width] motion-safe:duration-300 ${job.status === "failed" ? "bg-rose-500" : job.status === "done" ? "bg-emerald-400" : job.status === "cancelled" || paused ? "bg-slate-500" : "bg-brand-500"}`} style={{ width: `${percent}%` }} />
+            <div className={`h-full rounded-full ${paused ? "bg-slate-500" : "bg-brand-500"}`} style={{ width: `${percent}%` }} />
           )}
         </div>}
         {hasStats ? <DownloadStats job={job} /> : job.status === "failed" && details ? (
           <div className="mt-3 rounded-xl border border-rose-400/15 bg-rose-500/[0.06] p-3">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <p className="select-text whitespace-pre-wrap break-words text-xs leading-5 text-rose-100/90">{details}</p>
-                {actionHint && <p className="mt-2 border-t border-rose-400/15 pt-2 text-xs font-medium text-rose-200">Что сделать: {actionHint}</p>}
+                <p className="select-text whitespace-pre-wrap break-words text-xs leading-5 text-rose-800 dark:text-rose-100">{details}</p>
+                {actionHint && <p className="mt-2 border-t border-rose-400/15 pt-2 text-xs font-medium text-rose-800 dark:text-rose-200">Что сделать: {actionHint}</p>}
               </div>
               <button type="button" onClick={() => void copyError()} className="btn-secondary shrink-0 px-2.5 py-1.5 text-[11px]">
                 <Copy size={13} />{copied ? "Скопировано" : "Копировать"}
@@ -559,8 +581,10 @@ function JobRowImpl({ job, onChanged, canMove, demo = false }: { job: InstallJob
             </div>
           </div>
         ) : (
-          !paused && details && details !== statusLabel(job) && <p className="mt-2 break-words text-xs text-muted">{details}</p>
+          (!collapsed || running) && !paused && details && details !== statusLabel(job) && <p className="mt-2 break-words text-xs text-muted">{details}</p>
         )}
+        {!collapsed && job.status === "done" && job.transferSummary && <p className="mt-1 text-xs tabular-nums text-muted">{job.transferSummary}</p>}
+        {!demo && job.can_redirect && canCancel && job.phase !== "shared" && job.phase !== "install" && <JobDelivery jobId={job.id} onChanged={onChanged} />}
 
 
       </div>

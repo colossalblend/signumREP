@@ -1,5 +1,6 @@
 import { ArrowUpRight, Check, QrCode, RotateCcw, Star, Store } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { resolveAppActivation } from "../lib/activation";
 import CachedImage from "./CachedImage";
 import { formatCatalogCardVersion } from "../lib/format";
@@ -17,9 +18,11 @@ const badgeLabels: Record<string, string> = { store: "App Store", restore: "Из
 // fresh arrow functions per render `memo` would never skip anything, and every
 // click in multi-select mode re-rendered the whole catalog.
 function AppCard(
-  { app, onClick, dataTour, favorite, onToggleFavorite, selectable, selected }: {
+  { app, onClick, dataTour, favorite, onToggleFavorite, selectable, selected, onOpen, onPreview }: {
     app: CatalogApp;
     onClick: (app: CatalogApp, card: HTMLElement) => void;
+    onOpen?: (app: CatalogApp, card: HTMLElement) => void;
+    onPreview?: (app: CatalogApp | null) => void;
     dataTour?: string;
     favorite?: boolean;
     onToggleFavorite?: (app: CatalogApp) => void;
@@ -36,10 +39,42 @@ function AppCard(
   const [brokenIcon, setBrokenIcon] = useState("");
   const iconUrl = app.icon_url?.trim() ?? "";
   const showIcon = !!iconUrl && brokenIcon !== iconUrl;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDialogElement>(null);
+  const [point, setPoint] = useState<{ x: number; y: number }>();
+  useLayoutEffect(() => {
+    const node = menu.current;
+    if (!node || !point) return;
+    node.showModal();
+    node.style.left = `${Math.max(8, Math.min(point.x, innerWidth - node.offsetWidth - 8))}px`;
+    node.style.top = `${Math.max(8, Math.min(point.y, innerHeight - node.offsetHeight - 8))}px`;
+    return () => node.close();
+  }, [point]);
+  function dismiss() {
+    menu.current?.close();
+    setPoint(undefined);
+    trigger.current?.focus({ preventScroll: true });
+  }
 
   return (
     <div className={`panel app-card cv-card catalog-card group ${selected ? "ring-2 ring-brand-400" : ""}`}
-      onPointerEnter={lightCard} onFocus={lightCard} style={{ "--card-accent": accent } as React.CSSProperties}>
+      onContextMenu={event => {
+        event.preventDefault();
+        if (!point) setPoint({ x: event.clientX, y: event.clientY });
+      }}
+      onKeyDown={event => {
+        if (point || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
+        event.preventDefault();
+        const bounds = event.currentTarget.getBoundingClientRect();
+        setPoint({ x: bounds.left + 16, y: bounds.top + 16 });
+      }}
+      onPointerEnter={event => {
+        lightCard(event);
+        if (!selectable && event.pointerType !== "touch") onPreview?.(app);
+      }}
+      onPointerLeave={() => onPreview?.(null)}
+      onFocus={event => { lightCard(event); if (!selectable) onPreview?.(app); }}
+      onBlur={() => onPreview?.(null)} style={{ "--card-accent": accent } as React.CSSProperties}>
       <div className="card-light pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full opacity-20 blur-3xl transition-opacity duration-300 group-hover:opacity-35" style={{ background: accent }} />
       <div className="flex items-start justify-between gap-1">
         <div className="relative h-[86px] w-[86px] shrink-0">
@@ -79,11 +114,32 @@ function AppCard(
       <button
         type="button"
         className="catalog-open absolute inset-0"
+        ref={trigger}
+        aria-keyshortcuts="Shift+F10"
         data-tour={dataTour}
         aria-label={`${app.title}, ${version}, ${badgeLabels[badge]}${hasActivation ? ", Активация" : ""}`}
         aria-pressed={selectable ? !!selected : undefined}
         onClick={event => onClick(app, event.currentTarget)}
       />
+      {point && createPortal(
+        <dialog ref={menu} aria-label={`Действия: ${app.title}`} onCancel={event => { event.preventDefault(); dismiss(); }}
+          onMouseDown={event => { if (event.target === event.currentTarget) dismiss(); }}
+          className="fixed inset-auto m-0 max-h-[90vh] max-w-[90vw] rounded-xl border border-[var(--app-border)] bg-[var(--surface-dialog)] p-0 text-theme shadow-dialog backdrop:bg-transparent">
+          <div role="menu" aria-label={app.title} className="grid gap-1 p-1 text-sm [&>button]:rounded-lg [&>button]:px-3 [&>button]:py-2 [&>button]:text-left [&>button:hover]:bg-brand-500/10 [&>button:focus-visible]:ring-2 [&>button:focus-visible]:ring-inset [&>button:focus-visible]:ring-brand-400"
+            onKeyDown={event => {
+              if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+              event.preventDefault();
+              const items = Array.from(event.currentTarget.querySelectorAll("button"));
+              const index = items.indexOf(document.activeElement as HTMLButtonElement);
+              items[event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+            }}>
+            {(!selectable || onOpen) && <button type="button" role="menuitem" onClick={() => { dismiss(); (onOpen ?? onClick)(app, trigger.current!); }}>
+              {app.testflight?.url ? "Открыть TestFlight" : "Открыть карточку и версии"}
+            </button>}
+            {selectable && <button type="button" role="menuitem" onClick={() => { dismiss(); onClick(app, trigger.current!); }}>{selected ? "Снять выбор" : "Выбрать"}</button>}
+            {onToggleFavorite && <button type="button" role="menuitem" onClick={() => { dismiss(); onToggleFavorite(app); }}>{favorite ? "Убрать из избранного" : "В избранное"}</button>}
+          </div>
+        </dialog>, document.body)}
       {onToggleFavorite && (
         <button
           type="button"

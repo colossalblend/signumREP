@@ -80,6 +80,144 @@ pub(super) async fn device_links(app: AppHandle) -> Result<Vec<DeviceLinks>, Str
     app.state::<AppState>().queue.devices().await.map_err(|_| usbmuxd_missing_message())
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct ConnectionReport {
+    windows: bool,
+    service: String,
+    driver: String,
+    reachable: bool,
+    count: usize,
+    usb: Option<bool>,
+    wifi: Option<bool>,
+    trust: &'static str,
+}
+
+fn diagnostic_target<'a>(links: &'a [DeviceLinks], selected: Option<&str>) -> Option<&'a DeviceLinks> {
+    match selected {
+        Some(id) => links.iter().find(|link| link.udid.eq_ignore_ascii_case(id)),
+        None if links.len() == 1 => links.first(),
+        None => None,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn stack_status(output: &[u8]) -> Option<(String, String)> {
+    let (service, driver) = std::str::from_utf8(output).ok()?.trim().split_once('|')?;
+    if !matches!(service, "running" | "stopped" | "missing" | "unknown" | "paused" | "startpending" | "stoppending" | "continuepending" | "pausepending")
+        || !matches!(driver, "ok" | "error" | "absent" | "unknown") {
+        return None;
+    }
+    Some((service.into(), driver.into()))
+}
+
+#[test]
+fn stack_status_rejects_partial_or_mixed_output() {
+    assert_eq!(stack_status(b"running|absent\r\n"), Some(("running".into(), "absent".into())));
+    assert_eq!(stack_status(b"stopped|error"), Some(("stopped".into(), "error".into())));
+    for bad in ["", "stopped", "stopped|", "warning\nrunning|ok", "running|ok|extra"] {
+        assert!(stack_status(bad.as_bytes()).is_none());
+    }
+}
+
+#[cfg(windows)]
+async fn apple_stack(start: bool) -> Result<(String, String), String> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$service = 'unknown'
+$driver = 'unknown'
+try {
+    $item = Get-Service | Where-Object { $_.Name -eq 'Apple Mobile Device Service' }
+    if (!$item) { $service = 'missing' }
+    else {
+        if ($env:SIGNUM_START_AMDS -eq '1' -and $item.Status -eq 'Stopped') {
+            Start-Service -InputObject $item
+            $item.Refresh()
+        }
+        $service = $item.Status.ToString().ToLowerInvariant()
+    }
+} catch { $service = 'unknown' }
+try {
+    $nodes = @(Get-CimInstance Win32_PnPEntity -Filter "Present = TRUE" | Where-Object {
+        $_.Service -like 'usbaapl*' -or $_.Name -like 'Apple Mobile Device USB*'
+    })
+    if (!$nodes.Count) { $driver = 'absent' }
+    elseif ($nodes | Where-Object { $null -ne $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -ne 0 }) { $driver = 'error' }
+    elseif (!($nodes | Where-Object { $null -eq $_.ConfigManagerErrorCode })) { $driver = 'ok' }
+} catch { $driver = 'unknown' }
+Write-Output "$service|$driver"
+"#;
+    let root = std::env::var_os("SystemRoot").ok_or("Не найден системный каталог Windows.")?;
+    let mut command = Command::new(std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    command.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("SIGNUM_START_AMDS", if start { "1" } else { "0" })
+        .creation_flags(0x0800_0000).kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(10), command.output()).await;
+    let (service, driver) = match output {
+        Ok(Ok(out)) if out.status.success() => stack_status(&out.stdout),
+        _ => None,
+    }.unwrap_or_else(|| ("unknown".into(), "unknown".into()));
+    if start && service != "running" {
+        return Err("Запуск не подтверждён. Откройте «Службы» Windows, проверьте Apple Mobile Device Service и повторите диагностику.".into());
+    }
+    Ok((service, driver))
+}
+
+async fn check_trust(app: &AppHandle, target: &DeviceLinks) -> &'static str {
+    if !target.usb || !is_usable_device_udid(&target.udid) { return "unknown"; }
+    let Ok(tools) = resolve_tool_paths(app) else { return "tools"; };
+    let path = tools.idevicepair.clone();
+    if !matches!(tokio::task::spawn_blocking(move || tool_available(&path)).await, Ok(true)) {
+        return "tools";
+    }
+    let args = ["-u".into(), target.udid.clone(), "validate".into()];
+    let probe = run_process_raw_error(&tools.idevicepair, &args, Duration::from_secs(6), None);
+    match device_insights::idle(app, probe).await {
+        Some(Ok(_)) => "verified",
+        Some(Err(error)) if is_trust_dialog_pair_error(&error) => "pending",
+        Some(Err(_)) => "unconfirmed",
+        None => "busy",
+    }
+}
+
+#[tauri::command]
+pub(super) async fn diagnose_device(app: AppHandle, udid: Option<String>, start_service: bool) -> Result<ConnectionReport, String> {
+    if demo_active() || udid.as_deref().is_some_and(|id| !is_usable_device_udid(id)) {
+        return Err("Для проверки выберите реальное устройство.".into());
+    }
+    #[cfg(windows)]
+    let (service, driver) = apple_stack(start_service).await?;
+    #[cfg(not(windows))]
+    let (service, driver) = if start_service {
+        return Err("Запуск службы доступен только в Windows.".into());
+    } else { (String::new(), String::new()) };
+    // Не вызываем автоматическое восстановление при ручной проверке.
+    let result = read_links().await;
+    let reachable = result.is_ok();
+    let links = result.unwrap_or_default();
+    let target = diagnostic_target(&links, udid.as_deref());
+    let trust = match target {
+        Some(link) => check_trust(&app, link).await,
+        None => "unknown",
+    };
+    Ok(ConnectionReport {
+        windows: cfg!(windows), service, driver, reachable, count: links.len(),
+        usb: target.map(|link| link.usb), wifi: target.map(|link| link.wifi), trust,
+    })
+}
+
+#[test]
+fn diagnostics_never_substitute_another_phone() {
+    let links = [
+        DeviceLinks { udid: "A".into(), usb: true, wifi: false },
+        DeviceLinks { udid: "B".into(), usb: false, wifi: true },
+    ];
+    assert!(diagnostic_target(&[], None).is_none());
+    assert!(diagnostic_target(&links, None).is_none());
+    assert!(diagnostic_target(&links[..1], Some("B")).is_none());
+    assert!(diagnostic_target(&links[..1], None).unwrap().usb);
+    assert!(diagnostic_target(&links, Some("b")).unwrap().wifi);
+}
+
 pub(super) fn verify_identity(expected: Option<&str>, actual: &DeviceInfo) -> Result<(), String> {
     if !is_usable_device_udid(&actual.udid) || expected.is_some_and(|id| !actual.udid.eq_ignore_ascii_case(id)) {
         return Err("Ответил другой iPhone или не удалось проверить устройство. Повторите поиск.".into());

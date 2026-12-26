@@ -11,6 +11,7 @@ const loaders = {
   devices: () => import("./pages/Devices"),
   installs: () => import("./pages/Installs"),
   ipaSigning: () => import("./pages/IpaSigning"),
+  library: () => import("./pages/IpaLibrary"),
   settings: () => import("./pages/Settings"),
   about: () => import("./pages/About"),
 };
@@ -19,6 +20,7 @@ export const Account = lazy(loaders.account);
 export const Devices = lazy(loaders.devices);
 export const Installs = lazy(loaders.installs);
 export const IpaSigning = lazy(loaders.ipaSigning);
+export const IpaLibrary = lazy(loaders.library);
 export const Settings = lazy(loaders.settings);
 export const About = lazy(loaders.about);
 

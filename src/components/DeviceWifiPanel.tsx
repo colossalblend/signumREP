@@ -65,7 +65,7 @@ export default function DeviceWifiPanel({ device, locked, onTrust, onConnection 
       <legend className="sr-only">Подключение и доверие</legend>
       <div className="min-w-0 flex-1 basis-40" aria-live="polite">
         <div className="flex items-center gap-2 text-sm font-semibold">
-          {loading ? <LoaderCircle size={16} className="animate-spin" /> : <Icon size={16} className="text-brand-300" />}
+          {loading ? <LoaderCircle size={16} className="motion-safe:animate-spin" /> : <Icon size={16} className="text-brand-300" />}
           {connectionLabel(connection)}
         </div>
         {(hint || error) && <p className="mt-1 break-words text-xs leading-5 text-slate-400">{error || hint}</p>}
@@ -78,7 +78,7 @@ export default function DeviceWifiPanel({ device, locked, onTrust, onConnection 
       )}
       {!demo && usb && (
         <button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={onTrust}>
-          <ShieldCheck size={15} />Переподключить доверие
+          <ShieldCheck size={15} />Запросить доверие
         </button>
       )}
     </fieldset>
