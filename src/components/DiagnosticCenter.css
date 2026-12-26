@@ -19,8 +19,14 @@ span.diag-explainer { margin-top: 4px; }
 .diag-state:not(:has(svg))::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .diag-state[data-active=true] { color: var(--sg-warn); background: color-mix(in srgb, currentColor 12%, transparent); }
 .diag-record { display: flex; flex-wrap: wrap; gap: 8px; }
-.diag-record > :is(.diag-bar, p) { flex: 1 1 100%; margin-bottom: 4px; }
-.diag-record .btn-secondary { min-height: 36px; font-size: 12px; padding: 8px 12px; }
+.diag-record > :is(.diag-bar, p) { flex: 0 0 100%; max-width: none; margin-bottom: 4px; }
+.diag-record .btn-secondary {
+  min-width: min(100%, 132px);
+  min-height: 36px;
+  font-size: 12px;
+  padding: 8px 12px;
+  overflow-wrap: normal;
+}
 html.lite .diag-state svg { animation: none; }
 @container (min-width: 580px) {
   .diag-record .btn-secondary:last-child { width: auto; }
