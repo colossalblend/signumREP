@@ -5,10 +5,18 @@ import { prepareUiFont, uiFontName } from "../lib/uiFont";
 import "./fontChoice.css";
 
 type Source = "app" | "system" | "file";
-type Props = { value: string; windows: boolean; disabled: boolean; onChange: (value: string) => void };
+type Props = {
+  value: string;
+  windows: boolean;
+  disabled: boolean;
+  loading: boolean;
+  onLoadingChange: (loading: boolean) => void;
+  onChange: (value: string) => void;
+};
 
-export default function FontChoice({ value, windows, disabled, onChange }: Props) {
+export default function FontChoice({ value, windows, disabled, loading, onLoadingChange, onChange }: Props) {
   const id = useId();
+  const appButton = useRef<HTMLButtonElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const families = useRef<HTMLDivElement>(null);
   const [source, setSource] = useState<Source>(() => value.startsWith("file:") ? "file"
@@ -18,7 +26,7 @@ export default function FontChoice({ value, windows, disabled, onChange }: Props
   const [query, setQuery] = useState("");
   const [listError, setListError] = useState(false);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [focusedFamily, setFocusedFamily] = useState("");
   const picking = useRef(0);
   useEffect(() => () => { picking.current++; }, []);
 
@@ -45,7 +53,7 @@ export default function FontChoice({ value, windows, disabled, onChange }: Props
 
   async function pick(chosen: File) {
     const request = ++picking.current;
-    setLoading(true);
+    onLoadingChange(true);
     setError("");
     try {
       const useFont = await prepareUiFont(chosen);
@@ -54,21 +62,30 @@ export default function FontChoice({ value, windows, disabled, onChange }: Props
       if (request === picking.current) setError(e instanceof Error && !(e instanceof DOMException)
         ? e.message : "Не удалось открыть файл шрифта. Выберите доступный файл.");
     } finally {
-      if (request === picking.current) setLoading(false);
+      if (request === picking.current) onLoadingChange(false);
     }
   }
 
   const match = query.trim().toLocaleLowerCase();
   const results = fonts?.filter(f => f.toLocaleLowerCase().includes(match));
+  const focusedIndex = results?.indexOf(focusedFamily) ?? -1;
   const selectedIndex = results?.indexOf(value.slice(7)) ?? -1;
+  const tabStop = focusedIndex >= 0 ? focusedIndex : Math.max(0, selectedIndex);
   const missing = value.startsWith("system:") && (!windows || (fonts && !fonts.includes(value.slice(7))));
-  const reset = () => { setSource("app"); setError(""); setQuery(""); onChange(""); };
+  function reset() {
+    setSource("app");
+    setError("");
+    setQuery("");
+    setFocusedFamily("");
+    onChange("");
+    appButton.current?.focus();
+  }
   return (
-    <fieldset className="font-choice" disabled={disabled || loading}>
+    <fieldset className="font-choice" disabled={disabled || loading} aria-busy={loading}>
       <legend>Шрифт интерфейса</legend>
       <div className="font-choice-header">
         <div className="sg-segments" role="group" aria-label="Источник шрифта">
-          <button type="button" aria-pressed={source === "app" && !value} onClick={reset}>
+          <button ref={appButton} type="button" aria-pressed={source === "app" && !value} onClick={reset}>
             <Type size={15} aria-hidden />Приложение
           </button>
           {windows && <button type="button" aria-pressed={source === "system"} onClick={() => setSource("system")}>
@@ -99,7 +116,7 @@ export default function FontChoice({ value, windows, disabled, onChange }: Props
               {results.map((family, index) => {
                 const key = `system:${family}`;
                 return <button type="button" key={family} aria-pressed={key === value} onClick={() => onChange(key)}
-                  tabIndex={index === Math.max(0, selectedIndex) ? 0 : -1}
+                  tabIndex={index === tabStop ? 0 : -1} onFocus={() => setFocusedFamily(family)}
                   onKeyDown={event => {
                     const target = event.key === "ArrowDown" ? index + 1 : event.key === "ArrowUp" ? index - 1
                       : event.key === "Home" ? 0 : event.key === "End" ? results.length - 1 : null;

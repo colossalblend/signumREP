@@ -156,6 +156,7 @@ export default function Settings() {
   const [settings, setSettings] = useState<AppSettings>(empty);
   const [savedSettings, setSavedSettings] = useState<AppSettings | null>(null);
   const [busy, setBusy] = useState(true);
+  const [fontLoading, setFontLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [cache, setCache] = useState("—");
   const [ota, setOta] = useState<OtaUpdateInfo | null>(null);
@@ -489,7 +490,7 @@ export default function Settings() {
     }
   }
 
-  if (busy && !settings.downloads_dir) {
+  if (busy && !savedSettings) {
     return <div className="grid h-full place-items-center"><LoaderCircle className="animate-spin text-brand-300" /></div>;
   }
 
@@ -573,7 +574,7 @@ export default function Settings() {
         </div>
       </section>
 
-      <PersonalCatalog />
+      <PersonalCatalog onSelect={id => navigate(`/?q=${encodeURIComponent(id)}`)} />
 
       <section className="panel mt-5 p-6">
         <SectionTitle icon={<KeyRound />} title="Вход и загрузка приложений" />
@@ -755,7 +756,8 @@ export default function Settings() {
             onChange={accent => setSettings(s => ({ ...s, accent }))}
           />
         </div>
-        <FontChoice value={settings.ui_font ?? ""} windows={isWindowsClient()} disabled={busy}
+        <FontChoice value={settings.ui_font ?? ""} windows={isWindowsClient()} disabled={busy || !savedSettings}
+          loading={fontLoading} onLoadingChange={setFontLoading}
           onChange={ui_font => setSettings(s => ({ ...s, ui_font }))} />
       </section>
 
@@ -1176,12 +1178,12 @@ export default function Settings() {
       <button
         type="button"
         className={`signum-fab-save ${dirty ? "is-dirty" : ""}`}
-        disabled={busy || !dirty}
+        disabled={busy || fontLoading || !dirty}
         onClick={() => void save()}
-        title={dirty ? "Сохранить настройки" : "Изменений нет"}
+        title={fontLoading ? "Проверяем шрифт…" : dirty ? "Сохранить настройки" : "Изменений нет"}
       >
-        {busy ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}
-        {busy ? "Сохранение…" : dirty ? "Сохранить" : "Сохранено"}
+        {busy || fontLoading ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}
+        {fontLoading ? "Проверяем шрифт…" : busy ? "Сохранение…" : dirty ? "Сохранить" : "Сохранено"}
       </button>
 
       {pendingEngine && (

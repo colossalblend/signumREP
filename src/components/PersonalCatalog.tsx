@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, BookMarked, ChevronDown, ChevronRight, FolderOpen, RefreshCw } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { useNavigate } from "react-router-dom";
 import type { CatalogFeed } from "../types";
 import CachedImage from "./CachedImage";
 import SelectMenu from "./SelectMenu";
@@ -50,8 +49,7 @@ function message(error: unknown) {
 
 let lastAttempt = 0;
 
-export default function PersonalCatalog() {
-  const navigate = useNavigate();
+export default function PersonalCatalog({ onSelect }: { onSelect: (id: string) => void }) {
   const uid = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const previewBox = useRef<HTMLDivElement>(null);
@@ -410,7 +408,7 @@ export default function PersonalCatalog() {
               {visible.map((id, index) => {
                 const item = known.get(id);
                 return <button key={id} type="button" tabIndex={id === currentId ? 0 : -1} onFocus={() => setActiveId(id)}
-                  onKeyDown={event => moveInList(event, index)} onClick={() => navigate(`/?q=${encodeURIComponent(id)}`)}>
+                  onKeyDown={event => moveInList(event, index)} onClick={() => onSelect(id)}>
                   {item?.icon && <CachedImage src={item.icon} loading="lazy" alt="" className="h-8 w-8 shrink-0 rounded-lg" />}
                   <span className="min-w-0 truncate">{item?.title || "App Store ID"}</span>
                   <span className="ml-auto tabular-nums">{id}</span><ChevronRight size={14} aria-hidden />
