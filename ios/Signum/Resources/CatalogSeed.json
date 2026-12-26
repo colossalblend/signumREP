@@ -1,0 +1,1761 @@
+{
+  "ok": true,
+  "api_version": "1.2.2",
+  "groups": [
+    {
+      "id": "appbank",
+      "title": "AppBank",
+      "priority": 110
+    },
+    {
+      "id": "sber",
+      "title": "Сбер",
+      "priority": 100
+    },
+    {
+      "id": "tbank",
+      "title": "Т-Банк",
+      "priority": 90
+    },
+    {
+      "id": "alfa",
+      "title": "Альфа",
+      "priority": 80
+    },
+    {
+      "id": "vtb",
+      "title": "ВТБ",
+      "priority": 79
+    },
+    {
+      "id": "gazprom",
+      "title": "Газпромбанк",
+      "priority": 70
+    },
+    {
+      "id": "novikom",
+      "title": "Новикомбанк",
+      "priority": 60
+    },
+    {
+      "id": "sovcom",
+      "title": "Совкомбанк",
+      "priority": 55
+    },
+    {
+      "id": "zenit",
+      "title": "Зенит Банк",
+      "priority": 54
+    },
+    {
+      "id": "psb",
+      "title": "ПСБ",
+      "priority": 52
+    },
+    {
+      "id": "rsxb",
+      "title": "РСХБ",
+      "priority": 51
+    },
+    {
+      "id": "rocket",
+      "title": "Рокетбанк",
+      "priority": 50
+    },
+    {
+      "id": "mts",
+      "title": "МТС",
+      "priority": 48
+    },
+    {
+      "id": "domru",
+      "title": "Дом.РУ",
+      "priority": 47
+    },
+    {
+      "id": "lenta",
+      "title": "Лента",
+      "priority": 45
+    },
+    {
+      "id": "max",
+      "title": "Max",
+      "priority": 76
+    },
+    {
+      "id": "vk",
+      "title": "ВК",
+      "priority": 75
+    },
+    {
+      "id": "yoomoney",
+      "title": "ЮMoney",
+      "priority": 40
+    },
+    {
+      "id": "rutube",
+      "title": "Rutube",
+      "priority": 35
+    },
+    {
+      "id": "avito",
+      "title": "Авито",
+      "priority": 34
+    },
+    {
+      "id": "happ",
+      "title": "Happ",
+      "priority": 32
+    },
+    {
+      "id": "other",
+      "title": "Другие",
+      "priority": 10
+    }
+  ],
+  "apps": [
+    {
+      "id": "appbank",
+      "active": true,
+      "in_store": false,
+      "title": "AppBank",
+      "badge": "restore",
+      "version": "2.4",
+      "min_ios": "15.0",
+      "color": "#1A1A2E",
+      "icon_url": "https://pwa.appbank.pw/icons/logo-new.png",
+      "app_store_url": null,
+      "category": "appbank",
+      "aliases": [
+        "App Bank",
+        "AppBank.pw"
+      ]
+    },
+    {
+      "id": "sber",
+      "active": true,
+      "in_store": false,
+      "title": "СберБанк Онлайн",
+      "badge": "restore",
+      "version": "17.6.1",
+      "min_ios": "15.0",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/sber/main.png",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Сбер",
+        "Сбер Банк",
+        "Sber",
+        "Sberbank"
+      ]
+    },
+    {
+      "id": "sber-invest",
+      "active": true,
+      "in_store": false,
+      "title": "Сбер Инвестиции",
+      "badge": "restore",
+      "version": "4.6.0",
+      "min_ios": "16.0",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/sber/invest.webp",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "СберИнвестиции",
+        "Сбер Инвест",
+        "Sber Invest",
+        "Sber Investments",
+        "СберИнвестор",
+        "Сбер Инвестор"
+      ]
+    },
+    {
+      "id": "sber-biz",
+      "active": true,
+      "in_store": false,
+      "title": "СберБизнес",
+      "badge": "restore",
+      "version": "4.00.0",
+      "min_ios": "15.0",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/sber/biz.webp",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Сбер Бизнес",
+        "Sber Business",
+        "SberBiz",
+        "Сбербизнес"
+      ]
+    },
+    {
+      "id": "sber-kids",
+      "active": true,
+      "in_store": false,
+      "title": "СберKids",
+      "badge": "restore",
+      "version": "5.15.0",
+      "min_ios": "15.0",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/sber/kids/main.png",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Сбер Кидс",
+        "SberKids",
+        "Sber Kids",
+        "Сберкидс"
+      ]
+    },
+    {
+      "id": "sber-mobile",
+      "active": true,
+      "in_store": false,
+      "title": "СберМобайл",
+      "badge": "restore",
+      "version": "1.0.2",
+      "min_ios": "15.0",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/sber/mobile/main.jpg",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Сбер Мобайл",
+        "SberMobile",
+        "Sber Mobile",
+        "Сбермобайл"
+      ]
+    },
+    {
+      "id": "sber-domclick",
+      "active": true,
+      "in_store": false,
+      "title": "ДомКлик",
+      "badge": "restore",
+      "version": "1.0",
+      "min_ios": "15.0",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/sber/domclick/main.png",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Дом Клик",
+        "DomClick",
+        "Dom Click",
+        "ДКлик",
+        "DClick"
+      ]
+    },
+    {
+      "id": "sber-vzhukh",
+      "active": true,
+      "in_store": false,
+      "title": "Вжух",
+      "badge": "restore",
+      "version": "1.1",
+      "min_ios": "",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/fake/vzhukh.webp",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Вжух",
+        "Вслед",
+        "Vzhukh"
+      ]
+    },
+    {
+      "id": "alfa",
+      "active": true,
+      "in_store": false,
+      "title": "Альфа-Банк",
+      "badge": "restore",
+      "version": "3.0",
+      "min_ios": "16.0",
+      "color": "#EF3124",
+      "icon_url": "https://cdn.appbank.pw/normal/alfa/main.png",
+      "app_store_url": null,
+      "category": "alfa",
+      "aliases": [
+        "Альфа Банк",
+        "Альфабанк",
+        "Alfa Bank",
+        "Alfabank",
+        "Alpha Bank"
+      ]
+    },
+    {
+      "id": "alfa-invest",
+      "active": true,
+      "in_store": false,
+      "title": "Альфа Инвестиции",
+      "badge": "restore",
+      "version": "1.2",
+      "min_ios": "15.0",
+      "color": "#EF3124",
+      "icon_url": "https://is5-ssl.mzstatic.com/image/thumb/Purple112/v4/d6/03/55/d60355fa-1c9e-c858-4959-40168f637732/AppIcon-0-0-1x_U007emarketing-0-0-0-7-0-0-sRGB-0-0-0-GLES2_U002c0-512MB-85-220-0-0.png/0x300h.png",
+      "app_store_url": null,
+      "category": "alfa",
+      "aliases": [
+        "Альфа-Инвестиции",
+        "АльфаИнвестиции",
+        "Alfa Invest",
+        "Alfa Investments",
+        "A-Invest"
+      ]
+    },
+    {
+      "id": "alfa-business",
+      "active": true,
+      "in_store": false,
+      "title": "Альфа-Бизнес",
+      "badge": "restore",
+      "version": "1.1.2",
+      "min_ios": "15.0",
+      "color": "#EF3124",
+      "icon_url": "https://cdn.appbank.pw/normal/alfa/business.png",
+      "app_store_url": null,
+      "category": "alfa",
+      "aliases": [
+        "Альфа Бизнес",
+        "АльфаБизнес",
+        "Alfa Business",
+        "Alfa Biz",
+        "A-Business"
+      ]
+    },
+    {
+      "id": "vtb",
+      "active": true,
+      "in_store": false,
+      "title": "ВТБ",
+      "badge": "restore",
+      "version": "2.0.1",
+      "min_ios": "16.0",
+      "color": "#009FDF",
+      "icon_url": "https://cdn.appbank.pw/normal/vtb.webp",
+      "app_store_url": null,
+      "category": "vtb",
+      "aliases": [
+        "ВТБ Банк",
+        "VTB",
+        "VTB Bank",
+        "ВТБ Онлайн"
+      ]
+    },
+    {
+      "id": "vtb-invest",
+      "active": true,
+      "in_store": false,
+      "title": "ВТБ Инвестиции",
+      "badge": "restore",
+      "version": "2.0",
+      "min_ios": "17.6",
+      "color": "#009FDF",
+      "icon_url": "https://cdn.appbank.pw/normal/vtb/invest.webp",
+      "app_store_url": "https://apps.apple.com/app/id6775435476",
+      "category": "vtb",
+      "aliases": [
+        "ВТБ-Инвестиции",
+        "ВТБИнвестиции",
+        "VTB Invest",
+        "VTB Investments"
+      ]
+    },
+    {
+      "id": "tbank",
+      "active": true,
+      "in_store": false,
+      "title": "Т-Банк",
+      "badge": "restore",
+      "version": "1.4",
+      "min_ios": "16.0",
+      "color": "#FFDD2D",
+      "icon_url": "https://cdn.appbank.pw/normal/tbank/main.png",
+      "app_store_url": null,
+      "category": "tbank",
+      "aliases": [
+        "Т Банк",
+        "Тбанк",
+        "Тинькофф",
+        "T-Bank",
+        "T Bank",
+        "Tinkoff"
+      ]
+    },
+    {
+      "id": "t-invest",
+      "active": true,
+      "in_store": false,
+      "title": "Т-Инвестиции",
+      "badge": "restore",
+      "version": "7.13.0",
+      "min_ios": "16.0",
+      "color": "#FFDD2D",
+      "icon_url": "https://cdn.appbank.pw/normal/tbank/invest/main.png",
+      "app_store_url": null,
+      "category": "tbank",
+      "aliases": [
+        "Т Инвестиции",
+        "ТИнвестиции",
+        "T-Invest",
+        "T Invest",
+        "Tinkoff Invest",
+        "Тинькофф Инвестиции"
+      ]
+    },
+    {
+      "id": "tbusiness",
+      "active": true,
+      "in_store": true,
+      "title": "Т-Бизнес",
+      "badge": "store",
+      "version": "1.1",
+      "min_ios": "16.0",
+      "color": "#FFDD2D",
+      "icon_url": "https://cdn.appbank.pw/normal/tbank/business.webp",
+      "app_store_url": "https://apps.apple.com/app/id6752483592",
+      "category": "tbank",
+      "aliases": [
+        "Т Бизнес",
+        "ТБизнес",
+        "T-Business",
+        "T Business",
+        "TBusiness",
+        "Тинькофф Бизнес"
+      ]
+    },
+    {
+      "id": "max",
+      "active": true,
+      "in_store": false,
+      "title": "Max",
+      "badge": "restore",
+      "version": "1.0",
+      "min_ios": "15.5",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/e6/96/09/e6960967-dcb6-c2f3-8a3a-801a374a08fe/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "max",
+      "aliases": [
+        "MAX",
+        "Макс",
+        "МАКС",
+        "oneme"
+      ]
+    },
+    {
+      "id": "vk",
+      "active": true,
+      "in_store": false,
+      "title": "ВКонтакте",
+      "badge": "restore",
+      "version": "1.0.5",
+      "min_ios": "17.6",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/93/11/56/93115650-40e5-98fc-5813-b605a9e987d2/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "VK",
+        "ВК",
+        "VKontakte",
+        "Вконтакте",
+        "VK App"
+      ]
+    },
+    {
+      "id": "ok",
+      "active": true,
+      "in_store": false,
+      "title": "Одноклассники",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/2d/ae/94/2dae9451-20d9-467a-606d-92459905c7bf/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "OK",
+        "OK.ru",
+        "Odnoklassniki"
+      ]
+    },
+    {
+      "id": "yula",
+      "active": true,
+      "in_store": false,
+      "title": "Юла",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/d5/57/5e/d5575e43-ee5f-b3ff-8302-18387f086475/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "Youla",
+        "Юла объявления",
+        "Yula"
+      ]
+    },
+    {
+      "id": "mailru",
+      "active": true,
+      "in_store": false,
+      "title": "Почта Mail.RU",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/f3/4a/e2/f34ae261-986a-2844-82bc-a5d673de3542/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "Mail.ru",
+        "Mail",
+        "Почта Mail",
+        "MailRU"
+      ]
+    },
+    {
+      "id": "vk-music",
+      "active": true,
+      "in_store": false,
+      "title": "ВК Музыка",
+      "badge": "restore",
+      "version": "1.3",
+      "min_ios": "16.6",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/e1/54/59/e15459cb-4352-445b-be9f-3d964245275c/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "VK Music",
+        "VK Музыка",
+        "ВКонтакте Музыка"
+      ]
+    },
+    {
+      "id": "vk-video",
+      "active": true,
+      "in_store": false,
+      "title": "ВК Видео",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/1e/67/78/1e677896-108a-1c4b-27f0-de2186e28bb6/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "VK Video",
+        "VK Видео",
+        "ВКонтакте Видео"
+      ]
+    },
+    {
+      "id": "mail-cloud",
+      "active": true,
+      "in_store": false,
+      "title": "Облако Mail.ru",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/ad/32/11/ad3211fd-324e-5e88-1214-9526ae6942c9/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "Cloud Mail",
+        "Mail Cloud",
+        "Облако Mail",
+        "Mail.ru Cloud"
+      ]
+    },
+    {
+      "id": "vk-messenger",
+      "active": true,
+      "in_store": false,
+      "title": "ВК Мессенджер",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/f9/c2/af/f9c2afca-ff1a-31ec-c4c7-d830f837a809/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "VK Messenger",
+        "VK IM"
+      ]
+    },
+    {
+      "id": "dzen",
+      "active": true,
+      "in_store": false,
+      "title": "Дзен",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/e6/98/8a/e6988a28-4bb2-d3ea-c39f-36f3fd12fa06/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "Dzen",
+        "Yandex Zen",
+        "Яндекс Дзен",
+        "Zen"
+      ]
+    },
+    {
+      "id": "vk-dating",
+      "active": true,
+      "in_store": false,
+      "title": "ВК Знакомства",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/3c/f3/9a/3cf39ab5-0af3-eed7-aa39-3227fd3a65d7/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "VK Dating",
+        "VK Знакомства"
+      ]
+    },
+    {
+      "id": "marusya",
+      "active": true,
+      "in_store": false,
+      "title": "Маруся",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/05/81/1f/05811fcf-6961-ed1f-1b60-fe728f708303/AppIcon-0-0-1x_U007emarketing-0-10-0-85-220.png/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "Marusya",
+        "Mail Marusya"
+      ]
+    },
+    {
+      "id": "vk-mail",
+      "active": true,
+      "in_store": false,
+      "title": "VK Mail",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/40/16/17/401617a8-2603-88d6-bdf5-ef87c4f3ce00/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "VK Mail",
+        "ВК Почта"
+      ]
+    },
+    {
+      "id": "vk-clips",
+      "active": true,
+      "in_store": false,
+      "title": "ВК Клипы",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/62/0d/fe/620dfeb6-c875-8b24-de71-bbfc4ac98423/AppIcon-0-0-1x_U007emarketing-0-7-0-P3-85-220.png/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "VK Clips",
+        "ВК Клипы"
+      ]
+    },
+    {
+      "id": "vk-workspace",
+      "active": true,
+      "in_store": false,
+      "title": "VK Workspace",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/ea/da/80/eada80b5-eb8d-9e27-3356-5a241bf3e79b/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "VK Workspace",
+        "VK Teams",
+        "VK WorkSpace"
+      ]
+    },
+    {
+      "id": "vk-play",
+      "active": true,
+      "in_store": false,
+      "title": "VK Play",
+      "badge": "restore",
+      "version": "",
+      "min_ios": "15.0",
+      "color": "#0077FF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/3b/f8/46/3bf84685-98ff-0d04-b55e-cb98b985ff70/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "vk",
+      "aliases": [
+        "VK Play",
+        "ВК Плей",
+        "VKPlay"
+      ]
+    },
+    {
+      "id": "gazprom",
+      "active": true,
+      "in_store": false,
+      "title": "Газпромбанк",
+      "badge": "restore",
+      "version": "1.3",
+      "min_ios": "16.0",
+      "color": "#00457C",
+      "icon_url": "https://cdn.appbank.pw/normal/gazprom/main.png",
+      "app_store_url": null,
+      "category": "gazprom",
+      "aliases": [
+        "Газпром",
+        "Газпром Банк",
+        "Gazprombank",
+        "Gazprom",
+        "GPB",
+        "ГПБ"
+      ]
+    },
+    {
+      "id": "novikom",
+      "active": true,
+      "in_store": false,
+      "title": "Новикомбанк",
+      "badge": "restore",
+      "version": "5.9.4",
+      "min_ios": "15.0",
+      "color": "#0B3D91",
+      "icon_url": "https://cdn.appbank.pw/normal/novicom.webp",
+      "app_store_url": null,
+      "category": "novikom",
+      "aliases": [
+        "Новиком",
+        "Новиком Банк",
+        "Novikom",
+        "Novikombank",
+        "Novikom Bank"
+      ]
+    },
+    {
+      "id": "sovcom",
+      "active": true,
+      "in_store": false,
+      "title": "Совкомбанк",
+      "badge": "restore",
+      "version": "1.1",
+      "min_ios": "17.0",
+      "color": "#1B3A6B",
+      "icon_url": "https://cdn.appbank.pw/fake/sovcom/main.png",
+      "app_store_url": null,
+      "category": "sovcom",
+      "aliases": [
+        "Совком",
+        "Sovcom",
+        "Sovcombank",
+        "СКБ"
+      ]
+    },
+    {
+      "id": "zenit",
+      "active": true,
+      "in_store": false,
+      "title": "Зенит Банк",
+      "badge": "restore",
+      "version": "3.0.4",
+      "min_ios": "15.0",
+      "color": "#0057A8",
+      "icon_url": "https://cdn.appbank.pw/normal/zenit.jpg",
+      "app_store_url": null,
+      "category": "zenit",
+      "aliases": [
+        "Зенитбанк",
+        "Зенит",
+        "Zenit",
+        "Zenit Bank",
+        "Банк Зенит"
+      ]
+    },
+    {
+      "id": "psb",
+      "active": true,
+      "in_store": false,
+      "title": "ПСБ",
+      "badge": "restore",
+      "version": "1.6.3",
+      "min_ios": "15.0",
+      "color": "#003399",
+      "icon_url": "https://cdn.appbank.pw/normal/psb/main.png",
+      "app_store_url": null,
+      "category": "psb",
+      "aliases": [
+        "ПСБ Банк",
+        "Промсвязьбанк",
+        "PSB",
+        "Promsvyazbank"
+      ]
+    },
+    {
+      "id": "rsxb",
+      "active": true,
+      "in_store": false,
+      "title": "РСХБ",
+      "badge": "restore",
+      "version": "1.1",
+      "min_ios": "15.0",
+      "color": "#2E7D32",
+      "icon_url": "https://cdn.appbank.pw/normal/rsxb/main.png",
+      "app_store_url": null,
+      "category": "rsxb",
+      "aliases": [
+        "Россельхозбанк",
+        "РСХ Банк",
+        "RSHB",
+        "Rosselkhozbank"
+      ]
+    },
+    {
+      "id": "rocket",
+      "active": true,
+      "in_store": false,
+      "title": "Рокетбанк",
+      "badge": "restore",
+      "version": "3.2.1",
+      "min_ios": "15.0",
+      "color": "#FF3B30",
+      "icon_url": "https://cdn.appbank.pw/normal/rocket/main.png",
+      "app_store_url": null,
+      "category": "rocket",
+      "aliases": [
+        "Рокет",
+        "Рокет Банк",
+        "Rocketbank",
+        "Rocket Bank",
+        "Rocket"
+      ]
+    },
+    {
+      "id": "mts_bank",
+      "active": true,
+      "in_store": false,
+      "title": "МТС Банк",
+      "badge": "restore",
+      "version": "11.0.0",
+      "min_ios": "15.0",
+      "color": "#E30611",
+      "icon_url": "https://cdn.appbank.pw/normal/mts/bank.png",
+      "app_store_url": null,
+      "category": "mts",
+      "aliases": [
+        "МТС Банк",
+        "MTS Bank",
+        "МТС-Банк"
+      ]
+    },
+    {
+      "id": "mts_pay",
+      "active": true,
+      "in_store": false,
+      "title": "МТС Pay",
+      "badge": "restore",
+      "version": "3.3.72",
+      "min_ios": "15.0",
+      "color": "#E30611",
+      "icon_url": "https://cdn.appbank.pw/normal/mts/pay/main.png",
+      "app_store_url": null,
+      "category": "mts",
+      "aliases": [
+        "MTS Pay",
+        "МТС Пэй",
+        "МТС Пей"
+      ]
+    },
+    {
+      "id": "lenta",
+      "active": true,
+      "in_store": false,
+      "title": "Лента",
+      "badge": "restore",
+      "version": "1.1.2",
+      "min_ios": "15.0",
+      "color": "#E30613",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/da/9c/a4/da9ca4ea-2e43-a1c0-d249-851b1a4b6305/Placeholder.mill/0x300h.png",
+      "app_store_url": null,
+      "category": "lenta",
+      "aliases": [
+        "Lenta",
+        "ЛЕНТА",
+        "Utkonos",
+        "Утконос"
+      ]
+    },
+    {
+      "id": "yoomoney",
+      "active": true,
+      "in_store": false,
+      "title": "ЮMoney",
+      "badge": "restore",
+      "version": "1.5.9",
+      "min_ios": "15.0",
+      "color": "#8B3DFF",
+      "icon_url": "https://cdn.appbank.pw/normal/yoomoney/main.png",
+      "app_store_url": null,
+      "category": "yoomoney",
+      "aliases": [
+        "YooMoney",
+        "Яндекс.Деньги",
+        "Yandex Money",
+        "Юмани"
+      ]
+    },
+    {
+      "id": "rutube",
+      "active": true,
+      "in_store": true,
+      "title": "Rutube",
+      "badge": "store",
+      "version": "1.3.0",
+      "min_ios": "16.0",
+      "color": "#FF0000",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/49/53/4d/49534df1-d686-6486-4bbf-1220692c3f02/AppIcon-0-0-1x_U007epad-0-0-85-220.png/0x300h.png",
+      "app_store_url": "https://apps.apple.com/app/id6766530710",
+      "category": "rutube",
+      "aliases": [
+        "RUTUBE",
+        "Рутуб",
+        "РУТУБ",
+        "Rutube"
+      ]
+    },
+    {
+      "id": "avito",
+      "active": true,
+      "in_store": false,
+      "title": "Авито",
+      "badge": "restore",
+      "version": "234.0",
+      "min_ios": "16.0",
+      "color": "#97CF26",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/f3/ac/14/f3ac141b-fb83-54d1-36c4-4db235025cc8/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/0x300h.png",
+      "app_store_url": null,
+      "category": "avito",
+      "aliases": [
+        "Avito",
+        "Авито объявления",
+        "Avito.ru"
+      ]
+    },
+    {
+      "id": "happ",
+      "active": true,
+      "in_store": true,
+      "title": "Happ",
+      "badge": "store",
+      "version": "5.3.0",
+      "min_ios": "15.0",
+      "color": "#5B7CFF",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/49/1c/4c/491c4c55-eeac-a403-448c-4a24dab19aa1/Placeholder.mill/0x300h.png",
+      "app_store_url": "https://apps.apple.com/app/id6504287215",
+      "category": "happ",
+      "aliases": [
+        "Happ Proxy",
+        "Happ - Proxy Utility",
+        "Happ VPN",
+        "Happ Plus",
+        "Happ - Proxy Utility Plus",
+        "Happ - Proxy Utility+"
+      ]
+    },
+    {
+      "id": "gigachat",
+      "active": true,
+      "in_store": false,
+      "title": "GigaChat",
+      "badge": "restore",
+      "version": "1.26.1",
+      "min_ios": "16.0",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/fake/icon_d4bbea8b1641c.webp",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Gather Desc"
+      ]
+    },
+    {
+      "id": "domru",
+      "active": true,
+      "in_store": false,
+      "title": "Дом.РУ",
+      "badge": "restore",
+      "version": "2.3.1",
+      "min_ios": "16.6",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/domru.webp",
+      "app_store_url": null,
+      "category": "domru",
+      "aliases": [
+        "Мой NTS"
+      ]
+    },
+    {
+      "id": "zvuk",
+      "active": true,
+      "in_store": false,
+      "title": "Звук (СберЗвук)",
+      "badge": "restore",
+      "version": "1.2",
+      "min_ios": "",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/signum-zvuk-5238f5343c74d9.png",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Мой поток: бесконечная музыка",
+        "MyFlow Endless Music"
+      ]
+    },
+    {
+      "id": "sber-smart-home",
+      "active": true,
+      "in_store": false,
+      "title": "Умный дом Сбера",
+      "badge": "restore",
+      "version": "1.1.1",
+      "min_ios": "",
+      "color": "#21A038",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/91/00/ce/9100ceef-54b1-f3ad-41a8-a3f7ef05e105/Placeholder.mill/0x514h.jpg",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Умный дом KZ"
+      ]
+    },
+    {
+      "id": "sovcom-business",
+      "active": true,
+      "in_store": false,
+      "title": "Совкомбанк Бизнес",
+      "badge": "restore",
+      "version": "3.18.4",
+      "min_ios": "",
+      "color": "#123477",
+      "icon_url": "https://cdn.appbank.pw/fake/sovcom/main.png",
+      "app_store_url": null,
+      "category": "sovcom",
+      "aliases": [
+        "МОБАЙЛ ЧЕК"
+      ]
+    },
+    {
+      "id": "strelka",
+      "active": true,
+      "in_store": false,
+      "title": "Карта Стрелка",
+      "badge": "restore",
+      "version": "1.0",
+      "min_ios": "18.0",
+      "color": "#5478C5",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/cc/07/3b/cc073b3e-1c27-cf33-418d-99117966f97c/Placeholder.mill/0x514h.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "СТРЕЛКА Поехали!"
+      ]
+    },
+    {
+      "id": "premier",
+      "active": true,
+      "in_store": false,
+      "title": "Premier",
+      "badge": "restore",
+      "version": "1.1.0",
+      "min_ios": "16.0",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/premier.webp",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "ZooDelivery",
+        "PianoWave"
+      ]
+    },
+    {
+      "id": "domrf-bank",
+      "active": true,
+      "in_store": false,
+      "title": "Банк ДОМ.РФ",
+      "badge": "restore",
+      "version": "1.0.2",
+      "min_ios": "16.0",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/bankdomrf.png",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Room Assist",
+        "Home Ключи"
+      ]
+    },
+    {
+      "id": "rutube-studio",
+      "active": true,
+      "in_store": false,
+      "title": "RUTUBE Studio",
+      "badge": "restore",
+      "version": "1.2.0",
+      "min_ios": "",
+      "color": "#182533",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/c9/ce/94/c9ce9485-2319-0c3f-91d5-e776385c359b/Placeholder.mill/0x514h.jpg",
+      "app_store_url": null,
+      "category": "rutube",
+      "aliases": [
+        "RStudio"
+      ]
+    },
+    {
+      "id": "finuslugi",
+      "active": true,
+      "in_store": false,
+      "title": "ФинУслуги",
+      "badge": "restore",
+      "version": "4.17.0",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/finuslugi.webp",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "FinNewsio",
+        "MyHabitTrack",
+        "ФКошелек"
+      ]
+    },
+    {
+      "id": "uchi-ru",
+      "active": true,
+      "in_store": false,
+      "title": "Учи.РУ",
+      "badge": "restore",
+      "version": "1.07",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/a5/af/96/a5af9657-2ced-82e7-0e48-40201903e627/Placeholder.mill/0x514h.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Учимся словам"
+      ]
+    },
+    {
+      "id": "yota",
+      "active": true,
+      "in_store": false,
+      "title": "Yota",
+      "badge": "restore",
+      "version": "1.0",
+      "min_ios": "15.0",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/yota.webp",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Atoy"
+      ]
+    },
+    {
+      "id": "taya",
+      "active": true,
+      "in_store": false,
+      "title": "Тая (Т-Банк)",
+      "badge": "restore",
+      "version": "1.1.2",
+      "min_ios": "",
+      "color": "#FFDD2D",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/71/94/16/719416b2-cb4a-91aa-3201-ce18c80531f9/Placeholder.mill/0x514h.jpg",
+      "app_store_url": null,
+      "category": "tbank",
+      "aliases": [
+        "Тая ИИ"
+      ]
+    },
+    {
+      "id": "metallinvestbank",
+      "active": true,
+      "in_store": false,
+      "title": "Металлинвестбанк",
+      "badge": "restore",
+      "version": "8.0.1",
+      "min_ios": "15.0",
+      "color": "#5478C5",
+      "icon_url": "https://is4-ssl.mzstatic.com/image/thumb/Purple123/v4/90/59/da/9059da6d-8b19-8a8e-051f-79ec07e023ba/AppIcon-0-0-1x_U007emarketing-0-0-0-10-0-0-sRGB-0-0-0-GLES2_U002c0-512MB-85-220-0-0.png/0x300h.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "АВК Гид"
+      ]
+    },
+    {
+      "id": "movix",
+      "active": true,
+      "in_store": false,
+      "title": "Movix",
+      "badge": "restore",
+      "version": "1.0.7",
+      "min_ios": "17",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/movix.webp",
+      "app_store_url": null,
+      "category": "domru",
+      "aliases": [
+        "Кино.Дом"
+      ]
+    },
+    {
+      "id": "akbars",
+      "active": true,
+      "in_store": false,
+      "title": "Ак Барс Банк",
+      "badge": "restore",
+      "version": "1.2.7",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/akbars.webp",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Все Учтено"
+      ]
+    },
+    {
+      "id": "alrosa",
+      "active": true,
+      "in_store": false,
+      "title": "Авиакомпания АЛРОСА",
+      "badge": "restore",
+      "version": "2.1.42",
+      "min_ios": "15.0",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/alrosa.webp",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Алмазная Миля"
+      ]
+    },
+    {
+      "id": "alfa-capital",
+      "active": true,
+      "in_store": false,
+      "title": "Альфа-Капитал",
+      "badge": "restore",
+      "version": "2.140.1",
+      "min_ios": "",
+      "color": "#EF3124",
+      "icon_url": "https://cdn.appbank.pw/normal/signum-alfa-capital-91776fe7f4a4da.png",
+      "app_store_url": null,
+      "category": "alfa",
+      "aliases": [
+        "Школа инвестора"
+      ]
+    },
+    {
+      "id": "domru-business",
+      "active": true,
+      "in_store": false,
+      "title": "Дом.РУ Бизнес",
+      "badge": "restore",
+      "version": "1.4.8",
+      "min_ios": "14.0",
+      "color": "#5478C5",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/75/b9/fd/75b9fd60-efd8-8264-ad62-5982563850db/ru.domru.domrubusiness-AppIcon-0-0-1x_U007emarketing-0-11-0-0-GLES2_U002c0-85-220.png/0x300h.jpg",
+      "app_store_url": null,
+      "category": "domru",
+      "aliases": [
+        "Корпоративный кабинет Бизнеса"
+      ]
+    },
+    {
+      "id": "svoe-rodnoe",
+      "active": true,
+      "in_store": false,
+      "title": "Своё | Родное",
+      "badge": "restore",
+      "version": "2.35.1",
+      "min_ios": "",
+      "color": "#237842",
+      "icon_url": "https://cdn.appbank.pw/normal/rsxb/svoerodnoe.png",
+      "app_store_url": null,
+      "category": "rsxb",
+      "aliases": [
+        "Ярмарка Дома",
+        "Самые Сливки"
+      ]
+    },
+    {
+      "id": "rambler-sberdisk",
+      "active": true,
+      "in_store": false,
+      "title": "Почта Рамблер и Сбер Диск",
+      "badge": "restore",
+      "version": "1.4.1",
+      "min_ios": "",
+      "color": "#21A038",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/ac/1d/b7/ac1db7fd-733c-eb59-473c-990d7bdd56a5/Placeholder.mill/0x514h.jpg",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Календарь, облако и планер",
+        "Календарь: Умный помощник"
+      ]
+    },
+    {
+      "id": "sngbank",
+      "active": true,
+      "in_store": false,
+      "title": "Сургутнефтегазбанк",
+      "badge": "restore",
+      "version": "1.0",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/de/e5/00/dee500e8-c78b-5632-b757-d2020987ce73/Placeholder.mill/0x514h.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Черника Онлайн",
+        "BNG"
+      ]
+    },
+    {
+      "id": "gazpromneft",
+      "active": true,
+      "in_store": false,
+      "title": "Газпромнефть",
+      "badge": "restore",
+      "version": "1.1.1",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/36/68/67/366867f3-ed33-346c-39df-30b219320c48/AppIcon-0-0-1x_U007epad-0-0-sRGB-85-220.png/0x300h.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Бак+Бонус"
+      ]
+    },
+    {
+      "id": "psb-business",
+      "active": true,
+      "in_store": false,
+      "title": "ПСБ Бизнес",
+      "badge": "restore",
+      "version": "2.6",
+      "min_ios": "",
+      "color": "#F36F21",
+      "icon_url": "https://cdn.appbank.pw/normal/psb/business.png",
+      "app_store_url": null,
+      "category": "psb",
+      "aliases": [
+        "Бархат",
+        "Основание"
+      ]
+    },
+    {
+      "id": "gazprom-invest",
+      "active": true,
+      "in_store": false,
+      "title": "Газпромбанк Инвестиции",
+      "badge": "restore",
+      "version": "1.159.21",
+      "min_ios": "",
+      "color": "#0059AA",
+      "icon_url": "https://cdn.appbank.pw/normal/gazprom/invest.webp",
+      "app_store_url": null,
+      "category": "gazprom",
+      "aliases": [
+        "BillFO",
+        "Billfo",
+        "AirsoftNavTeam",
+        "Profitum"
+      ]
+    },
+    {
+      "id": "rsxb-business",
+      "active": true,
+      "in_store": false,
+      "title": "РСХБ Бизнес",
+      "badge": "restore",
+      "version": "1.0.6",
+      "min_ios": "",
+      "color": "#237842",
+      "icon_url": "https://cdn.appbank.pw/normal/signum-rsxb-business-9f1e8a3fb1b736.jpg",
+      "app_store_url": null,
+      "category": "rsxb",
+      "aliases": [
+        "Тракторный Клуб",
+        "Тракторный клуб"
+      ]
+    },
+    {
+      "id": "sber-insurance",
+      "active": true,
+      "in_store": false,
+      "title": "СберСтрахование",
+      "badge": "restore",
+      "version": "1.0.1",
+      "min_ios": "",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/sber/sberstrax.webp",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Часы защиты",
+        "Часы Защиты"
+      ]
+    },
+    {
+      "id": "sber-home",
+      "active": true,
+      "in_store": false,
+      "title": "Сбер Дома",
+      "badge": "restore",
+      "version": "1.0.0",
+      "min_ios": "",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/sber/doma.webp",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "С порога"
+      ]
+    },
+    {
+      "id": "kuper",
+      "active": true,
+      "in_store": false,
+      "title": "Купер",
+      "badge": "restore",
+      "version": "17.0.517",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/kuper.webp",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Купер - доставка супер"
+      ]
+    },
+    {
+      "id": "sovcom-invest",
+      "active": true,
+      "in_store": false,
+      "title": "Совкомбанк Инвестиции",
+      "badge": "restore",
+      "version": "1.5.0",
+      "min_ios": "",
+      "color": "#123477",
+      "icon_url": "https://cdn.appbank.pw/normal/sovcom/invest.webp",
+      "app_store_url": null,
+      "category": "sovcom",
+      "aliases": [
+        "OTJ"
+      ]
+    },
+    {
+      "id": "sinara",
+      "active": true,
+      "in_store": false,
+      "title": "Синара Банк",
+      "badge": "restore",
+      "version": "1.1.1",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/sinara.webp",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Grino"
+      ]
+    },
+    {
+      "id": "ubrir",
+      "active": true,
+      "in_store": false,
+      "title": "УБРиР",
+      "badge": "restore",
+      "version": "5.18.0",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/ubrir.png",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "РУбли"
+      ]
+    },
+    {
+      "id": "alfa-insurance",
+      "active": true,
+      "in_store": false,
+      "title": "АльфаСтрахование",
+      "badge": "restore",
+      "version": "3.71.0",
+      "min_ios": "",
+      "color": "#EF3124",
+      "icon_url": "https://cdn.appbank.pw/normal/alfastrax.webp",
+      "app_store_url": null,
+      "category": "alfa",
+      "aliases": [
+        "HealthFlow - Помощник здоровья",
+        "HealthFlow"
+      ]
+    },
+    {
+      "id": "rsb",
+      "active": true,
+      "in_store": false,
+      "title": "Банк Русский Стандарт",
+      "badge": "restore",
+      "version": "1.1.1",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/rsb.webp",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Ритм Онлайн"
+      ]
+    },
+    {
+      "id": "vtb-business",
+      "active": true,
+      "in_store": false,
+      "title": "ВТБ Бизнес",
+      "badge": "restore",
+      "version": "1.2601.1",
+      "min_ios": "",
+      "color": "#005FEE",
+      "icon_url": "https://cdn.appbank.pw/normal/vtb/business.png",
+      "app_store_url": null,
+      "category": "vtb",
+      "aliases": [
+        "AthleoPro",
+        "Motivaro"
+      ]
+    },
+    {
+      "id": "blanc",
+      "active": true,
+      "in_store": false,
+      "title": "Бланк",
+      "badge": "restore",
+      "version": "1.139.1",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/blancbank.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Монт Бланк"
+      ]
+    },
+    {
+      "id": "domru-bank",
+      "active": true,
+      "in_store": false,
+      "title": "Дом.ру Банк",
+      "badge": "restore",
+      "version": "1.1",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/uralfd.png",
+      "app_store_url": null,
+      "category": "domru",
+      "aliases": [
+        "SmartDocs"
+      ]
+    },
+    {
+      "id": "modulbank",
+      "active": true,
+      "in_store": false,
+      "title": "Модульбанк",
+      "badge": "restore",
+      "version": "1.19.0",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/modulbank.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Coffee Mood"
+      ]
+    },
+    {
+      "id": "t-uchebnik",
+      "active": true,
+      "in_store": false,
+      "title": "Т-Учебник",
+      "badge": "restore",
+      "version": "5.1.1",
+      "min_ios": "",
+      "color": "#FFDD2D",
+      "icon_url": "https://cdn.appbank.pw/normal/tbank/tbook.png",
+      "app_store_url": null,
+      "category": "tbank",
+      "aliases": [
+        "Как жить"
+      ]
+    },
+    {
+      "id": "kvartplata",
+      "active": true,
+      "in_store": false,
+      "title": "Квартплата+",
+      "badge": "restore",
+      "version": "2612.0.0",
+      "min_ios": "15.1",
+      "color": "#5478C5",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/6a/4d/fd/6a4dfd52-9689-d906-79fd-489c0220999b/Placeholder.mill/0x514h.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Квартплата+ оплата ЖКХ онлайн"
+      ]
+    },
+    {
+      "id": "sogaz",
+      "active": true,
+      "in_store": false,
+      "title": "СОГАЗ",
+      "badge": "restore",
+      "version": "3.13.2",
+      "min_ios": "15.1",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/sogaz.png",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Здоровье и страхование"
+      ]
+    },
+    {
+      "id": "sovcom-insurance",
+      "active": true,
+      "in_store": false,
+      "title": "Совкомбанк Страхование",
+      "badge": "restore",
+      "version": "2.8.0",
+      "min_ios": "",
+      "color": "#123477",
+      "icon_url": "https://cdn.appbank.pw/normal/sovcom/health.png",
+      "app_store_url": null,
+      "category": "sovcom",
+      "aliases": [
+        "PRO Здоровье - ЭФА",
+        "Про Здоровье"
+      ]
+    },
+    {
+      "id": "svoe-home",
+      "active": true,
+      "in_store": false,
+      "title": "Своё | Жилье",
+      "badge": "restore",
+      "version": "1.0.2",
+      "min_ios": "",
+      "color": "#237842",
+      "icon_url": "https://cdn.appbank.pw/normal/rsxb/svoehome.png",
+      "app_store_url": null,
+      "category": "rsxb",
+      "aliases": [
+        "Идеальный дом"
+      ]
+    },
+    {
+      "id": "stoloto",
+      "active": true,
+      "in_store": false,
+      "title": "Столото",
+      "badge": "restore",
+      "version": "1.0",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/4a/ac/af/4aacafb5-3a09-6631-7df4-f7a3f8a89365/AppIcon-0-0-1x_U007ephone-0-1-85-220.png/0x514h.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Cтoлoтo"
+      ]
+    },
+    {
+      "id": "cifra-bank",
+      "active": true,
+      "in_store": false,
+      "title": "Цифра Банк",
+      "badge": "restore",
+      "version": "9.2.0",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/0b/a3/a3/0ba3a38f-ad31-3ea6-b1be-51c9e47a2aaf/AppIcon-iPad-0-0-1x_U007emarketing-0-8-0-85-220.png/0x514h.jpg",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Цифра.банк",
+        "Цифра банк"
+      ]
+    },
+    {
+      "id": "eapteka",
+      "active": true,
+      "in_store": false,
+      "title": "Сбер Еаптека",
+      "badge": "restore",
+      "version": "26.5.1",
+      "min_ios": "",
+      "color": "#21A038",
+      "icon_url": "https://cdn.appbank.pw/normal/sber/eapteka.png",
+      "app_store_url": null,
+      "category": "sber",
+      "aliases": [
+        "Еаптечка"
+      ]
+    },
+    {
+      "id": "s7-airlines",
+      "active": true,
+      "in_store": false,
+      "title": "S7 Airlines",
+      "badge": "restore",
+      "version": "1.2.3",
+      "min_ios": "",
+      "color": "#5478C5",
+      "icon_url": "https://cdn.appbank.pw/normal/s7.png",
+      "app_store_url": null,
+      "category": "other",
+      "aliases": [
+        "Узнай Сибирь"
+      ]
+    }
+  ],
+  "count": 93
+}

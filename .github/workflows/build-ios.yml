@@ -1,0 +1,110 @@
+name: Signum iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/ios-signum-20261226, main]
+    paths: ['ios/**', '.github/workflows/build-ios.yml']
+  pull_request:
+    paths: ['ios/**', '.github/workflows/build-ios.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signum-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: ios
+
+      - name: Generate project and resolve packages
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          curl --retry 3 --fail --location --silent --show-error https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          ditto -x -k "$RUNNER_TEMP/xcodegen.zip" "$RUNNER_TEMP/generator"
+          "$RUNNER_TEMP/generator/xcodegen/bin/xcodegen" generate
+          plutil -lint Signum/Info.plist Signum/Resources/PrivacyInfo.xcprivacy
+          xcodebuild -resolvePackageDependencies -project Signum.xcodeproj -scheme Signum -derivedDataPath "$RUNNER_TEMP/Derived"
+
+      - name: Build arm64 for iPhone and iPad
+        run: |
+          set -euo pipefail
+          xcodebuild -quiet -project Signum.xcodeproj -scheme Signum -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/Derived" -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          mkdir -p build/Payload
+          ditto "$RUNNER_TEMP/Derived/Build/Products/Release-iphoneos/Signum.app" build/Payload/Signum.app
+          cd build
+          xcrun lipo -verify_arch arm64 Payload/Signum.app/Signum
+          test -f Payload/Signum.app/CatalogSeed.json
+          test -f Payload/Signum.app/Assets.car
+          test -f Payload/Signum.app/PrivacyInfo.xcprivacy
+          test ! -f Payload/Signum.app/embedded.mobileprovision
+          plutil -lint Payload/Signum.app/Info.plist
+          /usr/bin/zip -qry Signum-iOS-unsigned.ipa Payload
+          unzip -tq Signum-iOS-unsigned.ipa
+          shasum -a 256 Signum-iOS-unsigned.ipa | tee SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Signum-iOS-unsigned
+          path: |
+            ios/build/Signum-iOS-unsigned.ipa
+            ios/build/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Run unit and UI tests on iPhone
+        run: |
+          set -euo pipefail
+          cp build/Signum-iOS-unsigned.ipa SignumTests/DeviceBuild.zip
+          "$RUNNER_TEMP/generator/xcodegen/bin/xcodegen" generate
+          xcrun simctl list devices available --json > "$RUNNER_TEMP/phones.json"
+          phone=$(python3 - "$RUNNER_TEMP/phones.json" <<'PY'
+          import json, sys
+          devices = json.load(open(sys.argv[1]))['devices']
+          candidates = [(tuple(map(int, key.split('iOS-')[-1].split('-'))), item['name'] in ('iPhone 17', 'iPhone 16'), item['udid'])
+                        for key, entries in devices.items() if '.iOS-' in key
+                        for item in entries if item['name'].startswith('iPhone') and item['isAvailable']]
+          if not candidates: raise SystemExit('iOS simulator runtime is missing')
+          print(max(candidates)[2])
+          PY
+          )
+          xcrun simctl boot "$phone"
+          xcrun simctl bootstatus "$phone" -b
+          xcodebuild -project Signum.xcodeproj -scheme Signum -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/Derived" -destination "platform=iOS Simulator,id=$phone" \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Signum.xcresult" test
+
+      - name: Export test screenshots and summary
+        if: always()
+        run: |
+          set -eu
+          bundle="$RUNNER_TEMP/Signum.xcresult"
+          if [ -d "$bundle" ]; then
+            xcrun xcresulttool get test-results summary --path "$bundle" > "$RUNNER_TEMP/results.json" || true
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "$RUNNER_TEMP/screenshots" || true
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Signum-iOS-review
+          path: |
+            ${{ runner.temp }}/screenshots
+            ${{ runner.temp }}/results.json
+          if-no-files-found: ignore
+          retention-days: 7

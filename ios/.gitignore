@@ -1,0 +1,15 @@
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+.build/
+build/
+*.xcresult
+*.xcarchive
+*.ipa
+SignumTests/DeviceBuild.zip
+*.mobileprovision
+*.p12
+*.p8
+*.cer
+*.xcuserstate
+.DS_Store
