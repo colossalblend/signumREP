@@ -424,13 +424,31 @@ fn payload(app: &AppHandle) -> serde_json::Value {
 }
 
 fn support_payload(log: &str, source: &str) -> serde_json::Value {
+    // The support server clips long Telegram batches at the end. Move the
+    // compact queue timeline first, without duplicating events or changing
+    // the chronological local export. Redact before reordering any lines.
+    let mut report = report_text(log);
+    if report.contains(" [task] job=") {
+        let mut timeline = String::new();
+        let mut detail = String::new();
+        for line in report.split_inclusive('\n') {
+            let priority = line.split_once(' ').is_some_and(|(ts, body)| {
+                ts.parse::<u64>().is_ok()
+                    && (body.starts_with("[task] job=") || body.starts_with("[session] start "))
+            });
+            if priority { timeline.push_str(line); } else { detail.push_str(line); }
+        }
+        if !timeline.is_empty() && !timeline.ends_with('\n') { timeline.push('\n'); }
+        timeline.push_str(&detail);
+        report = timeline;
+    }
     serde_json::json!({
         "kind": "support",
         "source": source,
         "platform": std::env::consts::OS,
         "version": APP_VERSION,
         "build": APP_BUILD,
-        "log": report_text(log),
+        "log": report,
     })
 }
 
@@ -1025,6 +1043,24 @@ mod tests {
             assert_eq!(super::opted_in(&dir), expected);
         }
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn support_reports_keep_task_results_ahead_of_verbose_output() {
+        let input = concat!(
+            "1 [session] start version=1.2.5 build=54 os=windows\n",
+            "2 [http] << GET https://example.org -> 200 body(10b) private\n",
+            "3 [task] job=j1234567890abcdef event=start kind=catalog store=511310430 version=887076786\n",
+            "4 [app] device-discovery result=1\n",
+            "5 [task] job=j1234567890abcdef event=failed step=verifying code=ZIP_PATH",
+        );
+        for source in ["auto-session", "recording"] {
+            let report = support_payload(input, source);
+            let log = report["log"].as_str().unwrap();
+            assert_eq!(log.lines().map(|line| line.as_bytes()[0]).collect::<Vec<_>>(), b"13524");
+            assert_eq!(log.matches("job=j1234567890abcdef").count(), 2);
+            assert!(!log.contains("private"));
+        }
     }
 
     #[test]

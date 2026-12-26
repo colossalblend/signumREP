@@ -633,13 +633,15 @@ pub(super) async fn verify(
     )
     .await;
     bank_creds_page::update_job_status(id, "verifying", percent, message, "running");
+    install_diag::mark(id, "inspect_ipa");
     let result = check(path.to_owned(), job_cancel_flag(&state, id)).await;
+    let result = install_diag::observe(id, "inspect_ipa", result);
     ensure_not_cancelled(&state, id)?;
     let mut jobs = state.jobs.lock().await;
     let job = jobs.get_mut(id).ok_or("Установка отменена")?;
     let Some(RetryPayload::Catalog(input)) = &job.retry_payload else { return result };
     let verified = match result.and_then(|verified| {
-        validate_catalog(&verified.ipa, input, &job.target)?;
+        install_diag::observe(id, "catalog_metadata", validate_catalog(&verified.ipa, input, &job.target))?;
         Ok(verified)
     }) {
         Ok(verified) => verified,

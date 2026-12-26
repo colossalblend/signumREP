@@ -19,6 +19,7 @@ mod personal_catalog;
 mod bank_creds_page;
 mod bank_otp;
 mod diag_log;
+mod install_diag;
 mod download_flow;
 #[cfg(windows)]
 mod downloads_migration;
@@ -578,7 +579,7 @@ struct CachedIpa {
     device_compatible: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum JobStatus {
     Queued,
@@ -16531,6 +16532,7 @@ async fn update_job(
     let state = app.state::<AppState>();
     let error_hint = error.as_deref().and_then(apple_errors::action_hint);
     let mut jobs = state.jobs.lock().await;
+    let mut changed = false;
     if let Some(job) = jobs.get_mut(id) {
         if matches!(job.status, JobStatus::Cancelled) && !matches!(status, JobStatus::Cancelled) {
             return;
@@ -16538,6 +16540,7 @@ async fn update_job(
         if job.kind != "export" && phase != "shared" && matches!(status, JobStatus::Done) {
             device_insights::forget_apps();
         }
+        changed = job.phase != phase || job.status != status;
         job.phase = phase.into();
         job.percent = percent.clamp(0.0, 100.0);
         job.message = message.into();
@@ -16546,12 +16549,8 @@ async fn update_job(
         job.error_hint = error_hint.clone();
     }
     drop(jobs);
-    if matches!(status, JobStatus::Failed) {
-        let shown = error
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or(message);
-        diag_log::report_error("job", shown, error.as_deref());
+    if changed {
+        install_diag::transition(id, phase, &status, error.as_deref());
     }
     let _ = app.emit(
         "install-progress",
@@ -17424,6 +17423,14 @@ async fn run_process_inner(
     let mut err_task = tokio::spawn(consume_stream(stderr, output.clone(), progress.clone()));
     let started = Instant::now();
     let watch_install_complete = is_ideviceinstaller_install_command(program, args);
+    let finish_install = |end| {
+        let lines = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = finish_installer(program, &lines, end);
+        if let (Some(sink), Err(error)) = (&progress, &result) {
+            install_diag::installer_failure(&sink.job_id, &lines, error);
+        }
+        result
+    };
     let install_target = args.windows(2).find(|pair| pair[0] == "-u").map(|pair| pair[1].as_str());
     let mut link_check = Instant::now();
     let mut missing_link = false;
@@ -17502,7 +17509,7 @@ async fn run_process_inner(
                     child_guard::terminate(&job);
                     let _ = child.kill().await;
                     drain_killed_child_output(&mut out_task, &mut err_task).await;
-                    return finish_installer(program, &output.lock().unwrap_or_else(std::sync::PoisonError::into_inner), InstallerEnd::Disconnected);
+                    return finish_install(InstallerEnd::Disconnected);
                 }
                 missing_link = lost;
             }
@@ -17512,7 +17519,7 @@ async fn run_process_inner(
                 child_guard::terminate(&job);
                 let _ = child.kill().await;
                 drain_killed_child_output(&mut out_task, &mut err_task).await;
-                return finish_installer(program, &output.lock().unwrap_or_else(std::sync::PoisonError::into_inner), InstallerEnd::Grace);
+                return finish_install(InstallerEnd::Grace);
             }
         }
         let idle_since = progress
@@ -17526,7 +17533,7 @@ async fn run_process_inner(
             let _ = child.kill().await;
             drain_killed_child_output(&mut out_task, &mut err_task).await;
             if watch_install_complete {
-                return finish_installer(program, &output.lock().unwrap_or_else(std::sync::PoisonError::into_inner), InstallerEnd::Timeout);
+                return finish_install(InstallerEnd::Timeout);
             }
             let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
             let program_name = Path::new(program)
@@ -17562,7 +17569,7 @@ async fn run_process_inner(
     child_guard::terminate(&job);
     drain_killed_child_output(&mut out_task, &mut err_task).await;
     if watch_install_complete {
-        return finish_installer(program, &output.lock().unwrap_or_else(std::sync::PoisonError::into_inner), InstallerEnd::Exit(status.code()));
+        return finish_install(InstallerEnd::Exit(status.code()));
     }
     let text = output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).join("\n");
     let diagnostic_text = if args.iter().any(|arg| arg == "kbsync") {
@@ -17944,9 +17951,12 @@ async fn install_verified_on_device(
             }
             if !install_ready::commit_route(app, job_id, Some(&route)).await? { continue; }
             if !verified.unchanged(path) { return Err("IPA изменился перед передачей.".into()); }
-            match install_server::install_via_server(app, job_id, path, progress_from, progress_to).await? {
+            install_diag::mark(job_id, "qr");
+            let delivery = install_server::install_via_server(app, job_id, path, progress_from, progress_to).await;
+            match install_diag::observe(job_id, "qr", delivery)? {
                 install_server::Delivery::File => return Ok(()),
                 install_server::Delivery::Device(requested) => {
+                    install_diag::mark(job_id, "qr_to_device");
                     let mut jobs = state.jobs.lock().await;
                     ensure_not_cancelled(&state, job_id)?;
                     let job = jobs.get_mut(job_id).ok_or("Установка отменена")?;
@@ -17970,7 +17980,12 @@ async fn install_verified_on_device(
             continue;
         }
         let wifi = fixed_wifi.unwrap_or(route.method == "wifi");
-        let Some(device) = install_ready::wait_device(app, job_id, progress_from, wifi, Some(&route)).await? else { continue };
+        install_diag::mark(job_id, if wifi { "find_wifi" } else { "find_usb" });
+        let found = install_ready::wait_device(app, job_id, progress_from, wifi, Some(&route)).await;
+        let Some(device) = found? else {
+            install_diag::mark(job_id, "route_changed");
+            continue;
+        };
         if route.udid.is_none() { route.udid = Some(device.udid.clone()); }
         let tools = resolve_tool_paths(app)?;
         if !verified.unchanged(path) {
@@ -17981,23 +17996,27 @@ async fn install_verified_on_device(
         let network = device.connection == "wifi";
         let link = if network { "Wi-Fi" } else { "USB" };
         update_job(app, job_id, "device", progress_from, &format!("{link} · Проверяем версию iOS и свободное место…"), JobStatus::Running, None).await;
-        verified.preflight(&tools, &device).await?;
+        install_diag::mark(job_id, if network { "preflight_wifi" } else { "preflight_usb" });
+        install_diag::observe(job_id, "preflight", verified.preflight(&tools, &device).await)?;
         ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
         let udid = &device.udid;
         update_job(app, job_id, "device", progress_from, &format!("{link} · Проверяем установленные приложения…"), JobStatus::Running, None).await;
+        install_diag::mark(job_id, "installed_apps");
         let before = installed_snapshot_before_install(app, udid, network).await;
         ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
         // The cable can disappear while reading storage or installed apps. Nothing
         // has been sent yet, so re-enter the pinned wait without consuming a retry.
         if !device_recovery::ready_to_dispatch(udid, network).await {
+            install_diag::mark(job_id, "reconnect");
             install_ready::park(app, job_id, progress_from, "Связь прервалась. Ждём тот же iPhone для продолжения.").await;
             continue;
         }
         if !install_ready::commit_route(app, job_id, Some(&route)).await? { continue; }
         if !verified.unchanged(path) { return Err("IPA изменился перед установкой.".into()); }
         update_job(app, job_id, "install", progress_from, &InstallerProgress::new(network).message(), JobStatus::Running, None).await;
+        install_diag::mark(job_id, if network { "send_wifi" } else { "send_usb" });
         let result = install_attempt(app, job_id, path, progress_from, progress_to, &tools, udid, network, before.as_ref(), &verified).await;
-        let Err(error) = result else { return Ok(()); };
+        let Err(error) = install_diag::observe(job_id, "installer", result) else { return Ok(()); };
         ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
         if !install_ready::reconnect(&error, retried) {
             return Err(device_install_advice(error, verified.ipa.is_store_ipa()));
@@ -18032,6 +18051,7 @@ async fn install_attempt(
         return Err(install_error);
     }
     if is_process_timeout_error(&install_error) {
+        install_diag::mark(job_id, "confirm_after_timeout");
         // ideviceinstaller молчал шесть минут. Бывает, что телефон приложение
         // поставил, а процесс так и не узнал об этом. Гадать по его выводу
         // нельзя — спрашиваем сам телефон.
@@ -18061,6 +18081,7 @@ async fn install_attempt(
     ensure_not_cancelled(&app.state::<AppState>(), job_id)?;
     if !verified.unchanged(path) { return Err("IPA изменился перед обновлением.".into()); }
     diag_log::note("install", "ApplicationAlreadyInstalled: one in-place upgrade");
+    install_diag::mark(job_id, "upgrade");
     update_job(app, job_id, "install", progress_from, &InstallerProgress::new(network).message(), JobStatus::Running, None).await;
     let upgrade = device_args(vec!["upgrade".into(), path.to_string_lossy().into_owned()]);
     match run_process(
@@ -19367,7 +19388,7 @@ async fn download_catalog_ipa_inner(
             match result {
                 Err(e) if e == download_flow::PARK => return Err(e),
                 Ok(path) => {
-                    if validate_requested_ipa_version(&path, input).is_err() {
+                    if install_diag::observe(job_id, "native_version", validate_requested_ipa_version(&path, input)).is_err() {
                         let _ = fs::remove_file(&path);
                         // Native raw IPAs have no iTunesMetadata; use ipatool to
                         // obtain a licensed archive with a verifiable build ID.
@@ -19576,6 +19597,11 @@ async fn download_catalog_ipa_inner(
             }
         }
     }
+    let download_result = if download_result.as_ref().is_err_and(|e| e == download_flow::PARK) {
+        download_result
+    } else {
+        install_diag::observe(job_id, "ipatool", download_result)
+    };
     download_result.map_err(|error| {
         if error == download_flow::PARK { return error; }
         // Отметка для discard_catalog_download: недокачанный файл оставить
@@ -19658,10 +19684,11 @@ async fn download_catalog_ipa_inner(
         }
     })?;
     ensure_not_cancelled(&state, job_id)?;
-    let path = resolve_completed_download(
+    install_diag::mark(job_id, "locate_ipa");
+    let path = install_diag::observe(job_id, "locate_ipa", resolve_completed_download(
         &output_path, &input.bundle_id, input.app_store_id.as_deref(),
-    )?;
-    validate_requested_ipa_version(&path, input)?;
+    ))?;
+    install_diag::observe(job_id, "build_id", validate_requested_ipa_version(&path, input))?;
     // Install jobs update purchase history only after install_ready verifies the IPA.
     if exporting { remember_real_bundle_from_ipa(app, input, &path); }
     Ok(path)
@@ -20025,7 +20052,10 @@ async fn process_catalog(
     };
     let download_from = if rollback_udid.is_some() { 31.0 } else { 3.0 };
     let ipa = match target.download.filter(|path| path.is_file()) {
-        Some(path) => path,
+        Some(path) => {
+            install_diag::mark(job_id, "reuse_ipa");
+            path
+        }
         None => prepare_catalog_file(app, job_id, input, download_from, download_to).await?,
     };
     // Only the queue's own Store download may be normalized. Never rewrite a user-selected file.
@@ -20034,8 +20064,10 @@ async fn process_catalog(
     {
         let staged = ipa.clone();
         let cancel = job_cancel_flag(&state, job_id);
-        tokio::task::spawn_blocking(move || apple_signing::prepare_store_install(&staged, &cancel))
-            .await.map_err(|e| e.to_string())?
+        install_diag::mark(job_id, "prepare_ipa");
+        let prepared = tokio::task::spawn_blocking(move || apple_signing::prepare_store_install(&staged, &cancel))
+            .await.map_err(|e| e.to_string())?;
+        install_diag::observe(job_id, "prepare_ipa", prepared)
             .map_err(|e| format!("Не удалось подготовить скачанный IPA к установке: {e}"))?;
         ensure_not_cancelled(&state, job_id)?;
     }
@@ -20083,7 +20115,7 @@ async fn prepare_catalog_file(
     clear_account_version_cache(&state);
     drop(_guard);
     let saved = match &operation {
-        Ok(path) => install_ready::save_download(app, job_id, path, guard.email).await,
+        Ok(path) => install_diag::observe(job_id, "save_download", install_ready::save_download(app, job_id, path, guard.email).await),
         Err(error) => Err(error.clone()),
     };
     combine_region_outcome(saved, restore, "IPA скачан")?;
@@ -20904,8 +20936,9 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
             state.queue.release(item.id()).await;
             return;
         };
-        let _ = app.emit("install-progress", progress);
-        let (id, result, is_export) = match &item {
+    install_diag::start(&item);
+    let _ = app.emit("install-progress", progress);
+    let (id, result, is_export) = match &item {
             QueuedInstall::Catalog { job_id, input } => {
                 if is_job_cancelled(&state, job_id) {
                     (job_id.clone(), Err("Установка отменена".into()), false)
@@ -21001,6 +21034,7 @@ async fn run_install_item(app: AppHandle, item: QueuedInstall) {
                 if download_flow::park(&id, Some(prefix)) {
                     job.phase = "download".into();
                     set_parked_job(job, download_flow::paused(&id));
+                    install_diag::mark(&id, "parked");
                     state.queue.pending.lock().await.push_front(item);
                     state.queue.release(&id).await;
                     return;
@@ -21758,6 +21792,7 @@ async fn cancel_install_job(
     updated.error_hint = None;
     jobs.insert(job_id.clone(), updated);
     drop(jobs);
+    install_diag::transition(&job_id, "cancelled", &JobStatus::Cancelled, None);
     remove_pending_job(&app, &job_id);
     state.queue.pending.lock().await.retain(|item| item.id() != job_id);
     if !state.queue.active(&job_id).await {
@@ -22221,6 +22256,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
             job.message = "Установка не подтверждена".into();
             job.retryable = job.retry_payload.is_some();
             job.error = Some(INSTALL_UNCONFIRMED.into());
+            install_diag::transition(&record.id, "resume", &job.status, job.error.as_deref());
             state.jobs.lock().await.insert(record.id.clone(), job);
             continue;
         }
@@ -22234,7 +22270,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
                  Что сделать: нажмите «Повторить», когда iPhone подключён и вход в Apple ID выполнен."
                     .into(),
             );
-            diag_log::note("queue", &format!("{}: не возобновлена — {} перезапуска подряд", record.id, record.resume_attempts));
+            install_diag::transition(&record.id, "resume", &job.status, job.error.as_deref());
             state.jobs.lock().await.insert(record.id.clone(), job);
             continue;
         }
@@ -22291,6 +22327,7 @@ async fn resume_pending_jobs_on_startup(app: AppHandle, queue: Arc<InstallQueue>
                  Что сделать: запустите установку заново из Каталога или «IPA-файла»."
                     .into(),
             );
+            install_diag::transition(&record.id, "resume", &failed.status, failed.error.as_deref());
             state.jobs.lock().await.insert(record.id.clone(), failed);
         }
     }
